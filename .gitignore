@@ -1,0 +1,5 @@
+/build/
+*.agekey
+*.password
+*.password.hash
+__pycache__/

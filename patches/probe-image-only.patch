@@ -1,0 +1,29 @@
+--- a/tools/build-kernel.sh
++++ b/tools/build-kernel.sh
+@@ -28,8 +28,12 @@
+     -e CONFIG_INITRAMFS_COMPRESSION_GZIP
+ 
+ make -C "$k" O="$b" ARCH=arm64 CROSS_COMPILE="$cc_prefix" LOCALVERSION= olddefconfig
++set -- Image qcom/sm8550-oneplus-salami.dtb
++if [ "${SALAMI_BOOT_ONLY:-0}" != 1 ]; then
++    set -- "$@" modules
++fi
+ make -C "$k" O="$b" ARCH=arm64 CROSS_COMPILE="$cc_prefix" LOCALVERSION= \
+-    -j"$(nproc)" Image modules qcom/sm8550-oneplus-salami.dtb
++    -j"$(nproc)" "$@"
+ # Never append in place to kbuild's Image; incremental rebuilds would append the DTB twice.
+ cat "$b/arch/arm64/boot/Image" "$b/arch/arm64/boot/dts/qcom/sm8550-oneplus-salami.dtb" > "$b/Image-dtb"
+ 
+--- a/tools/package-kernel.sh
++++ b/tools/package-kernel.sh
+@@ -54,6 +54,10 @@
+     --prop com.android.build.boot.security_patch:2026-04-01 \
+     --prop com.android.build.boot.security_patch:2026-04-01
+ run_tool "$avbtool" verify_image --image "$o/boot.img" > "$o/evidence/avb.txt"
++if [ "${SALAMI_BOOT_ONLY:-0}" = 1 ]; then
++    printf '%s\n' "$release" > "$o/kernel-release.txt"
++    exit 0
++fi
+ make -s -C "$k" O="$b" ARCH=arm64 CROSS_COMPILE="${CROSS_COMPILE:-aarch64-linux-gnu-}" LOCALVERSION= \
+     INSTALL_MOD_PATH="$pkg" INSTALL_MOD_STRIP=1 DEPMOD=true modules_install
+ rm -f "$pkg/lib/modules/$release/build"

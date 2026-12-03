@@ -1,0 +1,12 @@
+[submodule "references/oneplus11-mainline-linux"]
+	path = references/oneplus11-mainline-linux
+	url = https://github.com/qingzhou704/oneplus11-mainline-linux.git
+[submodule "references/salami-mainline"]
+	path = references/salami-mainline
+	url = https://github.com/Ynkcc/salami-mainline.git
+[submodule "references/ubuntu-oneplus-salami"]
+	path = references/ubuntu-oneplus-salami
+	url = https://github.com/degdag/ubuntu-oneplus-salami.git
+[submodule "references/oneplus-negroni-arch-linux"]
+	path = references/oneplus-negroni-arch-linux
+	url = https://github.com/changdy/oneplus-negroni-arch-linux.git

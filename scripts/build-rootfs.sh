@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+bootstrap_only=0
+if [[ ${1:-} == --bootstrap ]]; then
+    bootstrap_only=1
+    shift
+fi
+work=${1:?build directory}
+project=$(cd -- "$(dirname -- "$0")/.." && pwd)
+root=$work/rootfs
+base=$work/ubuntu-base
+mirror=https://ports.ubuntu.com/ubuntu-ports
+packages=$(awk '!/^#/ && NF {print $1}' "$project/config/phosh-packages.txt" | paste -sd, -)
+
+# Package download and extraction can run while the kernel builds. Publish the
+# base directory only once mmdebstrap succeeds.
+(
+    flock -x 9
+    if [[ ! -d $base ]]; then
+        staging=$(mktemp -d "$work/ubuntu-base.XXXXXX")
+        chmod 755 "$staging"
+        mmdebstrap --mode=root --architectures=arm64 --variant=apt \
+            --components=main,restricted,universe \
+            --aptopt='APT::Install-Recommends "false"' --aptopt='Acquire::Retries "3"' \
+            --include="$packages" resolute "$staging" \
+            "deb $mirror resolute main restricted universe" \
+            "deb $mirror resolute-updates main restricted universe" \
+            "deb $mirror resolute-security main restricted universe"
+        mv -T "$staging" "$base"
+    fi
+) 9>"$work/.ubuntu-base.lock"
+if [[ $bootstrap_only == 1 ]]; then
+    exit 0
+fi
+
+kernel_deb=${2:?kernel package}
+release=${3:?kernel release}
+mv -T "$base" "$root"
+chmod 755 "$root"
+SALAMI_BUILD_WORK=$work SALAMI_BUILD_KERNEL=$kernel_deb \
+    bash "$project/scripts/customize-phosh.sh" "$root"
+
+chroot "$root" dpkg --audit > "$work/dpkg-audit.txt"
+if [[ -s $work/dpkg-audit.txt ]]; then
+    cat "$work/dpkg-audit.txt" >&2
+    exit 1
+fi
+chroot "$root" apt-get check
+chroot "$root" dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\n' > "$work/delivery/packages.tsv"
+grep -Fxq 'VERSION_CODENAME=resolute' "$root/etc/os-release"
+[[ $(chroot "$root" dpkg --print-architecture) == arm64 ]]
+test -s "$root/usr/share/wayland-sessions/phosh.desktop"
+test -x "$root/usr/bin/phrog"
+test -s "$root/usr/lib/modules/$release/modules.dep"
+cmp "$root/boot/boot.img-$release" "$work/kernel-package/boot.img"
+test -e "$root/etc/systemd/system/graphical.target.wants/greetd.service" || \
+    systemctl --root="$root" is-enabled greetd.service
+
+while IFS=$'\t' read -r package _; do
+    case "$package" in
+        ubuntu-desktop|ubuntu-desktop-minimal|ubuntu-session|gnome-shell|gdm3|gdm)
+            echo "Unexpected GNOME desktop package in Phosh profile: $package" >&2
+            exit 1
+            ;;
+    esac
+done < "$work/delivery/packages.tsv"
+
+ln -sfn ../run/systemd/resolve/stub-resolv.conf "$root/etc/resolv.conf"
+tar --xattrs --xattrs-include='*' --acls --numeric-owner --sort=name \
+    -I 'xz -T0 -3' -cpf "$work/delivery/rootfs.tar.xz" -C "$root" .
+xz -t "$work/delivery/rootfs.tar.xz"
