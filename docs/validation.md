@@ -548,3 +548,9 @@ QEMU 使用内刷根镜像及同机六个 LUN 的 GPT 稀疏副本。隔离客�
 | 语音音频 | 实机 ALSA 只有普通的 `MultiMedia1/2/3`。本地 Salami 通话 UCM 所需的 `MultiMedia5/6`、板级语音图及双向语音待验证。 |
 
 本轮日志在 `build/telephony-20261205/`，包括 `preflight.txt`、`cos15-vendor.txt`、`qrtr-namespace.txt`、`local-mm-objects.txt`、`ims-radio-reattach.txt`、`ims-mpss-test.txt`、`temporary-ims-bearer.txt`、`temporary-ims-ipv4v6.txt`、`temporary-ims-carrier-ipv6.txt`、`verify-installed.txt` 和 `lte-egress-final.txt`。诊断入口见 [COS15 通话与短信](cellular.md#通话与短信)。
+
+### Phosh 构建与 QEMU 回归
+
+通过常规 `scripts/build.sh phosh` 入口生成外置候选 `phosh-adsp-f0dde104-20261205T085747Z`。启动镜像、配套内核包、rootfs、源码记录和软件包清单均通过 SHA-256 复核。构建产物保存在 WSL，目录见 `build/telephony-20261205/wsl-build-dir.txt`，构建清单副本在同级 `artifact-metadata/`。
+
+`scripts/verify-phosh.sh` 通过 ARM64 软件包、IMS 查询入口、服务链接和 COS15 ADSP 校验。QEMU 拒绝了同名非 USB 分区和缺少标记的 USB 分区，从符合条件的 USB 分区切换根并到达 `salami-phosh login:`。拒绝后的 USB 测试盘和与有效根并存的非 USB 测试盘均通过摘要复验。串口日志在 `build/telephony-20261205/qemu/`。真机证据来自上表记录的内置 Ubuntu 构建。
