@@ -12,7 +12,7 @@ ssh -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=bui
 
 同一局域网内也可通过 Wi-Fi SSH。先从 USB SSH 用 `ip -4 -o addr show dev wlp1s0 scope global` 查看手机当前地址，再把连接地址改为该 Wi-Fi 地址，同时加 `-o HostKeyAlias=192.168.77.2` 校验原主机公钥。当前手机的熄屏策略保留背光超时，关闭自动挂起和 Wi-Fi 省电。内置安装上可用 `sudo bash scripts/keep-wifi-on-screen-off.sh wlp1s0` 复现。
 
-[实机与虚拟机验证](docs/validation.md) · [原厂加密备份](backups/README.md) · [原厂 ADSP 固件](docs/firmware.md) · [COS15 蜂窝数据](docs/cellular.md)
+[实机与虚拟机验证](docs/validation.md) · [原厂加密备份](backups/README.md) · [原厂 ADSP 固件](docs/firmware.md) · [COS15 蜂窝数据、通话与短信](docs/cellular.md)
 
 ## 参考工程和取舍
 

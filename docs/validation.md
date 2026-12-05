@@ -533,3 +533,18 @@ QEMU 使用内刷根镜像及同机六个 LUN 的 GPT 稀疏副本。隔离客�
 以已保存的 COS15 ADSP Phosh 构建 `1+salami20261204T162756Z` 重跑 [verify-phosh.sh](../scripts/verify-phosh.sh)。ARM64 用户空间和内核包匹配，ADSP 文件摘要通过。QEMU 拒绝同名非 USB 根及缺少镜像标记的 USB 分区，接纳符合条件的 USB 根并到达登录提示。无标记 USB 盘在被拒绝后摘要不变，与有效根并存的非 USB 盘在提交启动测试前后摘要不变。日志位于 `build/repository-validation-20261205-khFKTH/`。
 
 重新通过 Shell、Python、PowerShell 和 ARM64 C 语法检查，以及初始和增量加密归档的 SHA-256 校验。蜂窝复测脚本使用模拟样本验证 LTE、SA、NSA、非首选 DSD 条目、活跃频段缺失、传输期间承载切换和退出状态。该轮为仓库回归，真机蜂窝证据仍以此前 LTE 和 NR 排查为准。
+
+## 12 月 5 日通话与短信排查
+
+真机为 PHB110，沿用 `PHB110_15.0.0.831(CN01)`、已解锁 A 槽基线及电信主卡。在运行中的 `phb110-ubuntu-userdata-20261205T050700Z`（内核 `7.3.5-salami-phosh-adsp`、内置 ext4 根）经固定主机密钥的 USB SSH 执行。前序实机曾尝试呼出电信客服号，基带在接通前返回 QMI 错误 `48 InvalidArgument`。本轮核实在用的 Android `super`、`modem_a` 与 NV 校准分区均为只读，并离线校验已验签的 COS15 Vendor 镜像。原厂备份的 ODM VINTF 含 `IRadioVoice`、`IRadioMessaging` 和 Qualcomm IMS Radio 接口，Vendor 镜像含 QCRIL 与 IMS Data Channel 清单。原厂混音配置提供听筒、免提和麦克风通话路由。
+
+| 验证项 | 实际观测 |
+| --- | --- |
+| Phosh 应用 | 已安装 Ubuntu 签名源的 GNOME Calls `49.1.1-1ubuntu1`、Chatty `0.8.9-2`、callaudiod `0.1.99-1`、81voltd `1.1.0-1` 及依赖。既有软件包无需升级或移除。 |
+| 呼叫及短信对象 | ModemManager 提供 Voice、Messaging 接口。通过 D-Bus 创建呼叫对象和中文短信草稿并回读，再删除测试对象。运营商接通与对端送达待验收。 |
+| IMS | `PrivateNetwork=yes` 的临时进程创建 QRTR socket 返回 `EAFNOSUPPORT`。覆盖为 `no` 后，81voltd 成功发布 QRTR 服务 770。主卡的 IMS 语音和短信开关均报告已启用，注册开关未报告值。重新附着后 LTE 恢复，基带仍未建立 IMS 承载或报告网络语音和短信可用。 |
+| 基带重新初始化 | 在 RAM NV 副本上测试 IMS 启用请求，基带确认请求，IMSA 仍未注册。保持 QRTR 服务 770 可见并单独重启 MPSS，从只读基线重建 NV 工作副本。约 29 秒恢复 `ctnet`，80 秒观测窗口内未见 IMS 承载或 81voltd 连接请求。实测服务在收尾时停止，校准分区只读且本机 NV 基线摘要一致。 |
+| 独立 IMS 承载 | NAS 报告 `IMS voice support: yes`。手动申请独立的 IPv6 IMS 承载返回 `prefix-unavailable`，双栈超时。使用基带里的 `IMS` WDS 配置时返回 `pdn-ipv4-call-disallowed`，包含指定 IPv6 的对照。试验承载逐一删除，`ctnet` 保持连接，绑定蜂窝接口的 HTTPS 返回 204 且收发计数增加。 |
+| 语音音频 | 实机 ALSA 只有普通的 `MultiMedia1/2/3`。本地 Salami 通话 UCM 所需的 `MultiMedia5/6`、板级语音图及双向语音待验证。 |
+
+本轮日志在 `build/telephony-20261205/`，包括 `preflight.txt`、`cos15-vendor.txt`、`qrtr-namespace.txt`、`local-mm-objects.txt`、`ims-radio-reattach.txt`、`ims-mpss-test.txt`、`temporary-ims-bearer.txt`、`temporary-ims-ipv4v6.txt`、`temporary-ims-carrier-ipv6.txt`、`verify-installed.txt` 和 `lte-egress-final.txt`。诊断入口见 [COS15 通话与短信](cellular.md#通话与短信)。

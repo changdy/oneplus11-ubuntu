@@ -33,6 +33,13 @@ printf 'salami:%s\n' "$hash" | chroot "$root" chpasswd -e
 unset hash
 chroot "$root" passwd -l root
 
+project=$(cd -- "$(dirname -- "$0")/.." && pwd)
+install -D -m 644 "$project/config/salami-81voltd.conf" \
+    "$root/etc/systemd/system/81voltd.service.d/65-salami.conf"
+install -D -m 755 "$project/scripts/check-salami-ims.py" "$root/usr/lib/salami/check-ims"
+systemctl --root="$root" disable 81voltd.service
+systemctl --root="$root" add-wants ModemManager.service 81voltd.service
+
 install -d "$root/etc/ssh/sshd_config.d" "$root/etc/systemd/system/sshd-keygen.service.d"
 cat > "$root/etc/ssh/sshd_config.d/10-salami.conf" <<'EOF'
 AllowUsers salami

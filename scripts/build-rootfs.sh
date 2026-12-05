@@ -52,6 +52,12 @@ grep -Fxq 'VERSION_CODENAME=resolute' "$root/etc/os-release"
 [[ $(chroot "$root" dpkg --print-architecture) == arm64 ]]
 test -s "$root/usr/share/wayland-sessions/phosh.desktop"
 test -x "$root/usr/bin/phrog"
+test -x "$root/usr/bin/gnome-calls"
+test -x "$root/usr/bin/chatty"
+test -x "$root/usr/bin/81voltd"
+test -x "$root/usr/lib/salami/check-ims"
+test -L "$root/etc/systemd/system/ModemManager.service.wants/81voltd.service"
+test ! -L "$root/etc/systemd/system/default.target.wants/81voltd.service"
 # Ubuntu's greetd and greetd-greeter PAM stacks both include the login policy.
 test -s "$root/etc/pam.d/login"
 test -x "$root/usr/sbin/sshd"

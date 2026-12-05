@@ -17,6 +17,12 @@ phosh-osk-stevia
 xdg-desktop-portal-gtk
 xdg-desktop-portal-wlr
 network-manager
+modemmanager
+qrtr-tools
+81voltd
+gnome-calls
+callaudiod
+chatty
 wpasupplicant
 iw
 wireless-regdb

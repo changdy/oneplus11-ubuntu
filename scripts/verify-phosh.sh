@@ -49,6 +49,13 @@ chroot "$root" dpkg --print-architecture | tee "$destination/arm64-smoke.txt"
 chroot "$root" /usr/libexec/phosh --version | tee -a "$destination/arm64-smoke.txt"
 chroot "$root" phoc --version | tee -a "$destination/arm64-smoke.txt"
 chroot "$root" dpkg-query -W phrog | tee -a "$destination/arm64-smoke.txt"
+if [[ -f $root/usr/lib/salami/check-ims ]]; then
+    chroot "$root" dpkg-query -W modemmanager 81voltd gnome-calls callaudiod chatty \
+        | tee -a "$destination/arm64-smoke.txt"
+    chroot "$root" /usr/lib/salami/check-ims --help >/dev/null
+    test -L "$root/etc/systemd/system/ModemManager.service.wants/81voltd.service"
+    test ! -e "$root/var/lib/rmtfs/.salami-mobile-ready"
+fi
 systemctl --root="$root" is-enabled greetd.service | tee -a "$destination/arm64-smoke.txt"
 systemctl --root="$root" get-default | tee -a "$destination/arm64-smoke.txt"
 release=$(<"$output/work/kernel-build/include/config/kernel.release")
