@@ -25,6 +25,49 @@ case $(uname -m) in
     *) echo 'Use ARM64 or x86-64 Linux.' >&2; exit 2 ;;
 esac
 busybox=$(realpath -e -- "$busybox")
+adsp_source=${SALAMI_ADSP_FIRMWARE_DIR:-}
+if [[ -n $adsp_source ]]; then
+    adsp_source=$(realpath -e -- "$adsp_source")
+    test -s "$adsp_source/ADSP-SHA256SUMS"
+fi
+radio_source=${SALAMI_PROBE_RADIO_FIRMWARE_DIR:-}
+if [[ -n $radio_source ]]; then
+    if [[ $profile != probe || -z $adsp_source ]]; then
+        echo 'Radio firmware is supported only for the ADSP RAM probe.' >&2
+        exit 2
+    fi
+    radio_source=$(realpath -e -- "$radio_source")
+fi
+keep_usb_awake=${SALAMI_PROBE_USB_KEEP_AWAKE:-0}
+if [[ $keep_usb_awake != 0 && $keep_usb_awake != 1 ]]; then
+    echo 'Set SALAMI_PROBE_USB_KEEP_AWAKE to 0 or 1.' >&2
+    exit 2
+fi
+if [[ $keep_usb_awake == 1 && ( $profile != probe || -z $adsp_source ) ]]; then
+    echo 'The USB runtime PM comparison requires the ADSP RAM probe.' >&2
+    exit 2
+fi
+ucsi_log=${SALAMI_PROBE_UCSI_LOG:-0}
+if [[ $ucsi_log != 0 && $ucsi_log != 1 ]]; then
+    echo 'Set SALAMI_PROBE_UCSI_LOG to 0 or 1.' >&2
+    exit 2
+fi
+if [[ $ucsi_log == 1 && ( $profile != probe || -z $adsp_source ) ]]; then
+    echo 'UCSI logging requires the ADSP RAM probe.' >&2
+    exit 2
+fi
+otg_vbus_log=${SALAMI_PROBE_OTG_VBUS_LOG:-0}
+if [[ $otg_vbus_log != 0 && $otg_vbus_log != 1 ]]; then
+    echo 'Set SALAMI_PROBE_OTG_VBUS_LOG to 0 or 1.' >&2
+    exit 2
+fi
+if [[ $otg_vbus_log == 1 ]]; then
+    if [[ $profile != probe || -z $adsp_source ]]; then
+        echo 'OTG VBUS logging requires the ADSP RAM probe.' >&2
+        exit 2
+    fi
+    ucsi_log=1
+fi
 output=$(realpath -m -- "$2")
 # Kbuild's initramfs file list uses whitespace to separate fields.
 if [[ $output == *[!a-zA-Z0-9_./+-]* ]]; then
@@ -35,6 +78,10 @@ tools=(aarch64-linux-gnu-gcc gcc git make patch python3 readelf tar dpkg-deb bc 
 if [[ $profile == phosh ]]; then
     if [[ $EUID != 0 || ! -r ${SALAMI_PASSWORD_HASH_FILE:-} ]]; then
         echo 'Phosh builds require root and SALAMI_PASSWORD_HASH_FILE (see README.md).' >&2
+        exit 2
+    fi
+    if [[ -n ${SALAMI_SSH_AUTHORIZED_KEYS_FILE:-} && ! -s $SALAMI_SSH_AUTHORIZED_KEYS_FILE ]]; then
+        echo 'SALAMI_SSH_AUTHORIZED_KEYS_FILE must contain an SSH public key.' >&2
         exit 2
     fi
     export SALAMI_PASSWORD_HASH_FILE
@@ -58,7 +105,7 @@ fi
 git -c safe.directory="$reference" -C "$reference" cat-file -e "$reference_commit^{commit}"
 
 # Reserve a fresh directory and publish only after verification succeeds.
-if [[ $profile == phosh ]]; then
+if [[ $profile == phosh || -n $adsp_source ]]; then
     mkdir -m 700 -- "$output"
     umask 022
 else
@@ -67,6 +114,83 @@ fi
 work=$output/work
 stage=$work/reference
 mkdir -p "$stage" "$work/delivery"
+extra=$work/initramfs/extra
+firmware_path=qcom/sm8550/oneplus/salami
+early_config=(CONFIG_USB_STORAGE=y)
+variant=$profile
+if [[ -n $adsp_source ]]; then
+    variant=$profile-adsp
+    adsp=$extra/lib/firmware/$firmware_path
+    mkdir -p "$adsp"
+    (
+        cd "$adsp_source/adsp"
+        shopt -s nullglob
+        segments=(adsp.b[0-9][0-9])
+        dtb_segments=(adsp_dtb.b[0-9][0-9])
+        test "${#segments[@]}" -gt 0
+        test "${#dtb_segments[@]}" -gt 0
+        test -s adsp.mdt
+        test -s adsp_dtb.mdt
+        install -m 644 -t "$adsp" -- adsp.mdt adsp_dtb.mdt "${segments[@]}" "${dtb_segments[@]}"
+    )
+    (
+        cd "$adsp"
+        sha256sum -- * | sed 's/  /  adsp\//'
+    ) | LC_ALL=C sort -k2 > "$work/delivery/ADSP-SHA256SUMS"
+    if ! cmp -s "$work/delivery/ADSP-SHA256SUMS" <(LC_ALL=C sort -k2 "$adsp_source/ADSP-SHA256SUMS"); then
+        echo 'The staged ADSP files do not match ADSP-SHA256SUMS.' >&2
+        exit 2
+    fi
+    install -D -m 755 "$project/scripts/initramfs/usb-evidence.sh" "$extra/bin/salami-usb-evidence"
+    if [[ $profile == probe ]]; then
+        install -D -m 755 "$project/scripts/initramfs/usb-export.sh" "$extra/bin/salami-usb-export"
+    fi
+    adsp_config=$(grep '^CONFIG_.*=y$' "$project/config/adsp-early.config")
+    mapfile -t -O "${#early_config[@]}" early_config <<< "$adsp_config"
+    if [[ $profile == phosh ]]; then
+        # The phone must power the OTG drive before it can load rootfs modules.
+        early_config+=(CONFIG_BATTERY_QCOM_BATTMGR=y)
+    fi
+fi
+if [[ -n $radio_source ]]; then
+    variant=$variant-radio
+    wifi=ath12k/WCN7850/hw2.0
+    radio_files=("$wifi/amss.bin.zst" "$wifi/m3.bin.zst" "updates/$wifi/board-2.bin"
+        qca/hmtbtfw20.tlv.zst qca/hmtnv20.bin.zst qca/hmtnv20.b10f.zst qca/hmtnv20.b112.zst
+        regulatory.db regulatory.db.p7s)
+    for file in "${radio_files[@]}"; do
+        test -s "$radio_source/$file"
+        install -D -m 644 "$radio_source/$file" "$extra/lib/firmware/$file"
+    done
+    (cd "$extra/lib/firmware" && sha256sum -- "${radio_files[@]}") > "$work/delivery/RADIO-SHA256SUMS"
+    install -D -m 755 "$project/scripts/initramfs/radio-probe.sh" "$extra/bin/salami-radio-probe"
+    radio_cc=aarch64-linux-gnu-gcc
+    if [[ $(uname -m) == aarch64 ]]; then
+        radio_cc=gcc
+    fi
+    "$radio_cc" -static -Os -Wall -Wextra -Werror -o "$extra/bin/salami-hci-up" \
+        "$project/scripts/initramfs/hci-up.c"
+    radio_config=$(grep '^CONFIG_.*=y$' "$project/config/probe-radio.config")
+    mapfile -t -O "${#early_config[@]}" early_config <<< "$radio_config"
+fi
+if [[ $keep_usb_awake == 1 ]]; then
+    variant=$variant-usb-keep-awake
+    install -D -m 755 "$project/scripts/initramfs/usb-keep-awake.sh" "$extra/bin/salami-usb-keep-awake"
+    early_config+=(CONFIG_PM=y CONFIG_USB_DWC3_QCOM=y)
+fi
+if [[ $ucsi_log == 1 ]]; then
+    variant=$variant-ucsi-log
+fi
+if [[ $otg_vbus_log == 1 ]]; then
+    variant=$variant-otg-vbus
+    early_config+=(CONFIG_BATTERY_QCOM_BATTMGR=y)
+fi
+if [[ $profile == phosh || -n $adsp_source ]]; then
+    early_config+=(CONFIG_USB_UAS=y)
+fi
+if [[ $profile == phosh || -n $adsp_source ]]; then
+    early_config+=(CONFIG_EXT4_FS=y)
+fi
 git -c safe.directory="$reference" -C "$reference" archive "$reference_commit" | tar -xf - -C "$stage"
 
 fetch_commit() {
@@ -90,22 +214,42 @@ fetch_commit "$work/avb" https://android.googlesource.com/platform/external/avb 
 
 patch --batch --forward -d "$stage" -p1 < "$project/patches/usb-root.patch"
 patch --batch --forward -d "$stage" -p1 < "$project/patches/probe-image-only.patch"
+if [[ -n $adsp_source ]]; then
+    patch --batch --forward -d "$stage" -p1 < "$project/patches/adsp-probe-evidence.patch"
+fi
+for config in "${early_config[@]}"; do
+    "$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" --enable "${config%=y}"
+done
 if [[ $profile == phosh ]]; then
-    # UAS storage needs its driver before switch_root, just like USB mass storage.
-    sed -i '/^CONFIG_USB_UAS=/d; /^CONFIG_EXT4_FS=/d' "$stage/kernel/kernel.config"
-    printf '\nCONFIG_USB_UAS=y\nCONFIG_EXT4_FS=y\n' >> "$stage/kernel/kernel.config"
+    # After switching root, the GPU firmware importer mounts Android vendor read-only.
+    "$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" \
+        --module EROFS_FS --enable BT_LE --module SND_SOC_TFA987X
 fi
 sh "$stage/tools/apply-kernel-patches.sh" "$work/kernel"
-mkdir "$work/initramfs"
+if [[ -n $adsp_source ]]; then
+    # PMIC GLINK selects the AUX HPD bridge, which calls KMS atomic helpers.
+    git -C "$work/kernel" apply "$project/patches/adsp-early-drm-kms.patch"
+fi
+if [[ $ucsi_log == 1 ]]; then
+    git -C "$work/kernel" apply "$project/patches/probe-ucsi-log.patch"
+fi
+if [[ $otg_vbus_log == 1 ]]; then
+    git -C "$work/kernel" apply "$project/patches/probe-otg-vbus-log.patch"
+fi
+mkdir -p "$work/initramfs"
 install -m 755 "$busybox" "$work/initramfs/busybox"
 gcc -O2 "$work/kernel/usr/gen_init_cpio.c" -o "$work/initramfs/gen_init_cpio"
 ramfs_args=()
 if [[ $profile == phosh ]]; then
-    mkdir -p "$work/initramfs/extra/etc"
-    printf '%s\n' salami_phosh_usb > "$work/initramfs/extra/etc/root-partlabel"
-    ramfs_args+=("$work/initramfs/extra")
+    mkdir -p "$extra/etc"
+    printf '%s\n' salami_phosh_usb > "$extra/etc/root-partlabel"
 fi
-build_id="${profile}-${reference_commit:0:8}-$(date -u +%Y%m%dT%H%M%SZ)"
+if [[ -d $extra ]]; then
+    ramfs_args+=("$extra")
+fi
+build_stamp=$(date -u +%Y%m%dT%H%M%SZ)
+build_id="${variant}-${reference_commit:0:8}-${build_stamp}"
+kernel_package_version="1+salami${build_stamp}"
 sh "$stage/tools/build-ramfs.sh" "$work/initramfs/busybox" "$work/initramfs/gen_init_cpio" \
     "$work/initramfs" "$build_id" "${ramfs_args[@]}"
 export MKBOOTIMG=$work/mkbootimg/mkbootimg.py AVBTOOL=$work/avb/avbtool.py
@@ -114,12 +258,19 @@ boot_only=0
 if [[ $profile == probe ]]; then
     boot_only=1
 fi
-SALAMI_BOOT_ONLY=$boot_only sh "$stage/tools/build-kernel.sh" "$work/kernel" "$work/kernel-build" "$work/kernel-package" \
-    "$work/initramfs/firstboot.cpio" "-salami-$profile"
+SALAMI_BOOT_ONLY=$boot_only SALAMI_KERNEL_PACKAGE_VERSION=$kernel_package_version \
+    sh "$stage/tools/build-kernel.sh" "$work/kernel" "$work/kernel-build" "$work/kernel-package" \
+    "$work/initramfs/firstboot.cpio" "-salami-$variant"
 
-release="7.3.5-salami-$profile"
+release="7.3.5-salami-$variant"
 kernel_deb=$work/kernel-package/linux-image-$release.deb
 test -s "$work/kernel-package/boot.img"
+for config in "${early_config[@]}"; do
+    if ! grep -Fxq "$config" "$work/kernel-package/kernel.config"; then
+        echo "Missing early kernel setting: $config" >&2
+        exit 1
+    fi
+done
 if [[ $profile == probe ]]; then
     [[ $(<"$work/kernel-package/kernel-release.txt") == "$release" ]]
     if grep -q '/etc/root-partlabel' "$work/initramfs/rootfs.list"; then
@@ -129,9 +280,20 @@ if [[ $profile == probe ]]; then
     cp "$work/kernel-package/boot.img" "$work/delivery/boot-ramprobe.img"
 else
     test -s "$kernel_deb"
-    for config in CONFIG_USB_STORAGE=y CONFIG_USB_UAS=y CONFIG_EXT4_FS=y; do
-        grep -Fxq "$config" "$work/kernel-package/kernel.config"
-    done
+    [[ $(dpkg-deb -f "$kernel_deb" Version) == "$kernel_package_version" ]]
+    if ! grep -Fxq 'CONFIG_BT_LE=y' "$work/kernel-package/kernel.config"; then
+        echo 'Missing Bluetooth Low Energy support in the Phosh kernel.' >&2
+        exit 1
+    fi
+    if ! grep -Fxq 'CONFIG_SND_SOC_TFA987X=m' "$work/kernel-package/kernel.config"; then
+        echo 'Missing Salami TFA9873 speaker amplifier support.' >&2
+        exit 1
+    fi
+    if ! grep -Fxq 'CONFIG_EROFS_FS=m' "$work/kernel-package/kernel.config" ||
+       ! grep -Fxq 'CONFIG_EROFS_FS_ZIP=y' "$work/kernel-package/kernel.config"; then
+        echo 'Missing EROFS support for the GPU firmware importer.' >&2
+        exit 1
+    fi
     fetch_commit "$work/audioreach-topology" https://github.com/linux-msm/audioreach-topology.git "$audio_commit"
     bash "$project/scripts/build-rootfs.sh" "$work" "$kernel_deb" "$release"
     cp "$work/kernel-package/boot.img" "$work/delivery/boot-phosh-usb.img"
@@ -143,8 +305,36 @@ printf 'profile=%s\nreference=%s\nkernel-base=%s\nmkbootimg=%s\navb=%s\n' \
     "$profile" "$reference_commit" "$kernel_commit" "$mkbootimg_commit" "$avb_commit" \
     > "$work/delivery/SOURCES.txt"
 printf 'busybox-sha256=%s\n' "$(sha256sum -- "$busybox" | cut -d ' ' -f 1)" >> "$work/delivery/SOURCES.txt"
+if [[ -n $adsp_source ]]; then
+    adsp_manifest_sha256=$(sha256sum -- "$work/delivery/ADSP-SHA256SUMS" | cut -d ' ' -f 1)
+    {
+        printf 'stock-adsp-manifest-sha256=%s\n' "$adsp_manifest_sha256"
+        case "$adsp_manifest_sha256" in
+            97e92fe1bc28926c19419061d0932aa71a5ea264e739b39c0618cbad45ec36ab)
+                printf 'stock-adsp=PHB110_15.0.0.831(CN01)\n'
+                ;;
+            d5304a2c449cc751b8c8c6e4fa07aec3f5a172a0f1078125087e7c2afe6e0b13)
+                printf 'stock-adsp=PHB110_16.0.5.1301(CN01)\n'
+                ;;
+        esac
+    } >> "$work/delivery/SOURCES.txt"
+fi
 if [[ $profile == phosh ]]; then
-    printf 'audioreach-topology=%s\n' "$audio_commit" >> "$work/delivery/SOURCES.txt"
+    printf 'audioreach-topology=%s\nkernel-package-version=%s\n' "$audio_commit" "$kernel_package_version" \
+        >> "$work/delivery/SOURCES.txt"
+fi
+if [[ $keep_usb_awake == 1 ]]; then
+    printf 'probe-usb-runtime-pm=keep-awake\n' >> "$work/delivery/SOURCES.txt"
+fi
+if [[ $ucsi_log == 1 ]]; then
+    printf 'probe-ucsi-log-sha256=%s\n' \
+        "$(sha256sum -- "$project/patches/probe-ucsi-log.patch" | cut -d ' ' -f 1)" \
+        >> "$work/delivery/SOURCES.txt"
+fi
+if [[ $otg_vbus_log == 1 ]]; then
+    printf 'probe-otg-vbus-log-sha256=%s\n' \
+        "$(sha256sum -- "$project/patches/probe-otg-vbus-log.patch" | cut -d ' ' -f 1)" \
+        >> "$work/delivery/SOURCES.txt"
 fi
 (cd "$work/delivery" && sha256sum -- *) > "$work/SHA256SUMS"
 mv "$work/SHA256SUMS" "$work/delivery/"

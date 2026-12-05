@@ -4,6 +4,7 @@ systemd-sysv
 systemd-resolved
 systemd-timesyncd
 dbus-user-session
+login
 sudo
 kmod
 e2fsprogs
@@ -32,3 +33,4 @@ epiphany-browser
 nautilus
 gnome-console
 gnome-text-editor
+openssh-server

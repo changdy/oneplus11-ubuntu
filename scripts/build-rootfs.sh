@@ -52,7 +52,15 @@ grep -Fxq 'VERSION_CODENAME=resolute' "$root/etc/os-release"
 [[ $(chroot "$root" dpkg --print-architecture) == arm64 ]]
 test -s "$root/usr/share/wayland-sessions/phosh.desktop"
 test -x "$root/usr/bin/phrog"
+# Ubuntu's greetd and greetd-greeter PAM stacks both include the login policy.
+test -s "$root/etc/pam.d/login"
+test -x "$root/usr/sbin/sshd"
+if [[ -n ${SALAMI_SSH_AUTHORIZED_KEYS_FILE:-} ]]; then
+    systemctl --root="$root" is-enabled --quiet ssh.service
+    cmp "$SALAMI_SSH_AUTHORIZED_KEYS_FILE" "$root/home/salami/.ssh/authorized_keys"
+fi
 test -s "$root/usr/lib/modules/$release/modules.dep"
+grep -q '/snd-soc-tfa987x\.ko' "$root/usr/lib/modules/$release/modules.dep"
 cmp "$root/boot/boot.img-$release" "$work/kernel-package/boot.img"
 test -e "$root/etc/systemd/system/graphical.target.wants/greetd.service" || \
     systemctl --root="$root" is-enabled greetd.service

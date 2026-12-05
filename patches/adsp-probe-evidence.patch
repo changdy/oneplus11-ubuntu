@@ -1,0 +1,32 @@
+--- a/initramfs/init
++++ b/initramfs/init
+@@ -84,8 +84,19 @@
+ 
+ mount -t configfs configfs /sys/kernel/config
+ # Same gadget script as the installed system (salami-device usr/lib/salami/usb-gadget).
+-/bin/salami-usb-gadget
+-ifconfig usb0 192.168.77.2 netmask 255.255.255.0 up
++/bin/salami-usb-evidence &
++if [ -x /bin/salami-usb-export ]; then
++    /bin/salami-usb-export &
++fi
++if [ -x /bin/salami-radio-probe ]; then
++    /bin/salami-radio-probe &
++fi
++# An OTG device can claim host mode before the PC can connect to the gadget.
++# Keep the recorder and recovery timer running while the gadget is unavailable.
++while ! /bin/salami-usb-gadget ||
++      ! ifconfig usb0 192.168.77.2 netmask 255.255.255.0 up; do
++    sleep 2
++done
+ 
+ cat > /run/udhcpd.conf <<'EOF'
+ start 192.168.77.10
+@@ -111,7 +122,6 @@
+     done
+     cat /sys/block/sd*/ro > /run/evidence/disks-ro.txt || true
+ fi
+-dmesg > /run/evidence/dmesg.txt
+ httpd -p 192.168.77.2:8080 -h /run/evidence
+ echo SALAMI_USB_DIAGNOSTICS_READY >/dev/kmsg
+ echo SALAMI_USB_DIAGNOSTICS_READY

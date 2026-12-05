@@ -17,18 +17,55 @@ kernel=$output/work/kernel-build/arch/arm64/boot/Image
 test -f "$archive"
 test -f "$kernel"
 scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT
+guest=
+stop_guest() {
+    if [[ -n $guest ]]; then
+        kill -TERM "$guest" 2>/dev/null || true
+        wait "$guest" || true
+        guest=
+    fi
+}
+publish_logs() {
+    stop_guest
+    local serial_log
+    for serial_log in "$scratch"/qemu-*.txt; do
+        if [[ -f $serial_log ]]; then
+            cp -- "$serial_log" "$destination/"
+        fi
+    done
+    rm -rf -- "$scratch"
+}
+trap publish_logs EXIT
 root=$scratch/root
 disk=$scratch/test-usb.img
-log=$destination/qemu-systemd.txt
 
 mkdir "$root"
 tar --xattrs --xattrs-include='*' --acls --numeric-owner -xpf "$archive" -C "$root"
+if [[ ! -s $root/etc/pam.d/login ]]; then
+    echo 'Missing the Ubuntu login PAM policy required for Phrog.' >&2
+    exit 1
+fi
 chroot "$root" dpkg --print-architecture | tee "$destination/arm64-smoke.txt"
 chroot "$root" /usr/libexec/phosh --version | tee -a "$destination/arm64-smoke.txt"
 chroot "$root" phoc --version | tee -a "$destination/arm64-smoke.txt"
+chroot "$root" dpkg-query -W phrog | tee -a "$destination/arm64-smoke.txt"
 systemctl --root="$root" is-enabled greetd.service | tee -a "$destination/arm64-smoke.txt"
 systemctl --root="$root" get-default | tee -a "$destination/arm64-smoke.txt"
+release=$(<"$output/work/kernel-build/include/config/kernel.release")
+package=linux-image-$release
+version=$(dpkg-deb -f "$output/artifacts/$package.deb" Version)
+installed=$(chroot "$root" dpkg-query -W -f '${Version}' "$package")
+test "$installed" = "$version"
+printf '%s\t%s\n' "$package" "$installed" | tee "$destination/kernel-package.txt"
+test -s "$root/usr/lib/modules/$release/modules.dep"
+cmp "$root/boot/boot.img-$release" "$output/artifacts/boot-phosh-usb.img"
+if [[ -f $output/artifacts/ADSP-SHA256SUMS ]]; then
+    (
+        cd "$root/usr/lib/firmware/qcom/sm8550/oneplus/salami"
+        sed 's|  adsp/|  |' "$output/artifacts/ADSP-SHA256SUMS" | sha256sum --check --strict --quiet
+    )
+    printf 'ADSP firmware matches the build manifest\n' | tee -a "$destination/arm64-smoke.txt"
+fi
 
 # This disk exists only inside the emulator. Use the same name that /init looks for.
 truncate -s 8G "$disk"
@@ -40,24 +77,78 @@ start=2048, size=16773120, type=linux, name="salami_phosh_usb"
 EOF
 mke2fs -q -t ext4 -F -b 4096 -d "$root" -E offset=1048576 "$disk" 2096640
 
-timeout --kill-after=5s 210s qemu-system-aarch64 \
-    -machine virt -cpu cortex-a72 -m 2048 -smp 2 \
-    -kernel "$kernel" -nographic -serial stdio -monitor none -nic none -no-reboot \
-    -device qemu-xhci,id=xhci \
-    -drive if=none,id=rootusb,format=raw,file="$disk" \
-    -device usb-storage,bus=xhci.0,drive=rootusb > "$log" 2>&1 &
-guest=$!
-for attempt in $(seq 105); do
-    if grep -q 'salami: switching to .*salami_phosh_usb' "$log" &&
-        grep -Eq 'Reached target .*Graphical Interface|salami-phosh login:' "$log"; then
-        kill -TERM "$guest" 2>/dev/null || true
-        wait "$guest" || true
-        grep -E 'salami: switching to|Welcome to|Reached target .*Graphical Interface|salami-phosh login:' "$log"
-        exit 0
+start_guest() {
+    local serial_log=$1
+    shift
+    timeout --kill-after=5s 360s qemu-system-aarch64 \
+        -machine virt -cpu cortex-a72 -m 2048 -smp 2 \
+        -kernel "$kernel" -nographic -serial stdio -monitor none -nic none -no-reboot \
+        "$@" > "$serial_log" 2>&1 &
+    guest=$!
+}
+
+wait_for_log() {
+    local serial_log=$1 pattern=$2
+    until grep -Eq "$pattern" "$serial_log"; do
+        if ! kill -0 "$guest" 2>/dev/null; then
+            tail -60 "$serial_log" >&2
+            return 1
+        fi
+        sleep 2
+    done
+    grep -E "$pattern" "$serial_log"
+}
+
+make_rejection_disk() {
+    local image=$1 tree=$2
+    truncate -s 64M "$image"
+    sfdisk --no-reread --no-tell-kernel "$image" <<'EOF'
+label: gpt
+unit: sectors
+
+start=2048, size=126976, type=linux, name="salami_phosh_usb"
+EOF
+    mke2fs -q -t ext4 -F -b 4096 -d "$tree" -E offset=1048576 "$image" 15872
+}
+
+reject=$scratch/reject
+mkdir -p "$reject/etc" "$reject/sbin"
+install -m 755 /dev/null "$reject/sbin/init"
+make_rejection_disk "$scratch/usb-no-marker.img" "$reject"
+printf 'Salami QEMU fixture\n' > "$reject/etc/salami-phosh-release"
+make_rejection_disk "$scratch/non-usb.img" "$reject"
+
+log=$scratch/qemu-reject-non-usb.txt
+start_guest "$log" -drive if=none,id=nonusb,format=raw,file="$scratch/non-usb.img" \
+    -device virtio-blk-device,drive=nonusb
+wait_for_log "$log" 'vda: vda1'
+wait_for_log "$log" 'salami: root salami_phosh_usb not usable \(not found\)'
+stop_guest
+
+log=$scratch/qemu-reject-usb-marker.txt
+checksum=$(sha256sum -- "$scratch/usb-no-marker.img")
+start_guest "$log" -device qemu-xhci,id=xhci \
+    -drive if=none,id=rootusb,format=raw,file="$scratch/usb-no-marker.img" \
+    -device usb-storage,bus=xhci.0,drive=rootusb
+wait_for_log "$log" 'salami: root salami_phosh_usb not usable \(/dev/sd[a-z]+[0-9]+\)'
+stop_guest
+printf '%s\n' "$checksum" | sha256sum --check --strict
+for log in "$scratch/qemu-reject-non-usb.txt" "$scratch/qemu-reject-usb-marker.txt"; do
+    if grep -q 'salami: switching to' "$log"; then
+        echo "QEMU switched to an invalid root: $log" >&2
+        exit 1
     fi
-    kill -0 "$guest" 2>/dev/null || break
-    sleep 2
 done
-wait "$guest" || true
-tail -60 "$log" >&2
-exit 1
+
+log=$scratch/qemu-systemd.txt
+internal_checksum=$(sha256sum -- "$scratch/non-usb.img")
+start_guest "$log" -device qemu-xhci,id=xhci \
+    -drive if=none,id=nonusb,format=raw,file="$scratch/non-usb.img" \
+    -device virtio-blk-device,drive=nonusb \
+    -drive if=none,id=rootusb,format=raw,file="$disk" \
+    -device usb-storage,bus=xhci.0,drive=rootusb
+wait_for_log "$log" 'salami: non-USB disk /dev/vda is read-only'
+wait_for_log "$log" 'salami: switching to /dev/sd[a-z]+[0-9]+ \(salami_phosh_usb\)'
+wait_for_log "$log" 'Reached target .*Graphical Interface|salami-phosh login:'
+stop_guest
+printf '%s\n' "$internal_checksum" | sha256sum --check --strict

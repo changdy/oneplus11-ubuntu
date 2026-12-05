@@ -2,7 +2,11 @@
 .gitignore text eol=lf
 .gitmodules text eol=lf
 *.md text eol=lf
-*.patch text eol=lf whitespace=-blank-at-eol
+*.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
+*.c text eol=lf
+*.conf text eol=lf
+*.config text eol=lf
+*.ps1 text eol=lf
 *.py text eol=lf
 *.sh text eol=lf
 *.txt text eol=lf

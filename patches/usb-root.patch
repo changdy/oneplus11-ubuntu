@@ -1,10 +1,26 @@
 diff --git a/initramfs/init b/initramfs/init
 --- a/initramfs/init
 +++ b/initramfs/init
-@@ -24,23 +24,30 @@
+@@ -24,23 +24,46 @@
  mount -t sysfs sysfs /sys
  mount -t devtmpfs devtmpfs /dev
  
++protect_non_usb_disks() {
++    for node in /sys/class/block/*; do
++        [ -e "$node/device" ] && [ ! -e "$node/partition" ] || continue
++        path=$(readlink -f "$node") || return 1
++        case "$path" in
++            */usb[0-9]*/*) continue ;;
++        esac
++        disk=/dev/${node##*/}
++        if ! blockdev --setro "$disk"; then
++            echo "salami: cannot protect non-USB disk $disk" > /dev/kmsg
++            return 1
++        fi
++        echo "salami: non-USB disk $disk is read-only" > /dev/kmsg
++    done
++}
++
 -# Persistent image (/etc/root-partlabel): boot the installed root read-only and
 -# leave remount, fsck and the USB link to it. If the root is not found or not
 -# mountable the shell below runs instead, keeping the bounded timer. Failures after
@@ -34,13 +50,13 @@ diff --git a/initramfs/init b/initramfs/init
 -    if [ -n "$root" ] && mount -t ext4 -o ro "$root" /newroot; then
 -        if [ -x /newroot/sbin/init ]; then
 +    if [ -n "$root" ] && mount -t ext4 -o ro,noload "$root" /newroot; then
-+        if [ -f /newroot/etc/salami-phosh-release ] && [ -x /newroot/sbin/init ]; then
++        if [ -f /newroot/etc/salami-phosh-release ] && [ -x /newroot/sbin/init ] && protect_non_usb_disks; then
 +            umount /newroot
 +            mount -t ext4 -o rw "$root" /newroot
              echo "salami: switching to $root ($label)" > /dev/kmsg
              # A failed move still exits through the reboot trap.
              for m in dev proc sys; do mount --move "/$m" "/newroot/$m"; done
-@@ -104,11 +111,10 @@
+@@ -104,11 +127,10 @@
      done
      cat /sys/block/sd*/ro > /run/evidence/disks-ro.txt || true
  fi

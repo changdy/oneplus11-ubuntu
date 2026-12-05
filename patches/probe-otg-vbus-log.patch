@@ -1,0 +1,57 @@
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -1605,6 +1605,12 @@
+ 	notification &= 0xff;
+ 
+ 	if (battmgr->variant == OPLUS_BATTMGR_SM8550 &&
++	    (notification == NOTIF_OPLUS_OTG_ENABLE ||
++	     notification == NOTIF_OPLUS_OTG_DISABLE))
++		dev_info(battmgr->dev, "salami-otg-vbus: OTG notification enable=%d\n",
++			 notification == NOTIF_OPLUS_OTG_ENABLE);
++
++	if (battmgr->variant == OPLUS_BATTMGR_SM8550 &&
+ 	    (notification == NOTIF_BAT_PROPERTY || notification == NOTIF_BAT_STATUS ||
+ 	     notification == NOTIF_BAT_CHARGING_STATE || notification == NOTIF_USB_PROPERTY))
+ 		schedule_work(&battmgr->oplus_charging_work);
+@@ -2275,6 +2281,8 @@
+ 
+ 	mutex_lock(&battmgr->lock);
+ 	ret = qcom_battmgr_request(battmgr, &req, sizeof(req));
++	if (battmgr->variant == OPLUS_BATTMGR_SM8550)
++		dev_info(battmgr->dev, "salami-otg-vbus: power notifications result=%d\n", ret);
+ 	if (ret) {
+ 		dev_err(battmgr->dev, "failed to request power notifications: %d\n", ret);
+ 		mutex_unlock(&battmgr->lock);
+@@ -2287,6 +2295,7 @@
+ 		power_supply_changed(battmgr->bat_psy);
+ 		ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+ 					   OPLUS_SM8550_USB_OTG_AP_ENABLE, 1);
++		dev_info(battmgr->dev, "salami-otg-vbus: AP control enable=1 result=%d\n", ret);
+ 		if (ret)
+ 			dev_err(battmgr->dev, "failed to enable OTG control from AP: %d\n", ret);
+ 
+@@ -2340,9 +2349,12 @@
+ 
+ 	mutex_lock(&battmgr->lock);
+ 	if (battmgr->variant == OPLUS_BATTMGR_SM8550) {
++		bool enable = READ_ONCE(battmgr->oplus.otg_state);
++
+ 		ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_SET,
+-					   OPLUS_SM8550_USB_OTG_VBUS_ENABLE,
+-					   battmgr->oplus.otg_state);
++					   OPLUS_SM8550_USB_OTG_VBUS_ENABLE, enable);
++		dev_info(battmgr->dev, "salami-otg-vbus: VBUS request enable=%d result=%d\n",
++			 enable, ret);
+ 		if (ret)
+ 			dev_err(battmgr->dev, "failed to switch OTG VBUS: %d\n", ret);
+ 		goto out;
+@@ -3165,6 +3177,8 @@
+ 		return ret;
+ 
+ 	pmic_glink_client_register(battmgr->client);
++	if (battmgr->variant == OPLUS_BATTMGR_SM8550)
++		dev_info(dev, "salami-otg-vbus: SM8550 battery manager bound\n");
+ 
+ 	return 0;
+ }

@@ -14,6 +14,11 @@
  # Never append in place to kbuild's Image; incremental rebuilds would append the DTB twice.
  cat "$b/arch/arm64/boot/Image" "$b/arch/arm64/boot/dts/qcom/sm8550-oneplus-salami.dtb" > "$b/Image-dtb"
  
+@@ -36,3 +40,3 @@
+ rm -rf "$o"
+ mkdir -p "$o"
+-sh "$here/tools/package-kernel.sh" "$k" "$b" "$o" 1
++sh "$here/tools/package-kernel.sh" "$k" "$b" "$o" "${SALAMI_KERNEL_PACKAGE_VERSION:-1}"
 --- a/tools/package-kernel.sh
 +++ b/tools/package-kernel.sh
 @@ -54,6 +54,10 @@

@@ -1,10 +1,18 @@
 # OnePlus 11 Ubuntu + Phosh
 
-目标设备为 Bootloader 已解锁的国行一加 11 `PHB110`（`salami`）。参考项目基于 ColorOS 16，本机使用 ColorOS 15 `PHB110_15.0.0.831(CN01)`，已实测 RAM 探针启动和自动返回安卓。系统使用 Linux `7.3.5` 的 Salami 补丁栈、Ubuntu 26.04 LTS ARM64（`resolute` 及其更新仓库）、Phosh 和 Phrog 登录界面。
+目标设备为 Bootloader 已解锁的国行一加 11 `PHB110`（`salami`）。参考项目基于 ColorOS 16，本机使用 ColorOS 15 `PHB110_15.0.0.831(CN01)`，已实测从外置 U 盘进入 Phosh，正常关机后回到 ColorOS 原 A 槽。系统使用 Linux `7.3.5` 的 Salami 补丁栈、Ubuntu 26.04 LTS ARM64（`resolute` 及其更新仓库）、Phosh 和 Phrog 登录界面。
 
-第一次启动 RAM 探针，验证内核、设备树和 USB 调试。完整桌面接着从 USB-C 外置介质启动。两个流程都使用 Fastboot 临时启动，保留手机的分区布局、Android 数据和原厂启动分区。外置介质切换需要在真机上验收。
+2026 年 12 月 5 日，这台测试机完成内置单系统安装。普通开机从 A 槽进入 Ubuntu，根文件系统是原厂约 456.2 GiB `userdata` 上的 ext4。内屏 Phosh 已使用 Adreno，双扬声器、双麦、蓝牙扫描、熄屏 Wi-Fi 和 4G 数据及重连通过真机验收。5G 实际数据仍待验收。[当前进度](docs/status.md) · [内置安装与回退记录](docs/validation.md#12-月-5-日单系统-userdata-安装)
 
-[实机与虚拟机验证记录](docs/validation.md) · [原厂加密备份与解包说明](backups/README.md) · [原厂 ADSP 固件准备](docs/firmware.md)
+这台建档电脑用 USB 数据线建立 NCM 链路。在仓库根目录打开 PowerShell，可使用本机已有的客户端密钥和已核验的手机主机公钥连接。
+
+```powershell
+ssh -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=build/userdata-install-20261205/ready-c/usb-known-hosts -i build/phosh-adsp-numeric-ssh-20261204T145126Z/client/ssh_ed25519 salami@192.168.77.2
+```
+
+同一局域网内也可通过 Wi-Fi SSH。先从 USB SSH 用 `ip -4 -o addr show dev wlp1s0 scope global` 查看手机当前地址，再把连接地址改为该 Wi-Fi 地址，同时加 `-o HostKeyAlias=192.168.77.2` 校验原主机公钥。当前手机的熄屏策略保留背光超时，关闭自动挂起和 Wi-Fi 省电。内置安装上可用 `sudo bash scripts/keep-wifi-on-screen-off.sh wlp1s0` 复现。
+
+[实机与虚拟机验证](docs/validation.md) · [原厂加密备份](backups/README.md) · [原厂 ADSP 固件](docs/firmware.md) · [COS15 蜂窝数据](docs/cellular.md)
 
 ## 参考工程和取舍
 
@@ -15,7 +23,7 @@
 | `references/ubuntu-oneplus-salami` | 对照 Ubuntu ARM64 软件源和 ALSA 包。其 Android 15 镜像使用不同的设备树和分区布局。 |
 | `references/oneplus-negroni-arch-linux` | 参考离线校验、USB 诊断、保留 `super` 等原厂分区的做法。其板级配置面向一加 10 Pro。 |
 
-构建时用 `git archive` 在输出目录中展开固定提交，再应用 USB 启动补丁。参考目录可独立更新。固件服务在手机上临时建立只读 `vendor_a` 映射，把该机的固件复制到外置根文件系统。首版包含音频 UCM 和拓扑，实际音频还依赖与本机匹配的 DSP 固件和真机验证。基带 EFS 与校准内容留在手机的原厂分区。
+构建时用 `git archive` 在输出目录中展开固定提交，再应用本项目的启动与设备补丁。固件服务在手机上临时建立只读 `vendor_a` 映射，将匹配的 GPU 固件复制到 Ubuntu。Phosh 构建包含 GPU IOMMU 重试、渲染节点选择、音频 UCM、拓扑和 TFA9873 功放驱动。蜂窝 NV 原件保存在原厂分区，Ubuntu 使用两级副本。
 
 ## 构建
 
@@ -53,10 +61,34 @@ sudo env SALAMI_PASSWORD_HASH_FILE="$HOME/salami-password.hash" \
 
 构建通过检查后，`artifacts/` 会包含启动镜像、`SHA256SUMS`、源版本和构建编号。Phosh 构建还会输出 `rootfs.tar.xz`、软件包清单和匹配的内核 `.deb`。`SALAMI_REFERENCE` 可指向另一处包含固定提交的本地参考仓库。
 
+Phosh 的内核包使用 UTC 构建时间区分版本。更新或回退时，先在外置 Ubuntu 安装对应的内核包，再用同一构建的 `boot-phosh-usb.img` 临时启动。保留上一套内核包和启动镜像，方便恢复。
+
+Phosh 包含 OpenSSH。需要开机后远程登录时，在构建命令的 `env` 参数中传入 `SALAMI_SSH_AUTHORIZED_KEYS_FILE`，指向电脑的 SSH 公钥文件。生成的镜像会启用 `ssh.service`，首次启动时生成主机密钥。使用对应私钥运行 `ssh -i <私钥文件> salami@<手机地址>`。本机 Phrog 仍使用构建时设置的密码。
+
+Salami 的 WCN7850 需要本机原厂蓝牙地址完成控制器注册。可在 ColorOS 开启蓝牙后查询 `persist.vendor.service.bdroid.bdaddr`。这台 PHB110 的属性记录为空，已从同一设备校验过的 ColorOS 备份取得 Android 安全设置保存的蓝牙地址，并通过 BlueZ 上电和扫描验证。将地址保存在 Ubuntu 的 `/var/lib/salami/bluetooth-address`，权限设为 `0600`。设备服务在 HCI 出现时读取该文件。
+
+验证真机 USB-C 主机和外置根时，设置 `SALAMI_ADSP_FIRMWARE_DIR`，构建带匹配原厂 ADSP 的探针和 Phosh 镜像。用同次 Phosh 构建生成的根文件系统准备外置盘。提取目录、日志和回退流程见 [原厂 ADSP 固件准备](docs/firmware.md)。
+
 ## 实机验证顺序
 
 1. 核对型号、底包、当前槽位和启动镜像 SHA-256，确认已进入 Bootloader Fastboot。用 `fastboot -s <序列号> boot boot-ramprobe.img` 临时启动。USB NCM 连接后，可以从 `http://192.168.77.2:8080/` 读取 `build-id.txt`、`compatible.txt`、`uname.txt` 和 `dmesg.txt`。探针的回退计时从 initramfs 开始运行后生效。
 2. 在外置 USB 介质上准备一个空的 ext4 分区，把 **GPT 分区名**设为 `salami_phosh_usb`。Linux 电脑上核对挂载目标确实指向外置设备，校验 `rootfs.tar.xz` 后用 root 解包，保留数字属主、ACL 和扩展属性，例如 `sudo tar --numeric-owner --acls --xattrs --xattrs-include='*' -xpf rootfs.tar.xz -C <已核对的外置盘挂载点>`。解包完成后正常卸载外置盘。
 3. 用 `fastboot -s <序列号> boot boot-phosh-usb.img` 临时启动。Fastboot 传输完毕后，把手机 USB-C 线换成已准备好的 OTG 外置盘。initramfs 等待约 45 秒，只会尝试从 USB 总线上的指定分区启动，并检查镜像标记。测试 Phrog 登录、Phosh 会话、触控、软键盘、GPU 和 Wi-Fi。完成后关机，拔盘，再从原启动槽开机。
 
-真机需先验证手机能给 U 盘供电并识别 U 盘。板级的 USB-C 主机供电经原厂 ADSP 固件和 PMIC GLINK 控制，USB 角色由 UCSI 驱动设置。对外置根文件系统启动，这些依赖需要在挂载根文件系统之前就绪。真机 Phosh 图形会话、内屏和触控仍待实测。
+本机已验证 OTG 供电、外置根、内屏触控登录和 Wi-Fi SSH。USB-C 主机供电经原厂 ADSP 和 PMIC GLINK 控制，UCSI 负责切换 USB 角色，这些依赖要在挂载根前就绪。实机回退基线是 `phosh-adsp-f0dde104-20261204T145934Z`，启动包 SHA-256 为 `45f2432d952f9431e08e655e77950050ddb495b5c81f1bdbc7b5351097eea900`。保留该启动包及其配套、可登录的 U 盘。[12 月 5 日现场复核](docs/validation.md#12-月-5-日-cos15-内刷前复核)
+
+## 外置救援与内置安装
+
+内置安装已完成。以下流程保留供同机回退、重建和经过授权的内置操作参考。试用或救援时使用 RAM 探针与外置根。[现机恢复路径](docs/validation.md#这台-phb110-的回退路径)
+
+目标设备为国行 PHB110 / 22811，底包为 `PHB110_15.0.0.831(CN01)`。COS16 参考安装器会格式化 `linux_root` 和 `linux_home`，最后写 `boot_a`。本项目的 `boot-phosh-usb.img` 只接纳 USB 总线的 ext4 根，给内置分区取同名也会被跳过。将这个镜像直接写到手机的 boot 分区，仍然依赖外置盘。[参考安装器](references/oneplus11-mainline-linux/tools/install-clean-system.sh) · [本项目的根盘筛选](patches/usb-root.patch)
+
+1. **留好退路。** 在原厂 Android 核对型号、项目号和底包。在 Bootloader Fastboot 复读 `getvar unlocked`、`getvar current-slot` 及双方槽位状态，记录当次设备序列号供 `fastboot -s` 选机。本机已从原 A 槽成功返回 ColorOS。已保存在本地并验签同构建指纹的官方 831 完整 OTA，从中重建的五份启动镜像在签名覆盖范围内与 A 槽备份逐字节相同。原厂归档和解密密钥需独立保存。机主已确认本次跳过空白机的个人数据备份。[原厂备份及恢复范围](backups/README.md) · [完整 OTA 校验记录](docs/firmware.md#831-完整-ota-校验)
+2. **先在原厂布局临时启动只读候选。** 在这台 PHB110 上，带早期 UFS PHY 驱动的 7.3.5 候选已通过 USB 报告六个 UFS 盘均只读，十二段 GPT 与本机原厂备份匹配。复测时保持数据线直连，核对机型、底包、解锁状态、槽位和镜像哈希，启动日志采集，再从 Bootloader 执行 `fastboot -s <当前序列号> boot <boot-ufs-trial.img>`。检查报告末行 `STOCK verified six LUNs`，并用 ADB 确认原 A 槽重新开机。[实机记录和镜像校验值](docs/validation.md#12-月-5-日真机只读-ufs-试启动)
+3. **在救援盘上排演首次联网。** 用备用 U 盘承载候选用户空间，保留原盘。把这台电脑的 SSH 公钥及手机专用 NetworkManager 配置安全地预置到候选，检查 SSH 已启用、配置为开机自动连接且不依赖图形登录。冷启动后从电脑建立新 SSH，锁屏后重新连接。若更换 SSH 主机密钥，在手机上核对新指纹。如果 Wi-Fi 未连上，现场用屏幕、触控进入 Phosh，或关机后读取外置盘 journal。
+4. **确定内置空间后才写入。** 在真正改盘前给出本机具体分区、起止 LBA、数据损失和恢复方案，取得当次授权。COS16 参考布局会清空原 Android 用户数据。把 GPT 写回只能恢复边界，个人数据需独立恢复。USB 盘和 UFS 的 `/dev/sdX` 会随启动方式变化，本机已出现重排。按实际总线路径和分区身份确认目标。只写批准的范围，保留 `super`、基带、校准和原厂引导链。
+5. **分两次验证根和启动槽。** 写入并回读校验专用根分区后，先用 `fastboot -s <序列号> boot <内置候选.img>` 临时加载，从 `findmnt /`、sysfs 和 PARTUUID 确认真正使用了内置根。验收冷启动、现场解锁和滑动、熄屏后新建 Wi-Fi SSH、重启后自动联网。通过后再决定是否固化 boot、具体槽位和回退镜像；届时按批准的单一槽位写入、回读并核对 SHA-256。A/B 槽与 GPT、`userdata` 的恢复范围不同。[Android 槽位与启动状态](https://source.android.com/docs/core/ota/ab#slots)
+
+已验收的方案沿用原 GPT，在整个 `userdata` 上创建 ext4 并使用 `boot_a`。此前模拟过的 64 GiB 并存布局未应用到真机。`scripts/build-ufs-trial.sh FIELD_BUILD STOCK_BOOT_GPT_DIR FIELD_EXT4 NEW_OUTPUT` 组装本机的只读试启动镜像，`scripts/build-userdata.sh BASE_BUILD TESTED_ARTIFACTS NEW_OUTPUT [REUSE_USERDATA_ARTIFACTS]` 用已验收的固定镜像组生成内置安装器和常驻镜像。两条入口均检查本次基线的哈希，产物包含受控数据，仅用于本机。[只读候选及实测](docs/validation.md#12-月-5-日真机只读-ufs-试启动) · [单系统安装证据](docs/validation.md#12-月-5-日单系统-userdata-安装)
+
+**临时启动失败时**，完整 Ubuntu 优先正常关机，断电后拔 OTG，再启动当前槽中的系统。早期卡死时可按一加 11 手册同时长按电源键和音量上键约 10 秒强制关机。当前 A 槽会正常启动内置 Ubuntu。从此状态恢复 ColorOS 需用原厂备份恢复 `boot_a`，并经原厂 Recovery 格式化 `userdata`，届时 Ubuntu 数据会被清除。[现机恢复路径](docs/validation.md#这台-phb110-的回退路径) · [一加 11 官方手册，第 6 页](https://service.oneplus.com/content/dam/support/user-manuals/common/OnePlus_11_5G_User_Manual_EN.pdf#page=6)

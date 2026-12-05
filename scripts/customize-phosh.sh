@@ -33,20 +33,58 @@ printf 'salami:%s\n' "$hash" | chroot "$root" chpasswd -e
 unset hash
 chroot "$root" passwd -l root
 
+install -d "$root/etc/ssh/sshd_config.d" "$root/etc/systemd/system/sshd-keygen.service.d"
+cat > "$root/etc/ssh/sshd_config.d/10-salami.conf" <<'EOF'
+AllowUsers salami
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+EOF
+# systemd treats an empty machine-id as an existing installation. The key generator is idempotent.
+cat > "$root/etc/systemd/system/sshd-keygen.service.d/50-salami.conf" <<'EOF'
+[Unit]
+ConditionFirstBoot=
+ConditionPathIsReadWrite=/etc/ssh
+ConditionPathIsSymbolicLink=!/etc/ssh
+EOF
+# Package installation creates staging host keys. Generate fresh keys on the device.
+rm -f -- "$root"/etc/ssh/ssh_host_*_key{,.pub}
+systemctl --root="$root" disable ssh.socket ssh.service
+if [[ -n ${SALAMI_SSH_AUTHORIZED_KEYS_FILE:-} ]]; then
+    chroot "$root" install -d -o salami -g salami -m 700 /home/salami/.ssh
+    install -m 600 -- "$SALAMI_SSH_AUTHORIZED_KEYS_FILE" "$root/home/salami/.ssh/authorized_keys"
+    chroot "$root" chown salami:salami /home/salami/.ssh/authorized_keys
+    chroot "$root" ssh-keygen -l -f /home/salami/.ssh/authorized_keys >/dev/null
+    systemctl --root="$root" enable ssh.service sshd-keygen.service
+fi
+
 # Reuse board assets and explicit read-only firmware import. Skip the upstream
 # GNOME extensions, debug shell and slot-success service in a temporary system.
 for file in \
     etc/modprobe.d/salami-refresh.conf \
     usr/lib/environment.d/50-salami-llvm-host-cpu.conf \
+    usr/lib/udev/rules.d/81-salami-bluetooth.rules \
     usr/lib/udev/rules.d/99-salami-desktop-volumes.rules \
+    usr/lib/systemd/system/salami-bluetooth-address@.service \
     usr/lib/systemd/system/salami-import-gpu-firmware.service \
     usr/share/alsa/ucm2/OnePlus/salami/HiFi.conf; do
     install -D -m 644 "$device/$file" "$root/$file"
 done
 cp -a "$device/usr/share/alsa/ucm2/conf.d" "$root/usr/share/alsa/ucm2/"
-for file in import-gpu-firmware wifi-board; do
+adsp_path=lib/firmware/qcom/sm8550/oneplus/salami
+if [[ -d $work/initramfs/extra/$adsp_path ]]; then
+    install -d "$root/usr/$adsp_path"
+    install -m 644 -t "$root/usr/$adsp_path" -- "$work/initramfs/extra/$adsp_path/"*
+fi
+for file in bluetooth-address import-gpu-firmware wifi-board; do
     install -D -m 755 "$device/usr/lib/salami/$file" "$root/usr/lib/salami/$file"
 done
+# Cover internal UFS disks that register after initramfs has switched root.
+cat > "$root/usr/lib/udev/rules.d/60-salami-ufs-read-only.rules" <<'EOF'
+ACTION=="add", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNELS=="1d84000.ufshc", ATTR{ro}=="0", RUN+="/usr/sbin/blockdev --setro %N"
+EOF
+chmod 644 "$root/usr/lib/udev/rules.d/60-salami-ufs-read-only.rules"
 aarch64-linux-gnu-gcc -O2 -ffreestanding -nostdlib -shared -fPIC -Wl,-z,noexecstack \
     -o "$root/usr/lib/salami/libllvm-host-cpu.so" "$reference/rootfs/llvm-host-cpu.c"
 chmod 644 "$root/usr/lib/salami/libllvm-host-cpu.so"
@@ -58,11 +96,31 @@ m4 -I "$reference/audio" -I "$work/audioreach-topology" "$reference/audio/salami
 alsatplg -c "$work/salamisnd.conf" -o "$topology"
 chmod 644 "$topology"
 
+install -D -m 755 "$(dirname -- "$0")/reprobe-salami-gpu.sh" "$root/usr/lib/salami/reprobe-gpu"
+install -D -m 755 "$(dirname -- "$0")/with-salami-render-node.sh" "$root/usr/lib/salami/with-render-node"
+sed -i 's|^command = "/usr/libexec/phrog-greetd-session"$|command = "/usr/lib/salami/with-render-node /usr/libexec/phrog-greetd-session"|' \
+    "$root/etc/greetd/phrog.toml"
+sed -i 's|^Exec=phosh-session$|Exec=/usr/lib/salami/with-render-node phosh-session|' \
+    "$root/usr/share/wayland-sessions/phosh.desktop"
+grep -Fxq 'command = "/usr/lib/salami/with-render-node /usr/libexec/phrog-greetd-session"' "$root/etc/greetd/phrog.toml"
+grep -Fxq 'Exec=/usr/lib/salami/with-render-node phosh-session' "$root/usr/share/wayland-sessions/phosh.desktop"
+cat > "$root/usr/lib/systemd/system/salami-prepare-gpu.service" <<'EOF'
+[Unit]
+Description=Prepare the Salami Adreno GPU before graphical login
+ConditionPathExists=/sys/bus/platform/devices/3da0000.iommu
+After=systemd-udev-trigger.service salami-import-gpu-firmware.service
+Wants=salami-import-gpu-firmware.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/salami/reprobe-gpu
+TimeoutStartSec=20s
+EOF
 install -d "$root/etc/systemd/system/greetd.service.d"
 cat > "$root/etc/systemd/system/greetd.service.d/50-salami-firmware.conf" <<'EOF'
 [Unit]
-Wants=salami-import-gpu-firmware.service
-After=salami-import-gpu-firmware.service
+Wants=salami-import-gpu-firmware.service salami-prepare-gpu.service
+After=salami-import-gpu-firmware.service salami-prepare-gpu.service
 EOF
 systemctl --root="$root" enable greetd.service NetworkManager.service systemd-resolved.service \
     bluetooth.service salami-import-gpu-firmware.service

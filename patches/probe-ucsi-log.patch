@@ -1,0 +1,123 @@
+diff --git a/drivers/usb/typec/ucsi/ucsi_glink.c b/drivers/usb/typec/ucsi/ucsi_glink.c
+--- a/drivers/usb/typec/ucsi/ucsi_glink.c
++++ b/drivers/usb/typec/ucsi/ucsi_glink.c
+@@ -303,10 +303,12 @@
+ 
+ 	ret = pmic_glink_ucsi_read(ucsi->ucsi, UCSI_CCI, &cci, sizeof(cci));
+ 	if (ret) {
+-		dev_err(ucsi->dev, "failed to read CCI on notification\n");
+-		return;
+-	}
+-
++		dev_err(ucsi->dev, "failed to read CCI on notification: %d\n", ret);
++		return;
++	}
++
++	dev_info(ucsi->dev, "salami-ucsi: glink cci=0x%08x connector=%lu busy=%d\n",
++		 cci, UCSI_CCI_CONNECTOR(cci), !!(cci & UCSI_CCI_BUSY));
+ 	ucsi_notify_common(ucsi->ucsi, cci);
+ }
+ 
+@@ -337,6 +339,7 @@
+ 			return;
+ 		}
+ 		ucsi->ucsi_registered = true;
++		dev_info(ucsi->dev, "salami-ucsi: glink UCSI registration started\n");
+ 	} else if (ucsi->ucsi_registered && !pd_running) {
+ 		ucsi_unregister(ucsi->ucsi);
+ 		ucsi->ucsi_registered = false;
+@@ -356,6 +359,7 @@
+ 		pmic_glink_ucsi_write_ack(ucsi, data, len);
+ 		break;
+ 	case UC_UCSI_USBC_NOTIFY_IND:
++		dev_info(ucsi->dev, "salami-ucsi: glink notification received\n");
+ 		schedule_work(&ucsi->notify_work);
+ 		break;
+ 	}
+diff --git a/drivers/usb/typec/ucsi/ucsi.c b/drivers/usb/typec/ucsi/ucsi.c
+--- a/drivers/usb/typec/ucsi/ucsi.c
++++ b/drivers/usb/typec/ucsi/ucsi.c
+@@ -853,6 +853,15 @@
+ 
+ 	ret = ucsi_send_command_common(con->ucsi, command, &con->status, size,
+ 				       NULL, 0, conn_ack);
++	if (ret >= 0)
++		dev_info(con->ucsi->dev,
++			 "salami-ucsi: status con=%u ack=%d len=%d change=0x%04x connected=%u source=%u partner=%u flags=0x%02x\n",
++			 con->num, conn_ack, ret,
++			 (unsigned int)UCSI_CONSTAT(con, CHANGE),
++			 (unsigned int)UCSI_CONSTAT(con, CONNECTED),
++			 (unsigned int)UCSI_CONSTAT(con, PWR_DIR),
++			 (unsigned int)UCSI_CONSTAT(con, PARTNER_TYPE),
++			 (unsigned int)UCSI_CONSTAT(con, PARTNER_FLAGS));
+ 
+ 	return ret < 0 ? ret : 0;
+ }
+@@ -1324,6 +1333,15 @@
+ 	typec_unregister_partner(con->partner);
+ 	memset(&con->partner_identity, 0, sizeof(con->partner_identity));
+ 	con->partner = NULL;
++}
++
++static int ucsi_set_usb_role_logged(struct ucsi_connector *con, enum usb_role role)
++{
++	int ret = usb_role_switch_set_role(con->usb_role_sw, role);
++
++	dev_info(con->ucsi->dev, "salami-ucsi: role con=%u request=%s switch=%d result=%d\n",
++		 con->num, usb_role_string(role), !IS_ERR_OR_NULL(con->usb_role_sw), ret);
++	return ret;
+ }
+ 
+ static void ucsi_partner_change(struct ucsi_connector *con)
+@@ -1373,7 +1391,7 @@
+ 	       UCSI_CONSTAT(con, PARTNER_FLAG_USB4_GEN4))))
+ 		u_role = USB_ROLE_NONE;
+ 
+-	ret = usb_role_switch_set_role(con->usb_role_sw, u_role);
++	ret = ucsi_set_usb_role_logged(con, u_role);
+ 	if (ret)
+ 		dev_err(con->ucsi->dev, "con:%d: failed to set usb role:%d\n",
+ 			con->num, u_role);
+@@ -1560,9 +1578,10 @@
+ void ucsi_connector_change(struct ucsi *ucsi, u8 num)
+ {
+ 	struct ucsi_connector *con;
++	bool pending;
+ 
+ 	if (!(ucsi->ntfy & UCSI_ENABLE_NTFY_CONNECTOR_CHANGE)) {
+-		dev_dbg(ucsi->dev, "Early connector change event\n");
++		dev_info(ucsi->dev, "salami-ucsi: early change con=%u\n", num);
+ 		return;
+ 	}
+ 
+@@ -1575,7 +1594,9 @@
+ 
+ 	con = &ucsi->connector[num - 1];
+ 
+-	if (!test_and_set_bit(EVENT_PENDING, &ucsi->flags))
++	pending = test_and_set_bit(EVENT_PENDING, &ucsi->flags);
++	dev_info(ucsi->dev, "salami-ucsi: change con=%u pending=%d\n", num, pending);
++	if (!pending)
+ 		schedule_work(&con->work);
+ }
+ EXPORT_SYMBOL_GPL(ucsi_connector_change);
+@@ -1967,7 +1988,7 @@
+ 	if (!(UCSI_CONSTAT(con, PARTNER_FLAG_USB)))
+ 		u_role = USB_ROLE_NONE;
+ 
+-	ret = usb_role_switch_set_role(con->usb_role_sw, u_role);
++	ret = ucsi_set_usb_role_logged(con, u_role);
+ 	if (ret) {
+ 		dev_err(ucsi->dev, "con:%d: failed to set usb role:%d\n",
+ 			con->num, u_role);
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -242,6 +242,7 @@
+ 	switch (desired_dr_role) {
+ 	case DWC3_GCTL_PRTCAP_HOST:
+ 		ret = dwc3_host_init(dwc);
++		dev_info(dwc->dev, "salami-ucsi: dwc3 host init result=%d\n", ret);
+ 		if (ret) {
+ 			dev_err(dwc->dev, "failed to initialize host\n");
+ 		} else {
