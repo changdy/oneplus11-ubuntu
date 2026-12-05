@@ -1,0 +1,18 @@
+# Touch-friendly applications from the Ubuntu Resolute archive.
+gnome-contacts
+phosh-mobile-settings
+gnome-clocks
+gnome-calendar
+gnome-calculator
+gnome-software
+loupe
+papers
+iotas
+gnome-decoder
+gnome-sound-recorder
+geary
+gnome-maps
+gnome-weather
+clapper
+gapless
+gnome-snapshot

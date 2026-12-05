@@ -34,6 +34,10 @@ unset hash
 chroot "$root" passwd -l root
 
 project=$(cd -- "$(dirname -- "$0")/.." && pwd)
+# Use the build host's resolver until build-rootfs.sh sets the boot-time symlink.
+rm -f -- "$root/etc/resolv.conf"
+install -m 644 -- /etc/resolv.conf "$root/etc/resolv.conf"
+bash "$project/scripts/install-phosh-apps.sh" "$root"
 install -D -m 644 "$project/config/salami-81voltd.conf" \
     "$root/etc/systemd/system/81voltd.service.d/65-salami.conf"
 install -D -m 755 "$project/scripts/check-salami-ims.py" "$root/usr/lib/salami/check-ims"

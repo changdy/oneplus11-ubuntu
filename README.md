@@ -63,6 +63,8 @@ sudo env SALAMI_PASSWORD_HASH_FILE="$HOME/salami-password.hash" \
 
 Phosh 的内核包使用 UTC 构建时间区分版本。更新或回退时，先在外置 Ubuntu 安装对应的内核包，再用同一构建的 `boot-phosh-usb.img` 临时启动。保留上一套内核包和启动镜像，方便恢复。
 
+Phosh 构建会同时安装 [日常应用清单](config/phosh-apps.txt) 中的 Ubuntu 软件包、Mozilla 签名源的 ARM64 Firefox，以及校验过发布方 SHA-256 的 LocalSend 1.19.0。已运行 Ubuntu 的 ARM64 手机可从仓库根目录执行 `sudo bash scripts/install-phosh-apps.sh` 安装同一套应用。Firefox 和 LocalSend 也会在 Phosh 的手机适配筛选下显示。GNOME Camera 随镜像安装，摄像头拍照和录像另行验收。[Mozilla 安装说明](https://support.mozilla.org/en-US/kb/install-firefox-linux) · [LocalSend 发布校验值](https://github.com/localsend/localsend/releases/expanded_assets/v1.19.0)
+
 Phosh 包含 OpenSSH。需要开机后远程登录时，在构建命令的 `env` 参数中传入 `SALAMI_SSH_AUTHORIZED_KEYS_FILE`，指向电脑的 SSH 公钥文件。生成的镜像会启用 `ssh.service`，首次启动时生成主机密钥。使用对应私钥运行 `ssh -i <私钥文件> salami@<手机地址>`。本机 Phrog 仍使用构建时设置的密码。
 
 Salami 的 WCN7850 需要本机原厂蓝牙地址完成控制器注册。可在 ColorOS 开启蓝牙后查询 `persist.vendor.service.bdroid.bdaddr`。这台 PHB110 的属性记录为空，已从同一设备校验过的 ColorOS 备份取得 Android 安全设置保存的蓝牙地址，并通过 BlueZ 上电和扫描验证。将地址保存在 Ubuntu 的 `/var/lib/salami/bluetooth-address`，权限设为 `0600`。设备服务在 HCI 出现时读取该文件。

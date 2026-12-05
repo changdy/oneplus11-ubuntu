@@ -1,0 +1,3 @@
+# The upstream Firefox and LocalSend launchers lack a mobile form-factor tag.
+[sm.puri.phosh]
+force-adaptive=['firefox.desktop', 'localsend_app.desktop']

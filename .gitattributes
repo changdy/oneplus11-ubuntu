@@ -11,5 +11,7 @@
 *.sh text eol=lf
 *.txt text eol=lf
 *.tsv text eol=lf
+config/mozilla-* text eol=lf
+config/salami-phosh-apps.gschema.override text eol=lf
 backups/**/SHA256SUMS text eol=lf
 backups/**/*.age.* binary

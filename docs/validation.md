@@ -10,6 +10,14 @@
 
 截至 12 月 3 日，真机 USB-C 供电、外置根和图形会话仍待测试。12 月 4 日至 5 日的真机结果见下文。[COS15 内刷前复核](#12-月-5-日-cos15-内刷前复核)
 
+## 12 月 5 日 Phosh 日常应用
+
+- 真机为 PHB110，内置 Ubuntu 构建 `phb110-ubuntu-userdata-20261205T050700Z`。用固定主机密钥的 USB SSH 复核 `/dev/sda14` ext4 根、A 槽启动镜像和只读 `modem_a`。基带有效数据的 SHA-256 与已验签的 ColorOS `PHB110_15.0.0.831(CN01)` OTA 一致。
+- 从 Ubuntu 签名源安装清单中的 17 个应用，另装 Mozilla 签名源的 Firefox `161.0.1~build1` 和发布页 SHA-256 校验过的 LocalSend `1.19.0+65`。传入手机的离线包重新校验摘要，APT 模拟确认新增 114 个软件包、升级三个 Perl 依赖、移除零个软件包。安装后 `dpkg --audit` 和 `apt-get check` 通过。[应用清单](../config/phosh-apps.txt) · [实机安装日志](../build/phosh-apps-20261205T143041Z/phone-install.txt)
+- 实机确认 19 个 `.desktop` 入口及其执行文件，Firefox 返回版本 `161.0.1`。Phosh 保持手机适配筛选，Firefox 和 LocalSend 两个启动器增加显示规则。Authenticator 和 Secrets 未纳入。GNOME Camera 已安装，拍照和录像仍待实机验收。[实机验证](../build/phosh-apps-20261205T143041Z/phone-verify.txt)
+- Firefox 在隔离网络和临时用户配置中把本地页面渲染为 PNG。LocalSend 的可执行文件解析到全部共享库。实机当时的两个 V4L 节点均属于 Qualcomm Iris 视频编解码器。[应用试跑](../build/phosh-apps-20261205T143041Z/phone-app-smoke.txt)
+- QEMU 用户态模拟在现有 ARM64 根文件系统的隔离副本中运行 Firefox 版本检查，并核对 LocalSend ARM64 包和两个启动器。[用户态模拟记录](../build/phosh-apps-20261205T143041Z/arm64-app-smoke.txt)
+
 ## 镜像校验
 
 | 文件 | SHA-256 |
