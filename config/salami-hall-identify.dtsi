@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* First identify the PHB110 Hall pair on a temporary boot. */
+#include "salami-hall-supplies.dtsi"
+
+&i2c9 {
+	clock-frequency = <400000>;
+	status = "okay";
+};
+
+/ {
+	hall-identify {
+		compatible = "salami,hall-identify";
+		i2c-bus = <&i2c9>;
+		vdd-supply = <&hall_vdd>;
+		vio-supply = <&hall_vio>;
+	};
+};

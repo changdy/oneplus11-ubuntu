@@ -16,6 +16,11 @@ archive=$output/artifacts/rootfs.tar.xz
 kernel=$output/work/kernel-build/arch/arm64/boot/Image
 test -f "$archive"
 test -f "$kernel"
+if [[ -f $output/artifacts/SOURCES.txt ]] &&
+   grep -q '^phosh-torch-name-patch-sha256=' "$output/artifacts/SOURCES.txt"; then
+    project_scripts=$(cd -- "$(dirname -- "$0")" && pwd)
+    python3 "$project_scripts/verify-phosh-torch.py" "$output" | tee "$destination/torch-boot-dtb.txt"
+fi
 scratch=$(mktemp -d)
 guest=
 stop_guest() {
@@ -72,6 +77,21 @@ if [[ -f $output/artifacts/ADSP-SHA256SUMS ]]; then
         sed 's|  adsp/|  |' "$output/artifacts/ADSP-SHA256SUMS" | sha256sum --check --strict --quiet
     )
     printf 'ADSP firmware matches the build manifest\n' | tee -a "$destination/arm64-smoke.txt"
+fi
+if [[ $release == *-voice ]]; then
+    (
+        cd "$root/usr/lib/firmware/qcom/sm8550"
+        sha256sum --check --strict --quiet "$output/artifacts/VOICE-FIRMWARE-SHA256SUMS"
+    )
+    for module in snd-q6apm q6apm-dai q6apm-lpass-dais q6usb; do
+        grep -Eq "/${module}\\.ko(\\.[a-z0-9]+)?:" "$root/usr/lib/modules/$release/modules.dep"
+    done
+    chroot "$root" /usr/lib/salami/voice-audio --help >/dev/null
+    helper_sha=$(sed -n 's/^voice-audio-helper-sha256=//p' "$output/artifacts/SOURCES.txt")
+    if [[ -n $helper_sha ]]; then
+        printf '%s  %s\n' "$helper_sha" "$root/usr/lib/salami/voice-audio" | sha256sum --check --strict
+    fi
+    printf 'Salami voice modules, firmware and audio trial entry verified\n' | tee -a "$destination/arm64-smoke.txt"
 fi
 
 # This disk exists only inside the emulator. Use the same name that /init looks for.

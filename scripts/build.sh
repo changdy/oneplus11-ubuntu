@@ -14,6 +14,14 @@ kernel_commit=f2941a66b02ad4e71ca2b219368bac57c8bf8c50
 mkbootimg_commit=954bc3ead5e679005fddf3484d247f2557b3c2c9
 avb_commit=c92ce4cb9a1b6d20a1bc11b7e5864af9f78615bb
 audio_commit=d6bb205aca5f4b8fa6b2f44cf8b5f6a081cbf037
+voice_reference_commit=d52d8c6c818c28a68c31a22e41fa967e073d089b
+voice_audio=${SALAMI_VOICE_AUDIO:-0}
+rpmh_trial=${SALAMI_RPMH_TRIAL:-0}
+
+case $rpmh_trial in
+    0|1) ;;
+    *) echo 'Set SALAMI_RPMH_TRIAL to 0 or 1.' >&2; exit 2 ;;
+esac
 
 if [[ $(uname -s) != Linux ]]; then
     echo 'Use a Linux build host.' >&2
@@ -30,6 +38,18 @@ if [[ -n $adsp_source ]]; then
     adsp_source=$(realpath -e -- "$adsp_source")
     test -s "$adsp_source/ADSP-SHA256SUMS"
 fi
+case $voice_audio in
+    0) ;;
+    1)
+        if [[ $profile != phosh || -z $adsp_source ]]; then
+            echo 'The Salami voice candidate requires a Phosh build with ColorOS 15 ADSP firmware.' >&2
+            exit 2
+        fi
+        voice_reference=$(realpath -e -- "${SALAMI_VOICE_REFERENCE:-$project/references/ubuntu-oneplus-salami}")
+        git -c safe.directory="$voice_reference" -C "$voice_reference" cat-file -e "$voice_reference_commit^{commit}"
+        ;;
+    *) echo 'Set SALAMI_VOICE_AUDIO to 0 or 1.' >&2; exit 2 ;;
+esac
 radio_source=${SALAMI_PROBE_RADIO_FIRMWARE_DIR:-}
 if [[ -n $radio_source ]]; then
     if [[ $profile != probe || -z $adsp_source ]]; then
@@ -85,7 +105,10 @@ if [[ $profile == phosh ]]; then
         exit 2
     fi
     export SALAMI_PASSWORD_HASH_FILE
-    tools+=(alsatplg m4 mmdebstrap xz zstd)
+    tools+=(mmdebstrap xz zstd)
+    if [[ $voice_audio == 0 ]]; then
+        tools+=(alsatplg m4)
+    fi
 fi
 for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null || { echo "Missing build tool: $tool" >&2; exit 2; }
@@ -103,6 +126,33 @@ if [[ $profile == phosh && $(uname -m) == x86_64 ]]; then
     fi
 fi
 git -c safe.directory="$reference" -C "$reference" cat-file -e "$reference_commit^{commit}"
+
+min_free_gib=12
+[[ $profile != phosh ]] || min_free_gib=24
+min_free_gib=${SALAMI_MIN_FREE_GIB:-$min_free_gib}
+if [[ ! $min_free_gib =~ ^[1-9][0-9]{0,5}$ ]]; then
+    echo 'SALAMI_MIN_FREE_GIB must be a positive integer (up to six digits).' >&2
+    exit 2
+fi
+
+check_space() {
+    local path=$1 available
+    available=$(df -B1 --output=avail -- "$path" | tail -n 1)
+    if (( available < min_free_gib * 1024 ** 3 )); then
+        printf 'Need at least %s GiB free at %s; found %s GiB. See README.md for build storage cleanup.\n' \
+            "$min_free_gib" "$path" "$((available / 1024 ** 3))" >&2
+        exit 1
+    fi
+}
+
+check_space "$(dirname -- "$output")"
+host_disk=${SALAMI_HOST_DISK_PATH:-}
+if [[ -z $host_disk && $(uname -r) == *microsoft* && $project =~ ^(/mnt/[a-z])/ ]]; then
+    host_disk=${BASH_REMATCH[1]}
+fi
+if [[ -n $host_disk ]]; then
+    check_space "$host_disk"
+fi
 
 # Reserve a fresh directory and publish only after verification succeeds.
 if [[ $profile == phosh || -n $adsp_source ]]; then
@@ -151,6 +201,25 @@ if [[ -n $adsp_source ]]; then
         # The phone must power the OTG drive before it can load rootfs modules.
         early_config+=(CONFIG_BATTERY_QCOM_BATTMGR=y)
     fi
+fi
+if [[ $rpmh_trial == 1 ]]; then
+    variant=$variant-rpmh-trial
+fi
+if [[ $voice_audio == 1 ]]; then
+    voice_adsp_sha=$(sha256sum -- "$work/delivery/ADSP-SHA256SUMS" | cut -d ' ' -f 1)
+    if [[ $voice_adsp_sha != 97e92fe1bc28926c19419061d0932aa71a5ea264e739b39c0618cbad45ec36ab ]]; then
+        echo 'The voice candidate is paired with PHB110_15.0.0.831(CN01) ADSP firmware.' >&2
+        exit 2
+    fi
+    variant=$variant-voice
+    voice_firmware=$work/salami-voice-firmware
+    voice_archive=firmware-oneplus-salami-a15/usr/lib/firmware/qcom/sm8550
+    mkdir -- "$voice_firmware"
+    git -c safe.directory="$voice_reference" -C "$voice_reference" archive "$voice_reference_commit" -- \
+        "$voice_archive/salamisnd-tplg.bin" "$voice_archive/salami/vcpm-cal-400c.bin" \
+        "$voice_archive/salami/vcpm-cal-400d.bin" | tar -x --strip-components=6 -C "$voice_firmware"
+    (cd "$voice_firmware" && sha256sum --check --strict "$project/config/salami-voice-firmware.sha256")
+    cp "$project/config/salami-voice-firmware.sha256" "$work/delivery/VOICE-FIRMWARE-SHA256SUMS"
 fi
 if [[ -n $radio_source ]]; then
     variant=$variant-radio
@@ -224,8 +293,18 @@ if [[ $profile == phosh ]]; then
     # After switching root, the GPU firmware importer mounts Android vendor read-only.
     "$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" \
         --module EROFS_FS --enable BT_LE --module SND_SOC_TFA987X
+    # The reference build copies the staged DTS into the kernel tree.
+    git -C "$stage" apply "$project/patches/phosh-torch-name.patch"
 fi
 sh "$stage/tools/apply-kernel-patches.sh" "$work/kernel"
+git -C "$work/kernel" apply "$project/patches/salami-torch-enable-rollback.patch"
+if [[ $rpmh_trial == 1 ]]; then
+    git -C "$work/kernel" apply "$project/patches/salami-rpmh-tcs.patch"
+fi
+if [[ $voice_audio == 1 ]]; then
+    git -C "$work/kernel" apply --index "$project/patches/salami-voice-audioreach.patch"
+    git -C "$work/kernel" apply --index "$project/patches/salami-voice-tx-logging.patch"
+fi
 if [[ -n $adsp_source ]]; then
     # PMIC GLINK selects the AUX HPD bridge, which calls KMS atomic helpers.
     git -C "$work/kernel" apply "$project/patches/adsp-early-drm-kms.patch"
@@ -294,7 +373,9 @@ else
         echo 'Missing EROFS support for the GPU firmware importer.' >&2
         exit 1
     fi
-    fetch_commit "$work/audioreach-topology" https://github.com/linux-msm/audioreach-topology.git "$audio_commit"
+    if [[ $voice_audio == 0 ]]; then
+        fetch_commit "$work/audioreach-topology" https://github.com/linux-msm/audioreach-topology.git "$audio_commit"
+    fi
     bash "$project/scripts/build-rootfs.sh" "$work" "$kernel_deb" "$release"
     cp "$work/kernel-package/boot.img" "$work/delivery/boot-phosh-usb.img"
     cp "$kernel_deb" "$work/delivery/"
@@ -305,6 +386,14 @@ printf 'profile=%s\nreference=%s\nkernel-base=%s\nmkbootimg=%s\navb=%s\n' \
     "$profile" "$reference_commit" "$kernel_commit" "$mkbootimg_commit" "$avb_commit" \
     > "$work/delivery/SOURCES.txt"
 printf 'busybox-sha256=%s\n' "$(sha256sum -- "$busybox" | cut -d ' ' -f 1)" >> "$work/delivery/SOURCES.txt"
+printf 'torch-enable-rollback-patch-sha256=%s\n' \
+    "$(sha256sum -- "$project/patches/salami-torch-enable-rollback.patch" | cut -d ' ' -f 1)" \
+    >> "$work/delivery/SOURCES.txt"
+if [[ $rpmh_trial == 1 ]]; then
+    printf 'rpmh-trial-patch-sha256=%s\n' \
+        "$(sha256sum -- "$project/patches/salami-rpmh-tcs.patch" | cut -d ' ' -f 1)" \
+        >> "$work/delivery/SOURCES.txt"
+fi
 if [[ -n $adsp_source ]]; then
     adsp_manifest_sha256=$(sha256sum -- "$work/delivery/ADSP-SHA256SUMS" | cut -d ' ' -f 1)
     {
@@ -320,8 +409,20 @@ if [[ -n $adsp_source ]]; then
     } >> "$work/delivery/SOURCES.txt"
 fi
 if [[ $profile == phosh ]]; then
-    printf 'audioreach-topology=%s\nkernel-package-version=%s\n' "$audio_commit" "$kernel_package_version" \
+    printf 'phosh-torch-name-patch-sha256=%s\n' \
+        "$(sha256sum -- "$project/patches/phosh-torch-name.patch" | cut -d ' ' -f 1)" \
         >> "$work/delivery/SOURCES.txt"
+    if [[ $voice_audio == 1 ]]; then
+        printf 'voice-firmware-reference=%s\nvoice-audioreach-source=%s\nvoice-audioreach-patch-sha256=%s\nvoice-tx-logging-patch-sha256=%s\nvoice-audio-helper-sha256=%s\n' \
+            "$voice_reference_commit" b212094b5676fc959d087a964b5a6807c01af6ff \
+            "$(sha256sum -- "$project/patches/salami-voice-audioreach.patch" | cut -d ' ' -f 1)" \
+            "$(sha256sum -- "$project/patches/salami-voice-tx-logging.patch" | cut -d ' ' -f 1)" \
+            "$(sha256sum -- "$work/rootfs/usr/lib/salami/voice-audio" | cut -d ' ' -f 1)" \
+            >> "$work/delivery/SOURCES.txt"
+    else
+        printf 'audioreach-topology=%s\n' "$audio_commit" >> "$work/delivery/SOURCES.txt"
+    fi
+    printf 'kernel-package-version=%s\n' "$kernel_package_version" >> "$work/delivery/SOURCES.txt"
 fi
 if [[ $keep_usb_awake == 1 ]]; then
     printf 'probe-usb-runtime-pm=keep-awake\n' >> "$work/delivery/SOURCES.txt"

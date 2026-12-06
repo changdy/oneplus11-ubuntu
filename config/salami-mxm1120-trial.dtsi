@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* PHB110 project 22811. Include after identifying the MXM1120 pair. */
+#include <dt-bindings/interrupt-controller/irq.h>
+#include "salami-hall-supplies.dtsi"
+
+&tlmm {
+	mxm1120_up_irq: mxm1120-up-state {
+		pins = "gpio14";
+		function = "gpio";
+		bias-pull-up;
+	};
+
+	mxm1120_down_irq: mxm1120-down-state {
+		pins = "gpio17";
+		function = "gpio";
+		bias-pull-up;
+	};
+};
+
+&i2c9 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	mxm1120_down: hall-sensor@c {
+		compatible = "oplus,hall-mxm1120,down";
+		reg = <0x0c>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <17 IRQ_TYPE_EDGE_FALLING>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&mxm1120_down_irq>;
+		vdd-supply = <&hall_vdd>;
+		vio-supply = <&hall_vio>;
+	};
+
+	mxm1120_up: hall-sensor@d {
+		compatible = "oplus,hall-mxm1120,up";
+		reg = <0x0d>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <14 IRQ_TYPE_EDGE_FALLING>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&mxm1120_up_irq>;
+		vdd-supply = <&hall_vdd>;
+		vio-supply = <&hall_vio>;
+	};
+};

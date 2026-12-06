@@ -1,0 +1,2 @@
+# Let the active local session allocate Software ISP buffers.
+SUBSYSTEM=="dma_heap", KERNEL=="system", TAG+="uaccess"

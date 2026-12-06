@@ -52,15 +52,36 @@ sudo python3 scripts/verify-cellular.py --require-nr --wait 60
 
 Phosh 镜像使用 Ubuntu 软件源的 GNOME Calls、Chatty、callaudiod 和 `81voltd`。完成本机固件与 NV 校验后，81voltd 随 ModemManager 启动。它在 QRTR 注册服务 770，基带可通过该服务请求 IMS 数据承载。镜像覆盖发行版单元的 `PrivateNetwork=yes`，因为当前 Salami 内核只允许在初始网络命名空间创建 QRTR socket。[Ubuntu 81voltd](https://packages.ubuntu.com/en/resolute/81voltd) · [Ubuntu Chatty](https://packages.ubuntu.com/resolute/chatty)
 
+12 月 6 日，首台 PHB110 的内置 Ubuntu 在当前启动中运行 `sudo systemctl start 81voltd.service` 后回读到 IMS 已注册、语音可用。随后用原有的 ModemManager 实拨另一个手机号码并接通约 15.6 秒。相同设备之前在 IMS 未注册时，拨号返回 QMI 48。复测呼出可先在已启动的 Ubuntu 检查这组状态，免去一次 Bootloader 往返。当前这台设备的 81voltd 仍是手动启动。镜像尚未包含诊断工具时，可通过已配对的 USB SSH 运行仓库中的脚本。[内置系统实拨](validation.md#内置-ubuntu-实拨第二个号码) · [IMS 诊断脚本](../scripts/check-salami-ims.py)
+
+电信 `10000` 的下行语音已在临时镜像通过实测。17:40 由监听器通过 ModemManager 的 `Voice.CallAdded` 识别指定外拨，客服 2.44 秒接通，机主听清了自动播报。18:59 用正式构建的发行版 ModemManager 再拨，2.29 秒接通。随包的 `voice-audio --follow-call` 自行识别活动通话，启动 `Voice1` 播放与采集并选通右扬声器，挂机后恢复混音器。内置系统已验证拨号及对端接听，其原声卡尚未提供这两路专用通话 PCM。麦克风上行仍需对端确认。[内置系统实测](validation.md#内置-ubuntu-拨打-10000-的下行声音) · [临时镜像听音验收](validation.md#临时镜像听清电信客服播报) · [正式构建复验](validation.md#正式-phosh-构建的通话复验)
+
 ```bash
-sudo /usr/lib/salami/check-ims --settings
+sudo systemctl start 81voltd.service
+sudo /usr/lib/salami/check-ims --settings --pdp
 systemctl status 81voltd.service
 mmcli -L
 cat /proc/asound/pcm
 ```
 
-`check-ims` 在同一 QRTR socket 上绑定和查询 IMSA，可读取 IMS 注册、语音和短信服务状态。`--settings` 额外查询基带的 IMS 开关。首台手机以主卡为验收对象。`enabled` 表示配置允许对应业务，`registered` 和 `available` 分别反映当前的网络注册及业务状态。读到 IMS 语音可用后，用已授权的对端分别验证呼出、接听和双向语音。短信在 Chatty 用已授权的对端验证送达和回信，可用一条中文短信同时核对显示和编码。[libqmi IMSA 消息](https://github.com/linux-mobile-broadband/libqmi/blob/1.38.0/data/qmi-service-imsa.json)
+`check-ims` 在同一 QRTR socket 上绑定和查询 IMSA，可读取 IMS 注册、语音和短信服务状态。`--settings` 额外查询基带的 IMS 总开关、VoLTE、短信和 IMS 移动数据设置。首台手机以主卡为验收对象。`enabled` 表示配置允许对应业务，`registered` 和 `available` 分别反映当前的网络注册及业务状态。读到 IMS 语音可用后，用已授权的对端分别验证呼出、接听和双向语音。短信在 Chatty 用已授权的对端验证送达和回信，可用一条中文短信同时核对显示和编码。[libqmi IMSA 消息](https://github.com/linux-mobile-broadband/libqmi/blob/1.38.0/data/qmi-service-imsa.json)
 
-通话音频使用 Salami 自己的 AudioReach 音频图。当前构建只提供 `MultiMedia1/2` 播放和 `MultiMedia3` 录音。本地 Salami 参考项目的通话 UCM 依赖 `MultiMedia5/6` 和 VCPM 音频图，一加 10 Pro 的验证也依赖对应设备的 AudioReach 图与校准。后续移植需基于 PHB110 的原厂通话路由和校准，另验听筒、免提与麦克风。[Salami 通话 UCM](../references/ubuntu-oneplus-salami/alsa-oneplus-salami/usr/share/alsa/ucm2/OnePlus/Salami/VoiceCall.conf) · [Negroni 通话音频](../references/oneplus-negroni-arch-linux/docs/audio.md)
+新版诊断可加 `--policy` 读取 VoLTE 和 SMS 的策略位，并在 IMSA 报告时打印注册错误码。更正查询响应的字段解析后，本机的 IMS 总开关、VoLTE 和短信开关均报告已启用。QMI PDC 确认加载了 `OPLUS_hVoLTE_OPNMKT_CT`，IMSA 仍报告 `unregistered`。[实机记录](validation.md#12-月-5-日-ims-和通话音频续测) · [IMS 设置及策略字段定义](https://github.com/voorz/wwan-go/blob/v0.2.9/qcom/ims_settings.go)
+
+仓库版 `check-ims --pdp` 在已绑定同一 SIM 的 IMSA socket 上加读 IMS 数据会话状态。`inactive` 表示调制解调器尚未建立会话，`active` 表示已建立。用该结果与 `registration`、`voice service` 一起定位激活、注册或语音服务阶段。[IMSA 会话诊断验证](validation.md#12-月-6-日-usb-复核及-ims-诊断)
+
+`check-ims --pdp --block` 同时读取原厂 IMSA 注册阻断记录。记录缺失会显示 `not reported`。如果可选阻断查询被基带拒绝，仍会显示注册、语音服务和会话的读数，并返回错误码。阻断原因字段尚待 PHB110 真机回读。[原厂字段及离线验证](validation.md#12-月-6-日-ims-注册阻断查询)
+
+用 `check-ims --watch 45 --pdp --block` 可在同一订阅上记录 45 秒的 IMS 注册和语音、短信状态通知，结束后读取一次注册、会话和阻断状态。通知包含相对时间和基带提供的数字错误码，适合观察重新驻网时的短暂状态变化。[通知观察回归](validation.md#12-月-6-日-ims-启动时序及通知观察)
+
+通话音频使用 Salami 的 AudioReach 图与 VCPM 校准。内置基线提供 `MultiMedia1/2` 播放和 `MultiMedia3` 录音。已通过客服听音的临时镜像另有 `MultiMedia5 Playback` 和 `MultiMedia6 Capture`。12 月 6 日 19:33 和 20:11 实拨第二台手机，接听者两次均报告全程无声。第二次依照原厂通话配置调整麦克风增益，消除了校准录音的削顶，通话中机身完整播放了口播。上行听音未通过，听筒路由也尚待验收。[Salami 通话 UCM](../references/ubuntu-oneplus-salami/alsa-oneplus-salami/usr/share/alsa/ucm2/OnePlus/Salami/VoiceCall.conf) · [客服下行验收](validation.md#临时镜像听清电信客服播报) · [上行实拨](validation.md#比较麦克风增益并复拨对端)
 
 遇到 IMS 试验影响蜂窝数据时，可用 `sudo systemctl disable --now 81voltd.service` 移除其随 ModemManager 启动的链接并停止服务。随后用本页的蜂窝数据检查验证 `ctnet`。若基带仍保留试验的 IMS 承载，按已验证的基带单独重启流程从原厂基线重新生成 RAM 工作副本并复查蜂窝连接。
+
+### 短信独立验收
+
+首台 PHB110 的电信主卡已报告 3GPP 短信服务就绪，并提供短信中心地址。基带的传输层和网络注册查询均返回 `DeviceNotReady`，IMS 仍未注册。后续按机主要求，只向运营商官方短信短号做查询测试。中国移动短信营业厅是 `10086`，官网面向中国移动客户说明服务。当前电信 SIM 的跨网短号回复待验证。电信官网另列 `10001` 的只读话费查询指令，可用于本运营商对照。记录 Chatty 发出及收到的状态、回复显示和 LTE 复验结果，保留脱敏记录。[短信实机记录](validation.md#12-月-5-日短信专项) · [中国移动短信营业厅](https://www.10086.cn/support/service/channel/sms/index.html) · [中国电信短信查询](https://m.gd.189.cn/gd/sms/)
+
+实发时可通过 USB SSH 把本机的 `scripts/watch-sms.py` 传给手机的 `python3 - --timeout 180`。观察器记录新短信的方向、发送或接收状态、PDU 类型和送达回执状态。ModemManager 的 `sent` 表示本机提交成功，对端送达由测试对端确认。网络送达回执和普通回信可通过 PDU 类型区分。[ModemManager 短信对象](https://www.freedesktop.org/software/ModemManager/api/latest/gdbus-org.freedesktop.ModemManager1.Sms.html)
+
+复测发送失败时，在 Phosh 会话正常退出 Chatty，再用用户管理器的 `systemd-run --user --pipe` 临时启动 `G_MESSAGES_DEBUG=chatty-mm-account chatty -v -v -v`。在按发送前，核对新进程的 `org.freedesktop.ModemManager1.Messaging` 授权。Chatty 0.8.9 会在该日志域输出创建或发送短信的错误。将进程输出交给本机 `scripts/chatty-send-error-filter.py`，只保存经过筛选的阶段、D-Bus 错误名和 QMI、RP、TP 错误码。与其他蜂窝实验错开时间，覆盖 ModemManager 的单段短信发送窗口，再检查对端送达。[权限对照](../build/sms-20261205/retry-polkit-context.txt) · [应用错误路径](../build/sms-20261205/chatty-status-source.txt) · [过滤器检查](../build/sms-20261205/chatty-send-error-filter-check.txt)

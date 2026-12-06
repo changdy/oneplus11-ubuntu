@@ -1,0 +1,108 @@
+// PHB110 rear main camera, verified on the COS15 Kalama DTBO and ODM files.
+#include <dt-bindings/clock/qcom,sm8550-camcc.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/media/video-interfaces.h>
+
+&apps_rsc {
+	regulators-6 {
+		compatible = "qcom,pm8010-rpmh-regulators";
+		qcom,pmic-id = "m";
+		camera_vdig: ldo1 {
+			regulator-min-microvolt = <1104000>;
+			regulator-max-microvolt = <1104000>;
+		};
+		camera_vana: ldo3 {
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+		};
+		camera_vaux2: ldo4 {
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+		};
+		camera_vaux1: ldo5 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+	};
+	regulators-7 {
+		compatible = "qcom,pm8010-rpmh-regulators";
+		qcom,pmic-id = "n";
+		camera_vio: ldo5 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+	};
+};
+
+&tlmm {
+	main_cam_default: main-camera-default-state {
+		mclk2-pins {
+			pins = "gpio102";
+			function = "cam_mclk";
+			drive-strength = <2>;
+			bias-disable;
+		};
+		reset-pins {
+			pins = "gpio117";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+&cci0 {
+	pinctrl-0 = <&cci0_0_default>;
+	pinctrl-1 = <&cci0_0_sleep>;
+	status = "okay";
+};
+
+&cci0_i2c1 {
+	status = "disabled";
+};
+
+&cci0_i2c0 {
+	main_camera: camera@1a {
+		compatible = "sony,imx890";
+		reg = <0x1a>;
+		clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
+		assigned-clock-rates = <19200000>;
+		reset-gpios = <&tlmm 117 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&main_cam_default>;
+		avdd-supply = <&camera_vana>;
+		dvdd-supply = <&camera_vdig>;
+		dovdd-supply = <&camera_vio>;
+		vaux1-supply = <&camera_vaux1>;
+		vaux2-supply = <&camera_vaux2>;
+		orientation = <1>;
+		rotation = <90>;
+		status = "okay";
+
+		port {
+			main_cam_ep: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				link-frequencies = /bits/ 64 <708000000>;
+				remote-endpoint = <&main_cam_csiphy>;
+			};
+		};
+	};
+};
+
+&camss {
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@2 {
+			reg = <2>;
+			main_cam_csiphy: endpoint {
+				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
+				data-lanes = <0 1 2>;
+				remote-endpoint = <&main_cam_ep>;
+			};
+		};
+	};
+};

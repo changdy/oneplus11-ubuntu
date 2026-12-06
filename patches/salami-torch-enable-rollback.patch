@@ -1,0 +1,26 @@
+diff --git a/drivers/leds/flash/leds-qcom-flash.c b/drivers/leds/flash/leds-qcom-flash.c
+--- a/drivers/leds/flash/leds-qcom-flash.c
++++ b/drivers/leds/flash/leds-qcom-flash.c
+@@ -612,7 +612,21 @@ static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
+ 	if (rc)
+ 		return rc;
+ 
+-	return set_flash_strobe(led, SW_STROBE, enable);
++	rc = set_flash_strobe(led, SW_STROBE, enable);
++	if (rc && enable) {
++		int off_rc;
++
++		/* The failed channel write may have reached the PMIC. */
++		off_rc = set_flash_strobe(led, SW_STROBE, false);
++		set_flash_module_en(led, false);
++		if (off_rc)
++			dev_warn(led_cdev->dev, "could not clear torch channels: %d\n",
++				 off_rc);
++		else
++			update_allowed_flash_current(led, &current_ma, false);
++	}
++
++	return rc;
+ }
+ 
+ static const struct led_flash_ops qcom_flash_ops = {

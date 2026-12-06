@@ -1,0 +1,4943 @@
+diff --git a/sound/soc/qcom/qdsp6/Makefile b/sound/soc/qcom/qdsp6/Makefile
+index deaf3af50b6b2026948cdf8c7b216c2fbcaddbf6..0394b9292639cc44f4f4e534e3bc9832b4560023 100644
+--- a/sound/soc/qcom/qdsp6/Makefile
++++ b/sound/soc/qcom/qdsp6/Makefile
+@@ -1,7 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ snd-q6dsp-common-y := q6dsp-common.o q6dsp-lpass-ports.o q6dsp-lpass-clocks.o
+-snd-q6apm-y := q6apm.o audioreach.o topology.o q6apm-hostless.o
+-q6apm-dai-y := q6apm-dai-driver.o q6apm-voice.o q6apm-voice-backend.o q6apm-voice-pcm.o
++snd-q6apm-y := q6apm.o audioreach.o topology.o q6apm-vcpm-cal.o
+ 
+ obj-$(CONFIG_SND_SOC_QDSP6_COMMON) += snd-q6dsp-common.o
+ obj-$(CONFIG_SND_SOC_QDSP6_CORE) += q6core.o
+diff --git a/sound/soc/qcom/qdsp6/audioreach.c b/sound/soc/qcom/qdsp6/audioreach.c
+index 659381316d328dd6f9b504fc20d10fe93c57e838..f7a6c0c7e954fce8d57c1fa36e3714a9aa2eb81f 100644
+--- a/sound/soc/qcom/qdsp6/audioreach.c
++++ b/sound/soc/qcom/qdsp6/audioreach.c
+@@ -2,7 +2,6 @@
+ // Copyright (c) 2020, Linaro Limited
+ 
+ #include <linux/kernel.h>
+-#include <linux/overflow.h>
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/apr.h>
+ #include <sound/soc.h>
+@@ -23,9 +22,18 @@ struct apm_sub_graph_data {
+ 	struct apm_prop_data sid_data;
+ 	struct apm_sg_prop_id_scenario_id sid;
+ 
++	/*
++	 * The VSID slot, created "don't care" - VCPM_PARAM_ID_VSID can only
++	 * assign a session to a subgraph that carries this property (the
++	 * vendor blobs put it on every voice subgraph; a don't-care VSID on
++	 * an audio subgraph is inert).
++	 */
++	struct apm_prop_data vsid_data;
++	uint32_t vsid;
++
+ } __packed;
+ 
+-#define APM_SUB_GRAPH_CFG_NPROP	3
++#define APM_SUB_GRAPH_CFG_NPROP	4
+ 
+ struct apm_sub_graph_params  {
+ 	struct apm_module_param_data param_data;
+@@ -33,10 +41,7 @@ struct apm_sub_graph_params  {
+ 	struct apm_sub_graph_data sg_cfg[];
+ } __packed;
+ 
+-struct apm_sub_graph_vsid {
+-	struct apm_prop_data prop;
+-	u32 vsid;
+-} __packed;
++#define APM_SUB_GRAPH_PSIZE(p, n) ALIGN(struct_size(p, sg_cfg, n), 8)
+ 
+ /* container config */
+ struct apm_container_obj  {
+@@ -113,31 +118,42 @@ struct apm_mod_conn_list_params {
+ 
+ #define APM_MOD_CONN_PSIZE(p, n) ALIGN(struct_size(p, conn_obj, n), 8)
+ 
+-struct apm_control_link_data {
+-	u32 peer1_instance_id;
+-	u32 peer1_port_id;
+-	u32 peer2_instance_id;
+-	u32 peer2_port_id;
+-	u32 num_props;
+-	struct apm_prop_data intent_prop;
+-	u32 num_intents;
+-	u32 intents[];
++/*
++ * Module control links (apm_module_api.h). The vendor's
++ * voice graph control-links each vocoder mailbox to its physical hardware
++ * endpoint with INTENT_ID_MODULE_INSTANCE_INFO - that is how the mailbox
++ * learns the endpoint's instance id, which VCPM asks it for (GET_CFG
++ * 0x08001085) and needs non-zero in both directions before it treats the
++ * graph as complete. This port's graph opens never carried one.
++ */
++#define APM_PARAM_ID_MODULE_CTRL_LINK_CFG	0x08001061
++#define APM_MODULE_PROP_ID_CTRL_LINK_INTENT_LIST	0x08001062
++#define APM_MODULE_PROP_ID_CTRL_LINK_HEAP_ID	0x0800136F
++#define INTENT_ID_MODULE_INSTANCE_INFO		0x08001089
++#define APM_CTRL_LINK_HEAP_ID_DEFAULT		1
++
++/* apm_module_ctrl_link_cfg_t followed by its two properties, the vendor's 48 B */
++struct apm_ctrl_link_obj {
++	uint32_t peer_1_mod_iid;
++	uint32_t peer_1_mod_ctrl_port_id;
++	uint32_t peer_2_mod_iid;
++	uint32_t peer_2_mod_ctrl_port_id;
++	uint32_t num_props;
++	struct apm_prop_data intent_prop;	/* CTRL_LINK_INTENT_LIST, 8 B */
++	uint32_t num_intents;
++	uint32_t intent_id;
++	struct apm_prop_data heap_prop;		/* CTRL_LINK_HEAP_ID, 4 B */
++	uint32_t heap_id;
+ } __packed;
+ 
+-struct vcpm_sub_graph_tag_data {
+-	u32 sub_graph_id;
+-	u32 num_props;
+-	struct apm_prop_data tag_prop;
+-	u32 num_tags;
+-	struct audioreach_voice_tag tags[];
+-} __packed;
+-
+-struct apm_graph_extra_params {
++struct apm_ctrl_link_list_params {
+ 	struct apm_module_param_data param_data;
+-	u32 num_objects;
+-	u8 data[];
++	uint32_t num_ctrl_link_cfg;
++	struct apm_ctrl_link_obj link_obj[];
+ } __packed;
+ 
++#define APM_CTRL_LINK_PSIZE(p, n) ALIGN(struct_size(p, link_obj, n), 8)
++
+ struct apm_graph_open_params {
+ 	struct apm_cmd_header *cmd_header;
+ 	struct apm_sub_graph_params *sg_data;
+@@ -145,8 +161,7 @@ struct apm_graph_open_params {
+ 	struct apm_module_list_params *mod_list_data;
+ 	struct apm_prop_list_params *mod_prop_data;
+ 	struct apm_mod_conn_list_params *mod_conn_list_data;
+-	struct apm_graph_extra_params *control_links;
+-	struct apm_graph_extra_params *voice_config;
++	struct apm_ctrl_link_list_params *ctrl_link_data;
+ } __packed;
+ 
+ struct apm_pcm_module_media_fmt_cmd {
+@@ -383,8 +398,8 @@ static void apm_populate_container_config(struct apm_container_obj *cfg,
+ 	cfg->domain.proc_domain = cont->proc_domain;
+ }
+ 
+-static void *apm_populate_sub_graph_config(struct apm_sub_graph_data *cfg,
+-					   const struct audioreach_sub_graph *sg)
++static void apm_populate_sub_graph_config(struct apm_sub_graph_data *cfg,
++					  const struct audioreach_sub_graph *sg)
+ {
+ 	cfg->sub_graph_cfg.sub_graph_id = sg->sub_graph_id;
+ 	cfg->sub_graph_cfg.num_sub_graph_prop = APM_SUB_GRAPH_CFG_NPROP;
+@@ -403,17 +418,11 @@ static void *apm_populate_sub_graph_config(struct apm_sub_graph_data *cfg,
+ 	cfg->sid_data.prop_id = APM_SUB_GRAPH_PROP_ID_SCENARIO_ID;
+ 	cfg->sid_data.prop_size = APM_SG_PROP_ID_SID_SIZE;
+ 	cfg->sid.scenario_id = sg->scenario_id;
+-	if (sg->scenario_id == APM_SUB_GRAPH_SID_AUDIO_VOICE_CALL) {
+-		struct apm_sub_graph_vsid *vsid = (void *)(cfg + 1);
+-
+-		cfg->sub_graph_cfg.num_sub_graph_prop++;
+-		vsid->prop.prop_id = APM_SUB_GRAPH_PROP_ID_VSID;
+-		vsid->prop.prop_size = sizeof(vsid->vsid);
+-		vsid->vsid = APM_SUB_GRAPH_VSID_DONT_CARE;
+-		return vsid + 1;
+-	}
+ 
+-	return cfg + 1;
++	/* VSID, don't care until a voice session claims the subgraph */
++	cfg->vsid_data.prop_id = APM_SUB_GRAPH_PROP_ID_VSID;
++	cfg->vsid_data.prop_size = sizeof(cfg->vsid);
++	cfg->vsid = 0xFFFFFFFF;
+ }
+ 
+ static void apm_populate_module_prop_obj(struct apm_mod_prop_obj *obj,
+@@ -446,41 +455,16 @@ static void apm_populate_module_list_obj(struct apm_mod_list_obj *obj,
+ 	}
+ }
+ 
+-static int audioreach_container_is_first(const struct audioreach_graph_info *info,
+-					 const struct audioreach_container *candidate)
+-{
+-	struct audioreach_container *container;
+-	struct audioreach_sub_graph *sg;
+-
+-	list_for_each_entry(sg, &info->sg_list, node) {
+-		list_for_each_entry(container, &sg->container_list, node) {
+-			if (container == candidate)
+-				return 1;
+-			if (container->container_id != candidate->container_id)
+-				continue;
+-			if (container->capability_id != candidate->capability_id ||
+-			    container->graph_pos != candidate->graph_pos ||
+-			    container->stack_size != candidate->stack_size ||
+-			    container->proc_domain != candidate->proc_domain)
+-				return -EINVAL;
+-			return 0;
+-		}
+-	}
+-	return -EINVAL;
+-}
+-
+ static void audioreach_populate_graph(struct q6apm *apm,
+-				      const struct audioreach_graph_info *info,
+-				      struct apm_graph_open_params *open,
+-				      const struct list_head *sg_list,
+-				      int num_sub_graphs)
++				      const struct audioreach_graph_info *const *infos,
++				      int ninfo,
++				      struct apm_graph_open_params *open)
+ {
+ 	struct apm_mod_conn_list_params *mc_data = open->mod_conn_list_data;
+ 	struct apm_module_list_params *ml_data = open->mod_list_data;
+ 	struct apm_prop_list_params *mp_data = open->mod_prop_data;
+ 	struct apm_container_params *c_data = open->cont_data;
+ 	struct apm_sub_graph_params *sg_data = open->sg_data;
+-	struct apm_sub_graph_data *sg_cfg = sg_data->sg_cfg;
+ 	int ncontainer = 0, nmodule = 0, nconn = 0;
+ 	struct apm_mod_prop_obj *module_prop_obj;
+ 	struct audioreach_container *container;
+@@ -489,41 +473,46 @@ static void audioreach_populate_graph(struct q6apm *apm,
+ 	struct audioreach_sub_graph *sg;
+ 	struct apm_container_obj *cobj;
+ 	struct apm_mod_list_obj *mlobj;
++	int i = 0, n;
+ 
+ 	mlobj = &ml_data->mod_list_obj[0];
+ 
+-
+-	if (info->dst_mod_inst_id && info->src_mod_inst_id) {
+-		conn_obj = &mc_data->conn_obj[nconn];
+-		conn_obj->src_mod_inst_id = info->src_mod_inst_id;
+-		conn_obj->src_mod_op_port_id = info->src_mod_op_port_id;
+-		conn_obj->dst_mod_inst_id = info->dst_mod_inst_id;
+-		conn_obj->dst_mod_ip_port_id = info->dst_mod_ip_port_id;
+-		nconn++;
+-	}
+-	if (info->num_connections) {
+-		memcpy(&mc_data->conn_obj[nconn], info->connections,
+-		       info->num_connections * sizeof(*info->connections));
+-		nconn += info->num_connections;
++	/* the DPCM FE-BE link each graph info in this open carries */
++	for (n = 0; n < ninfo; n++) {
++		const struct audioreach_graph_info *info = infos[n];
++
++		if (info->dst_mod_inst_id && info->src_mod_inst_id) {
++			conn_obj = &mc_data->conn_obj[nconn];
++			conn_obj->src_mod_inst_id = info->src_mod_inst_id;
++			conn_obj->src_mod_op_port_id = info->src_mod_op_port_id;
++			conn_obj->dst_mod_inst_id = info->dst_mod_inst_id;
++			conn_obj->dst_mod_ip_port_id = info->dst_mod_ip_port_id;
++			nconn++;
++		}
+ 	}
+ 
+-	list_for_each_entry(sg, sg_list, node) {
+-		sg_cfg = apm_populate_sub_graph_config(sg_cfg, sg);
++	for (n = 0; n < ninfo; n++) {
++	list_for_each_entry(sg, &infos[n]->sg_list, node) {
++		struct apm_sub_graph_data *sg_cfg = &sg_data->sg_cfg[i++];
++
++		apm_populate_sub_graph_config(sg_cfg, sg);
+ 
+ 		list_for_each_entry(container, &sg->container_list, node) {
+-			if (audioreach_container_is_first(info, container) > 0) {
+-				cobj = &c_data->cont_obj[ncontainer++];
+-				apm_populate_container_config(cobj, container);
+-			}
++			cobj = &c_data->cont_obj[ncontainer];
++
++			apm_populate_container_config(cobj, container);
+ 			apm_populate_module_list_obj(mlobj, container, sg->sub_graph_id);
+ 
+ 			list_for_each_entry(module, &container->modules_list, node) {
+-				u32 pn;
++				int pn;
+ 
+ 				module_prop_obj = &mp_data->mod_prop_obj[nmodule++];
+ 				apm_populate_module_prop_obj(module_prop_obj, module);
+ 
+-				for (pn = 0; pn < module->num_connections; pn++) {
++				if (!module->max_op_port)
++					continue;
++
++				for (pn = 0; pn < module->max_op_port; pn++) {
+ 					if (module->dst_mod_inst_id[pn]) {
+ 						conn_obj = &mc_data->conn_obj[nconn];
+ 						conn_obj->src_mod_inst_id = module->instance_id;
+@@ -540,214 +529,466 @@ static void audioreach_populate_graph(struct q6apm *apm,
+ 			mlobj = (void *) mlobj + APM_MOD_LIST_OBJ_PSIZE(mlobj,
+ 									container->num_modules);
+ 
++			ncontainer++;
+ 		}
+ 	}
++	}
++}
++
++/* The voice roles VCPM can be told about, index-aligned with the counters */
++static const uint32_t audioreach_voice_tags[] = {
++	VOICE_MOD_TAG_ID_ENCODER,
++	VOICE_MOD_TAG_ID_TX_MAILBOX,
++	VOICE_MOD_TAG_ID_DECODER,
++	VOICE_MOD_TAG_ID_RX_MAILBOX,
++	VOICE_MOD_TAG_ID_TX_SMART_SYNC,
++};
++
++enum { AR_VROLE_ENC, AR_VROLE_TX_MB, AR_VROLE_DEC, AR_VROLE_RX_MB, AR_VROLE_SYNC };
++
++static int audioreach_voice_role(uint32_t module_id)
++{
++	switch (module_id) {
++	case MODULE_ID_PLACEHOLDER_ENCODER:
++		return AR_VROLE_ENC;
++	case MODULE_ID_MAILBOX_TX:
++		return AR_VROLE_TX_MB;
++	case MODULE_ID_PLACEHOLDER_DECODER:
++		return AR_VROLE_DEC;
++	case MODULE_ID_MAILBOX_RX:
++		return AR_VROLE_RX_MB;
++	case MODULE_ID_SMART_SYNC:
++		return AR_VROLE_SYNC;
++	default:
++		return -1;
++	}
+ }
+ 
+-static bool audioreach_sub_graph_has_module(const struct audioreach_sub_graph *sg, u32 iid)
++#define AR_VOICE_MAX_SG		4
++#define AR_VOICE_MAX_TAGS	ARRAY_SIZE(audioreach_voice_tags)
++
++struct audioreach_voice_roles {
++	uint32_t sg_id[AR_VOICE_MAX_SG];
++	struct vcpm_tag_miid tags[AR_VOICE_MAX_SG][AR_VOICE_MAX_TAGS];
++	int ntags[AR_VOICE_MAX_SG];
++	int rolecnt[AR_VOICE_MAX_TAGS];
++	int nsg;
++};
++
++static int audioreach_collect_voice_roles(const struct audioreach_graph_info *info,
++					  struct audioreach_voice_roles *r)
+ {
+ 	struct audioreach_container *container;
++	struct audioreach_sub_graph *sgs;
+ 	struct audioreach_module *module;
++	int role;
+ 
+-	list_for_each_entry(container, &sg->container_list, node)
+-		list_for_each_entry(module, &container->modules_list, node)
+-			if (module->instance_id == iid)
+-				return true;
+-	return false;
++	memset(r, 0, sizeof(*r));
++
++	list_for_each_entry(sgs, &info->sg_list, node) {
++		int idx = -1;
++
++		list_for_each_entry(container, &sgs->container_list, node) {
++			list_for_each_entry(module, &container->modules_list, node) {
++				role = audioreach_voice_role(module->module_id);
++				if (role < 0)
++					continue;
++				/* a duplicate role makes the table nonsense */
++				if (r->rolecnt[role]++)
++					return -EINVAL;
++				if (idx < 0) {
++					if (r->nsg == AR_VOICE_MAX_SG)
++						return -EINVAL;
++					idx = r->nsg++;
++					r->sg_id[idx] = sgs->sub_graph_id;
++				}
++				r->tags[idx][r->ntags[idx]].tag_id =
++						audioreach_voice_tags[role];
++				r->tags[idx][r->ntags[idx]].module_iid =
++						module->instance_id;
++				r->ntags[idx]++;
++			}
++		}
++	}
++
++	return 0;
+ }
+ 
+-static int audioreach_graph_extra_size(const struct audioreach_graph_info *info,
+-				       size_t *control_size, size_t *voice_size)
++/*
++ * VCPM's per-subgraph role tables ride inside GRAPH_OPEN, the way the vendor
++ * blobs deliver them - VCPM learns the session's roles at open.
++ */
++static int audioreach_voice_cfg_size(const struct audioreach_graph_info *info)
+ {
+-	struct audioreach_sub_graph *sg;
+-	size_t size, total = 0;
+-	u32 i, j;
++	struct audioreach_voice_roles r;
++	int sz, i;
+ 
+-	*control_size = 0;
+-	*voice_size = 0;
+-	if ((info->num_connections && !info->connections) ||
+-	    (info->num_control_links && !info->control_links))
+-		return -EINVAL;
+-	if (info->num_connections > INT_MAX / sizeof(*info->connections))
+-		return -EOVERFLOW;
+-	for (i = 0; i < info->num_connections; i++) {
+-		const struct apm_module_conn_obj *conn = &info->connections[i];
++	if (audioreach_collect_voice_roles(info, &r) || !r.nsg)
++		return 0;
+ 
+-		if (!conn->src_mod_inst_id || !conn->src_mod_op_port_id ||
+-		    !conn->dst_mod_inst_id || !conn->dst_mod_ip_port_id)
+-			return -EINVAL;
+-	}
+-	if (info->num_control_links)
+-		total = sizeof(struct apm_graph_extra_params);
+-	for (i = 0; i < info->num_control_links; i++) {
+-		const struct audioreach_control_link *link = &info->control_links[i];
+-
+-		if (!link->peer1_instance_id || !link->peer1_port_id ||
+-		    !link->peer2_instance_id || !link->peer2_port_id ||
+-		    !link->num_intents || !link->intents)
+-			return -EINVAL;
+-		size = struct_size((struct apm_control_link_data *)NULL,
+-				   intents, link->num_intents);
+-		if (check_add_overflow(total, size, &total) || total > INT_MAX - 7)
+-			return -EOVERFLOW;
+-		for (j = 0; j < link->num_intents; j++)
+-			if (!link->intents[j])
+-				return -EINVAL;
++	sz = APM_MODULE_PARAM_DATA_SIZE + sizeof(uint32_t);
++	for (i = 0; i < r.nsg; i++)
++		sz += sizeof(struct vcpm_cfg_sg_props) +
++		      sizeof(struct vcpm_prop_cfg) + sizeof(uint32_t) +
++		      r.ntags[i] * sizeof(struct vcpm_tag_miid);
++
++	return ALIGN(sz, 8);
++}
++
++static void audioreach_fill_voice_cfg(const struct audioreach_graph_info *info,
++				      void *p, int vc_sz)
++{
++	struct apm_module_param_data *param_data;
++	struct vcpm_cfg_sg_props *sg_props;
++	struct audioreach_voice_roles r;
++	struct vcpm_prop_cfg *prop_cfg;
++	int i, j;
++
++	if (audioreach_collect_voice_roles(info, &r) || !r.nsg)
++		return;
++
++	param_data = p;
++	param_data->module_instance_id = VCPM_MODULE_INSTANCE_ID;
++	param_data->param_id = VCPM_PARAM_ID_VOICE_CONFIG;
++	param_data->param_size = vc_sz - APM_MODULE_PARAM_DATA_SIZE;
++	param_data->error_code = 0;
++	p += APM_MODULE_PARAM_DATA_SIZE;
++	*(uint32_t *)p = r.nsg;
++	p += sizeof(uint32_t);
++	for (i = 0; i < r.nsg; i++) {
++		sg_props = p;
++		sg_props->sub_graph_id = r.sg_id[i];
++		sg_props->num_props = 1;
++		p += sizeof(*sg_props);
++		prop_cfg = p;
++		prop_cfg->prop_id = VCPM_PROPERTY_ID_TAG_INFO;
++		prop_cfg->prop_size = sizeof(uint32_t) +
++				      r.ntags[i] * sizeof(struct vcpm_tag_miid);
++		p += sizeof(*prop_cfg);
++		*(uint32_t *)p = r.ntags[i];
++		p += sizeof(uint32_t);
++		for (j = 0; j < r.ntags[i]; j++) {
++			memcpy(p, &r.tags[i][j], sizeof(struct vcpm_tag_miid));
++			p += sizeof(struct vcpm_tag_miid);
++		}
+ 	}
+-	*control_size = ALIGN(total, 8);
+-	total = 0;
+-	list_for_each_entry(sg, &info->sg_list, node) {
+-		if (!sg->num_voice_tags)
++}
++
++/*
++ * The two endpoint-to-mailbox control links the
++ * vendor's HANDSET voice graph carries and this port's does not, with the
++ * vendor's control port ids for the same module classes:
++ *
++ *   TX  CODEC_DMA_SOURCE.ctrl 0x80000009 <-> MAILBOX_TX.ctrl 0x80000005
++ *   RX  MAILBOX_RX.ctrl 0x80000000       <-> I2S_SINK.ctrl 0x80000000
++ *
++ * The instance ids come from the topology objects of the open itself (RX: the
++ * sink rides in the merged open, 0021) or of the routed backend that is
++ * already open (TX: the graph holding this front end's DPCM source module).
++ * Exactly one module of each role, or no link and a warning - never a guess.
++ */
++#define AR_CTRL_PORT_TX_ENDPOINT	0x80000009
++#define AR_CTRL_PORT_TX_MAILBOX		0x80000005
++#define AR_CTRL_PORT_RX_MAILBOX		0x80000000
++#define AR_CTRL_PORT_RX_ENDPOINT	0x80000000
++
++struct audioreach_ctrl_link {
++	const char *name;
++	uint32_t peer_1_iid;
++	uint32_t peer_1_port;
++	uint32_t peer_2_iid;
++	uint32_t peer_2_port;
++};
++
++static int audioreach_count_module(const struct audioreach_graph_info *info,
++				   uint32_t module_id, uint32_t *iid)
++{
++	struct audioreach_container *container;
++	struct audioreach_sub_graph *sgs;
++	struct audioreach_module *module;
++	int n = 0;
++
++	list_for_each_entry(sgs, &info->sg_list, node)
++		list_for_each_entry(container, &sgs->container_list, node)
++			list_for_each_entry(module, &container->modules_list, node)
++				if (module->module_id == module_id) {
++					*iid = module->instance_id;
++					n++;
++				}
++	return n;
++}
++
++static int audioreach_count_module_in_open(const struct audioreach_graph_info *const *infos,
++					   int ninfo, uint32_t module_id, uint32_t *iid)
++{
++	int n = 0, i;
++
++	for (i = 0; i < ninfo; i++)
++		n += audioreach_count_module(infos[i], module_id, iid);
++	return n;
++}
++
++static bool audioreach_info_has_iid(const struct audioreach_graph_info *info, uint32_t iid)
++{
++	struct audioreach_container *container;
++	struct audioreach_sub_graph *sgs;
++	struct audioreach_module *module;
++
++	list_for_each_entry(sgs, &info->sg_list, node)
++		list_for_each_entry(container, &sgs->container_list, node)
++			list_for_each_entry(module, &container->modules_list, node)
++				if (module->instance_id == iid)
++					return true;
++	return false;
++}
++
++/*
++ * The graph that holds module iid, if it is open on the DSP (GRAPH_OPEN
++ * answered with status 0), else NULL; *gid names the graph either way.
++ */
++static struct audioreach_graph_info *audioreach_open_graph_with_module(struct q6apm *apm,
++								      uint32_t iid, int *gid)
++{
++	struct audioreach_graph_info *cand, *found = NULL;
++	struct audioreach_graph *g;
++	int id;
++
++	mutex_lock(&apm->lock);
++	idr_for_each_entry(&apm->graph_info_idr, cand, id) {
++		if (!audioreach_info_has_iid(cand, iid))
+ 			continue;
+-		if (!sg->voice_tags || sg->scenario_id != APM_SUB_GRAPH_SID_AUDIO_VOICE_CALL)
+-			return -EINVAL;
+-		if (!total)
+-			total = sizeof(struct apm_graph_extra_params);
+-		size = struct_size((struct vcpm_sub_graph_tag_data *)NULL, tags,
+-				   sg->num_voice_tags);
+-		if (check_add_overflow(total, size, &total) || total > INT_MAX - 7)
+-			return -EOVERFLOW;
+-		for (i = 0; i < sg->num_voice_tags; i++) {
+-			const struct audioreach_voice_tag *tag = &sg->voice_tags[i];
+-
+-			if (!tag->tag_id || !tag->module_instance_id ||
+-			    !audioreach_sub_graph_has_module(sg, tag->module_instance_id))
+-				return -EINVAL;
+-			for (j = 0; j < i; j++)
+-				if (sg->voice_tags[j].tag_id == tag->tag_id)
+-					return -EINVAL;
+-		}
++		*gid = id;
++		g = idr_find(&apm->graph_idr, id);
++		if (g && g->open_result.seen && !g->open_result.rc && !g->open_result.status)
++			found = cand;
++		break;
+ 	}
+-	*voice_size = ALIGN(total, 8);
+-	return 0;
++	mutex_unlock(&apm->lock);
++
++	return found;
+ }
+ 
+-static void apm_populate_control_links(struct apm_graph_extra_params *params,
+-				       const struct audioreach_graph_info *info)
++/*
++ * Returns 1 with *link filled when this open gets a control link, 0 when it
++ * is not a voice open, and -ENOENT (after a warning) when it is a voice open
++ * whose endpoint cannot be resolved to exactly one module.
++ */
++static int audioreach_voice_ctrl_link(struct q6apm *apm,
++				      const struct audioreach_graph_info *const *infos,
++				      int ninfo, struct audioreach_ctrl_link *link)
+ {
+-	struct apm_control_link_data *cfg = (void *)params->data;
+-	u32 i;
+-
+-	params->num_objects = info->num_control_links;
+-	for (i = 0; i < info->num_control_links; i++) {
+-		const struct audioreach_control_link *link = &info->control_links[i];
+-
+-		cfg->peer1_instance_id = link->peer1_instance_id;
+-		cfg->peer1_port_id = link->peer1_port_id;
+-		cfg->peer2_instance_id = link->peer2_instance_id;
+-		cfg->peer2_port_id = link->peer2_port_id;
+-		cfg->num_props = 1;
+-		cfg->intent_prop.prop_id = APM_MODULE_PROP_ID_CTRL_LINK_INTENT_LIST;
+-		cfg->intent_prop.prop_size = sizeof(u32) * (1 + link->num_intents);
+-		cfg->num_intents = link->num_intents;
+-		memcpy(cfg->intents, link->intents, sizeof(u32) * link->num_intents);
+-		cfg = (void *)cfg + struct_size(cfg, intents, link->num_intents);
++	uint32_t mb_rx = 0, mb_tx = 0, sink = 0, src = 0;
++	int n_mb_rx, n_mb_tx, n_ep, gid = -1;
++	struct audioreach_graph_info *be;
++
++	n_mb_rx = audioreach_count_module_in_open(infos, ninfo, MODULE_ID_MAILBOX_RX, &mb_rx);
++	n_mb_tx = audioreach_count_module_in_open(infos, ninfo, MODULE_ID_MAILBOX_TX, &mb_tx);
++	if (!n_mb_rx && !n_mb_tx)
++		return 0;
++	if (n_mb_rx + n_mb_tx != 1) {
++		dev_warn(apm->dev, "GRAPH_OPEN graph %d: %d MAILBOX_RX + %d MAILBOX_TX in one open: no control link\n",
++			 infos[0]->id, n_mb_rx, n_mb_tx);
++		return -ENOENT;
+ 	}
+-	params->param_data.param_size = (u8 *)cfg - (u8 *)params -
+-				       APM_MODULE_PARAM_DATA_SIZE;
++
++	if (n_mb_rx) {
++		n_ep = audioreach_count_module_in_open(infos, ninfo, MODULE_ID_I2S_SINK, &sink);
++		if (n_ep != 1) {
++			dev_warn(apm->dev, "GRAPH_OPEN graph %d: MAILBOX_RX 0x%x but %d I2S_SINK in this open: no RX control link\n",
++				 infos[0]->id, mb_rx, n_ep);
++			return -ENOENT;
++		}
++		link->name = "RX";
++		link->peer_1_iid = mb_rx;
++		link->peer_1_port = AR_CTRL_PORT_RX_MAILBOX;
++		link->peer_2_iid = sink;
++		link->peer_2_port = AR_CTRL_PORT_RX_ENDPOINT;
++		return 1;
++	}
++
++	/* TX: the endpoint is in the backend this front end is routed from */
++	if (!infos[0]->src_mod_inst_id) {
++		dev_warn(apm->dev, "GRAPH_OPEN graph %d: MAILBOX_TX 0x%x but no DPCM source module: no TX control link\n",
++			 infos[0]->id, mb_tx);
++		return -ENOENT;
++	}
++	be = audioreach_open_graph_with_module(apm, infos[0]->src_mod_inst_id, &gid);
++	if (!be) {
++		dev_warn(apm->dev, "GRAPH_OPEN graph %d: the backend holding source module 0x%x (graph %d) is not open yet: no TX control link\n",
++			 infos[0]->id, infos[0]->src_mod_inst_id, gid);
++		return -ENOENT;
++	}
++	n_ep = audioreach_count_module(be, MODULE_ID_CODEC_DMA_SOURCE, &src);
++	if (n_ep != 1) {
++		dev_warn(apm->dev, "GRAPH_OPEN graph %d: backend graph %d has %d CODEC_DMA_SOURCE: no TX control link\n",
++			 infos[0]->id, gid, n_ep);
++		return -ENOENT;
++	}
++	link->name = "TX";
++	link->peer_1_iid = src;
++	link->peer_1_port = AR_CTRL_PORT_TX_ENDPOINT;
++	link->peer_2_iid = mb_tx;
++	link->peer_2_port = AR_CTRL_PORT_TX_MAILBOX;
++	return 1;
+ }
+ 
+-static void apm_populate_voice_config(struct apm_graph_extra_params *params,
+-				      const struct audioreach_graph_info *info)
++static void audioreach_fill_ctrl_link(struct apm_ctrl_link_obj *obj,
++				      const struct audioreach_ctrl_link *link)
+ {
+-	struct vcpm_sub_graph_tag_data *cfg = (void *)params->data;
+-	struct audioreach_sub_graph *sg;
++	obj->peer_1_mod_iid = link->peer_1_iid;
++	obj->peer_1_mod_ctrl_port_id = link->peer_1_port;
++	obj->peer_2_mod_iid = link->peer_2_iid;
++	obj->peer_2_mod_ctrl_port_id = link->peer_2_port;
++	obj->num_props = 2;
++	obj->intent_prop.prop_id = APM_MODULE_PROP_ID_CTRL_LINK_INTENT_LIST;
++	obj->intent_prop.prop_size = sizeof(obj->num_intents) + sizeof(obj->intent_id);
++	obj->num_intents = 1;
++	obj->intent_id = INTENT_ID_MODULE_INSTANCE_INFO;
++	obj->heap_prop.prop_id = APM_MODULE_PROP_ID_CTRL_LINK_HEAP_ID;
++	obj->heap_prop.prop_size = sizeof(obj->heap_id);
++	obj->heap_id = APM_CTRL_LINK_HEAP_ID_DEFAULT;
++}
+ 
+-	list_for_each_entry(sg, &info->sg_list, node) {
+-		if (!sg->num_voice_tags)
+-			continue;
+-		params->num_objects++;
+-		cfg->sub_graph_id = sg->sub_graph_id;
+-		cfg->num_props = 1;
+-		cfg->tag_prop.prop_id = VCPM_PROPERTY_ID_TAG_INFO;
+-		cfg->tag_prop.prop_size = sizeof(u32) +
+-					 sg->num_voice_tags * sizeof(*sg->voice_tags);
+-		cfg->num_tags = sg->num_voice_tags;
+-		memcpy(cfg->tags, sg->voice_tags, sg->num_voice_tags * sizeof(*sg->voice_tags));
+-		cfg = (void *)cfg + struct_size(cfg, tags, sg->num_voice_tags);
++/*
++ * A topology connection is packed in the first open that holds
++ * both of its ends. The vendor's ACDB declares a cross-sub-graph link in both
++ * sub-graphs' connection lists and the ADSP resolves it at whichever open
++ * comes second (stock: the RX device splitter's echo-reference link into the
++ * TX sample slip, registered at the TX open). The kernel's topology declares
++ * a connection on its source module only, so an open whose modules are the
++ * DESTINATION of a link declared in an already-open graph has to carry that
++ * link itself; without it the sample slip's reference input never opens and
++ * the module skips every process call ("port 1 not started").
++ */
++static int audioreach_cross_open_links(struct q6apm *apm,
++				       const struct audioreach_graph_info *const *infos,
++				       int ninfo, struct apm_module_conn_obj *links,
++				       int *from_gid, int max)
++{
++	struct audioreach_graph_info *cand;
++	struct audioreach_container *container;
++	struct audioreach_sub_graph *sgs;
++	struct audioreach_module *module;
++	struct audioreach_graph *g;
++	int id, i, pn, n = 0;
++
++	mutex_lock(&apm->lock);
++	idr_for_each_entry(&apm->graph_info_idr, cand, id) {
++		for (i = 0; i < ninfo; i++)
++			if (infos[i] == cand)
++				break;
++		if (i < ninfo)
++			continue;	/* part of this open */
++		g = idr_find(&apm->graph_idr, id);
++		if (!g || !g->open_result.seen || g->open_result.rc || g->open_result.status)
++			continue;	/* not open (or not accepted) */
++		list_for_each_entry(sgs, &cand->sg_list, node)
++		list_for_each_entry(container, &sgs->container_list, node)
++		list_for_each_entry(module, &container->modules_list, node) {
++			for (pn = 0; pn < module->max_op_port && pn < AR_MAX_MOD_LINKS; pn++) {
++				uint32_t dst = module->dst_mod_inst_id[pn];
++
++				if (!dst || n >= max)
++					continue;
++				for (i = 0; i < ninfo; i++)
++					if (audioreach_info_has_iid(infos[i], dst))
++						break;
++				if (i == ninfo)
++					continue;
++				links[n].src_mod_inst_id = module->instance_id;
++				links[n].src_mod_op_port_id = module->src_mod_op_port_id[pn];
++				links[n].dst_mod_inst_id = dst;
++				links[n].dst_mod_ip_port_id = module->dst_mod_ip_port_id[pn];
++				from_gid[n] = id;
++				n++;
++			}
++		}
+ 	}
+-	params->param_data.param_size = (u8 *)cfg - (u8 *)params -
+-				       APM_MODULE_PARAM_DATA_SIZE;
++	mutex_unlock(&apm->lock);
++
++	return n;
+ }
+ 
+-void *audioreach_alloc_graph_pkt(struct q6apm *apm,
+-				 const struct audioreach_graph_info *info)
++static void *__audioreach_alloc_graph_pkt(struct q6apm *apm,
++					  const struct audioreach_graph_info *const *infos,
++					  int ninfo)
+ {
+-	size_t payload_size, sg_sz, cont_sz, ml_sz, mp_sz, mc_sz;
++	int payload_size, sg_sz, cont_sz, ml_sz, mp_sz, mc_sz, cl_sz = 0;
++	const struct audioreach_graph_info *info = infos[0];
+ 	struct apm_module_param_data  *param_data;
++	struct apm_ctrl_link_list_params *clp;
++	struct audioreach_ctrl_link link;
+ 	struct apm_container_params *cont_params;
+ 	struct audioreach_container *container;
+ 	struct apm_sub_graph_params *sg_params;
+ 	struct apm_mod_conn_list_params *mcon;
+-	struct apm_graph_open_params params = { };
++	struct apm_graph_open_params params;
+ 	struct apm_prop_list_params *mprop;
+ 	struct audioreach_module *module;
+ 	struct audioreach_sub_graph *sgs;
+ 	struct apm_mod_list_obj *mlobj;
+-	const struct list_head *sg_list;
+-	u32 num_connections = 0;
++	struct apm_module_conn_obj cross[AR_MAX_MOD_LINKS];
++	int cross_gid[AR_MAX_MOD_LINKS];
++	int own_connections, ncross, i;
++	int num_connections = 0;
+ 	int num_containers = 0;
+ 	int num_sub_graphs = 0;
+ 	int num_modules = 0;
+-	int num_modules_list = 0;
++	int num_modules_list;
+ 	struct gpr_pkt *pkt;
+-	size_t control_size, voice_size, extra_size;
+-	int ret;
+ 	void *p;
+-
+-	ret = audioreach_graph_extra_size(info, &control_size, &voice_size);
+-	if (ret)
+-		return ERR_PTR(ret);
+-	sg_list = &info->sg_list;
+-	ml_sz = 0;
+-	sg_sz = sizeof(*sg_params);
+-
+-	/* add FE-BE connections */
+-	if (info->dst_mod_inst_id && info->src_mod_inst_id)
+-		num_connections++;
+-	num_connections += info->num_connections;
+-
+-	list_for_each_entry(sgs, sg_list, node) {
+-		num_sub_graphs++;
+-		sg_sz += sizeof(struct apm_sub_graph_data);
+-		if (sgs->scenario_id == APM_SUB_GRAPH_SID_AUDIO_VOICE_CALL)
+-			sg_sz += sizeof(struct apm_sub_graph_vsid);
+-		list_for_each_entry(container, &sgs->container_list, node) {
+-			ret = audioreach_container_is_first(info, container);
+-			if (ret < 0)
+-				return ERR_PTR(ret);
+-			num_containers += ret;
+-			num_modules_list++;
+-			num_modules += container->num_modules;
+-			ml_sz = ml_sz + sizeof(struct apm_module_list_params) +
+-				APM_MOD_LIST_OBJ_PSIZE(mlobj, container->num_modules);
+-
+-			list_for_each_entry(module, &container->modules_list, node) {
+-				if (module->num_connections > AR_MAX_MOD_LINKS)
+-					return ERR_PTR(-EINVAL);
+-				if (num_connections > INT_MAX - module->num_connections)
+-					return ERR_PTR(-EOVERFLOW);
+-				num_connections += module->num_connections;
++	int n;
++
++	/*
++	 * One apm_module_list_params header covers the whole parameter, however
++	 * many containers it goes on to describe, so count it once here rather
++	 * than once per container. Counting it per container makes the module
++	 * list declare 20 bytes more than are written for every container past
++	 * the first, and the DSP refuses a graph open whose module list runs
++	 * that far past its content.
++	 */
++	ml_sz = sizeof(struct apm_module_list_params);
++
++	for (n = 0; n < ninfo; n++) {
++		const struct audioreach_graph_info *gi = infos[n];
++
++		/* add FE-BE connections */
++		if (gi->dst_mod_inst_id && gi->src_mod_inst_id)
++			num_connections++;
++
++		list_for_each_entry(sgs, &gi->sg_list, node) {
++			num_sub_graphs++;
++			list_for_each_entry(container, &sgs->container_list, node) {
++				num_containers++;
++				num_modules += container->num_modules;
++				ml_sz += APM_MOD_LIST_OBJ_PSIZE(mlobj, container->num_modules);
++
++				list_for_each_entry(module, &container->modules_list, node) {
++					num_connections += module->num_connections;
++				}
+ 			}
+ 		}
+ 	}
+-	if (num_connections > (INT_MAX - sizeof(*mcon) - 7) / sizeof(*mcon->conn_obj))
+-		return ERR_PTR(-EOVERFLOW);
+ 
+-	sg_sz = ALIGN(sg_sz, 8);
++	/* links declared in already-open graphs that end here */
++	own_connections = num_connections;
++	ncross = audioreach_cross_open_links(apm, infos, ninfo, cross, cross_gid,
++					     ARRAY_SIZE(cross));
++	num_connections += ncross;
++
++	num_modules_list = num_containers;
++	sg_sz = APM_SUB_GRAPH_PSIZE(sg_params, num_sub_graphs);
+ 	cont_sz = APM_CONTAINER_PSIZE(cont_params, num_containers);
+ 
+ 	ml_sz = ALIGN(ml_sz, 8);
+ 
+ 	mp_sz = APM_MOD_PROP_PSIZE(mprop, num_modules);
+ 	mc_sz =	APM_MOD_CONN_PSIZE(mcon, num_connections);
++	if (audioreach_voice_ctrl_link(apm, infos, ninfo, &link) > 0)
++		cl_sz = APM_CTRL_LINK_PSIZE(clp, 1);
+ 
+-	payload_size = size_add(size_add(sg_sz, cont_sz), size_add(ml_sz, size_add(mp_sz, mc_sz)));
+-	if (check_add_overflow(control_size, voice_size, &extra_size) ||
+-	    check_add_overflow(payload_size, extra_size, &payload_size))
+-		return ERR_PTR(-EOVERFLOW);
+-	if (payload_size > GENMASK(23, 0) - GPR_HDR_SIZE - APM_CMD_HDR_SIZE)
+-		return ERR_PTR(-E2BIG);
++	payload_size = sg_sz + cont_sz + ml_sz + mp_sz + mc_sz + cl_sz;
++	payload_size += audioreach_voice_cfg_size(info);
+ 	pkt = audioreach_alloc_apm_cmd_pkt(payload_size, APM_CMD_GRAPH_OPEN, 0);
+ 	if (IS_ERR(pkt))
+ 		return pkt;
+@@ -798,26 +1039,78 @@ void *audioreach_alloc_graph_pkt(struct q6apm *apm,
+ 	param_data->param_size = mc_sz - APM_MODULE_PARAM_DATA_SIZE;
+ 	params.mod_conn_list_data->num_connections = num_connections;
+ 	p += mc_sz;
+-	if (control_size) {
+-		params.control_links = p;
+-		param_data = &params.control_links->param_data;
++
++	/* Module control link */
++	params.ctrl_link_data = NULL;
++	if (cl_sz) {
++		params.ctrl_link_data = p;
++		param_data = &params.ctrl_link_data->param_data;
+ 		param_data->module_instance_id = APM_MODULE_INSTANCE_ID;
+ 		param_data->param_id = APM_PARAM_ID_MODULE_CTRL_LINK_CFG;
+-		apm_populate_control_links(params.control_links, info);
+-		p += control_size;
++		/* the vendor declares the unpadded 52 B; the pad stays zero */
++		param_data->param_size = struct_size(clp, link_obj, 1) -
++					 APM_MODULE_PARAM_DATA_SIZE;
++		params.ctrl_link_data->num_ctrl_link_cfg = 1;
++		audioreach_fill_ctrl_link(&params.ctrl_link_data->link_obj[0], &link);
++		p += cl_sz;
+ 	}
+-	if (voice_size) {
+-		params.voice_config = p;
+-		param_data = &params.voice_config->param_data;
+-		param_data->module_instance_id = VCPM_MODULE_INSTANCE_ID;
+-		param_data->param_id = VCPM_PARAM_ID_VOICE_CONFIG;
+-		apm_populate_voice_config(params.voice_config, info);
++
++	audioreach_populate_graph(apm, infos, ninfo, &params);
++
++	for (i = 0; i < ncross; i++) {
++		params.mod_conn_list_data->conn_obj[own_connections + i] = cross[i];
++		dev_dbg(apm->dev, "GRAPH_OPEN graph %d carries the cross-open link 0x%x.out%u -> 0x%x.in%u from open graph %d\n",
++			 info->id, cross[i].src_mod_inst_id, cross[i].src_mod_op_port_id,
++			 cross[i].dst_mod_inst_id, cross[i].dst_mod_ip_port_id, cross_gid[i]);
++	}
++
++	{
++		int vc_sz = audioreach_voice_cfg_size(info);
++
++		if (vc_sz)
++			audioreach_fill_voice_cfg(info,
++					(void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE +
++					payload_size - vc_sz, vc_sz);
+ 	}
+ 
+-	audioreach_populate_graph(apm, info, &params, sg_list, num_sub_graphs);
++	if (cl_sz)
++		dev_dbg(apm->dev, "GRAPH_OPEN graph %d carries the %s module-control link 0x%x.ctrl0x%x <-> 0x%x.ctrl0x%x intent 0x%x heap %u: param 0x%x, %u B at offset %d\n",
++			 info->id, link.name, link.peer_1_iid, link.peer_1_port,
++			 link.peer_2_iid, link.peer_2_port, INTENT_ID_MODULE_INSTANCE_INFO,
++			 APM_CTRL_LINK_HEAP_ID_DEFAULT, APM_PARAM_ID_MODULE_CTRL_LINK_CFG,
++			 params.ctrl_link_data->param_data.param_size,
++			 (int)((void *)params.ctrl_link_data - ((void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE)));
++	if (ninfo > 1)
++		dev_dbg(apm->dev, "GRAPH_OPEN graph %d carries graph %d in the same open: %d sub-graphs, %d containers, %d modules, %d connections\n",
++			 info->id, infos[1]->id, num_sub_graphs, num_containers,
++			 num_modules, num_connections);
+ 
+ 	return pkt;
+ }
++
++void *audioreach_alloc_graph_pkt(struct q6apm *apm,
++				 const struct audioreach_graph_info *info)
++{
++	const struct audioreach_graph_info *infos[1] = { info };
++
++	return __audioreach_alloc_graph_pkt(apm, infos, 1);
++}
++
++/*
++ * A voice RX front end opened together with the backend it
++ * is routed to, the vendor's shape - one GRAPH_OPEN carrying stream, post-
++ * processing and device sub-graphs and the links between them, so that the
++ * hardware endpoint is in APM's graph database when VCPM is handed
++ * PROXY_GRAPH_INFO for the voice sub-graphs.
++ */
++void *audioreach_alloc_graph_pkt_merged(struct q6apm *apm,
++					const struct audioreach_graph_info *info,
++					const struct audioreach_graph_info *extra)
++{
++	const struct audioreach_graph_info *infos[2] = { info, extra };
++
++	return __audioreach_alloc_graph_pkt(apm, infos, 2);
++}
+ EXPORT_SYMBOL_GPL(audioreach_alloc_graph_pkt);
+ 
+ int audioreach_send_cmd_sync(struct device *dev, gpr_device_t *gdev,
+@@ -875,89 +1168,6 @@ int audioreach_graph_send_cmd_sync(struct q6apm_graph *graph, const struct gpr_p
+ }
+ EXPORT_SYMBOL_GPL(audioreach_graph_send_cmd_sync);
+ 
+-static int audioreach_vcpm_set_cfg(struct q6apm_graph *graph, u32 param_id,
+-				   const void *data, u32 size)
+-{
+-	struct apm_module_param_data *param;
+-	struct audioreach_sub_graph *sg;
+-	bool voice = false;
+-	int payload_size = ALIGN(sizeof(*param) + size, 8);
+-	struct gpr_pkt *pkt __free(kfree) = NULL;
+-
+-	list_for_each_entry(sg, &graph->info->sg_list, node) {
+-		if (sg->scenario_id == APM_SUB_GRAPH_SID_AUDIO_VOICE_CALL) {
+-			voice = true;
+-			break;
+-		}
+-	}
+-	if (!voice)
+-		return -EINVAL;
+-
+-	pkt = audioreach_alloc_cmd_pkt(payload_size, APM_CMD_SET_CFG, 0,
+-				       graph->port->id, VCPM_MODULE_INSTANCE_ID);
+-	if (IS_ERR(pkt))
+-		return PTR_ERR(pkt);
+-
+-	param = (void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE;
+-	param->module_instance_id = VCPM_MODULE_INSTANCE_ID;
+-	param->param_id = param_id;
+-	param->param_size = size;
+-	memcpy(param + 1, data, size);
+-
+-	return audioreach_graph_send_cmd_sync(graph, pkt, 0);
+-}
+-
+-int audioreach_voice_set_vsid(struct q6apm_graph *graph, u32 vsid)
+-{
+-	if (!vsid || vsid == APM_SUB_GRAPH_VSID_DONT_CARE)
+-		return -EINVAL;
+-
+-	return audioreach_vcpm_set_cfg(graph, VCPM_PARAM_ID_VSID, &vsid, sizeof(vsid));
+-}
+-EXPORT_SYMBOL_GPL(audioreach_voice_set_vsid);
+-
+-int audioreach_voice_set_tx_channels(struct q6apm_graph *graph, u32 vsid, u32 channels)
+-{
+-	struct {
+-		u32 vsid;
+-		u32 channels;
+-	} config = { vsid, channels };
+-
+-	if (!vsid || vsid == APM_SUB_GRAPH_VSID_DONT_CARE || !channels)
+-		return -EINVAL;
+-
+-	return audioreach_vcpm_set_cfg(graph, VCPM_PARAM_ID_TX_DEV_PP_CHANNEL_INFO,
+-				     &config, sizeof(config));
+-}
+-EXPORT_SYMBOL_GPL(audioreach_voice_set_tx_channels);
+-
+-int audioreach_voice_set_cal_keys(struct q6apm_graph *graph, u32 vsid, u32 volume,
+-				  bool volume_boost, bool bwe)
+-{
+-	struct {
+-		u32 vsid;
+-		u32 num_keys;
+-		struct {
+-			u32 key;
+-			u32 value;
+-		} keys[3];
+-	} config = {
+-		.vsid = vsid,
+-		.num_keys = 3,
+-		.keys = {
+-			{ VCPM_CAL_KEY_ID_VOLUME_LEVEL, volume },
+-			{ VCPM_CAL_KEY_ID_VOL_BOOST, volume_boost },
+-			{ VCPM_CAL_KEY_ID_BWE, bwe },
+-		},
+-	};
+-
+-	if (!vsid || vsid == APM_SUB_GRAPH_VSID_DONT_CARE)
+-		return -EINVAL;
+-
+-	return audioreach_vcpm_set_cfg(graph, VCPM_PARAM_ID_CAL_KEYS, &config, sizeof(config));
+-}
+-EXPORT_SYMBOL_GPL(audioreach_voice_set_cal_keys);
+-
+ static int audioreach_display_port_set_media_format(struct q6apm_graph *graph,
+ 						    const struct audioreach_module *module,
+ 						    const struct audioreach_module_config *cfg)
+@@ -1203,6 +1413,102 @@ static int audioreach_mfc_set_media_format(struct q6apm_graph *graph,
+ 	return q6apm_send_cmd_sync(graph->apm, pkt, 0);
+ }
+ 
++/*
++ * The right slot of a stereo stream, gated on the stream's own media format
++ * converter. Two tables cover the inputs this driver puts in front of a
++ * stereo FL/FR output: the vocoder decoder's mono, which is a single centre
++ * channel (the vendor's own calibration for the voice RX converter names it
++ * so), and a stereo PCM carried through the converter unchanged. In both
++ * the left row is unity; the right row is unity or zero. The converter
++ * re-derives only its mixing matrix from a new table, so the change lands
++ * on the running stream without a stop.
++ */
++#define AR_CHMIXER_TBL_SIZE(nout, nin) \
++	ALIGN(sizeof(struct chmixer_coeff_tbl) + \
++	      ((nout) + (nin) + (nout) * (nin)) * sizeof(uint16_t), 4)
++
++static int audioreach_mfc_set_right_slot(struct q6apm *apm,
++					 const struct audioreach_module *module,
++					 bool right)
++{
++	struct apm_module_param_data *param_data;
++	struct param_id_chmixer_coeff *coeff;
++	struct chmixer_coeff_tbl *tbl;
++	uint16_t r = right ? CHMIXER_COEFF_UNITY_Q14 : 0;
++	int psize = sizeof(*coeff) + AR_CHMIXER_TBL_SIZE(2, 1) +
++		    AR_CHMIXER_TBL_SIZE(2, 2);
++	void *p;
++
++	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_apm_cmd_pkt(psize + APM_MODULE_PARAM_DATA_SIZE,
++									 APM_CMD_SET_CFG, 0);
++	if (IS_ERR(pkt))
++		return PTR_ERR(pkt);
++
++	p = (void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE;
++
++	param_data = p;
++	param_data->module_instance_id = module->instance_id;
++	param_data->error_code = 0;
++	param_data->param_id = PARAM_ID_CHMIXER_COEFF;
++	param_data->param_size = psize;
++	p = p + APM_MODULE_PARAM_DATA_SIZE;
++
++	coeff = p;
++	coeff->num_coeff_tbls = 2;
++	p = p + sizeof(*coeff);
++
++	/* mono centre in, FL/FR out */
++	tbl = p;
++	tbl->num_output_channels = 2;
++	tbl->num_input_channels = 1;
++	tbl->data[0] = PCM_CHANNEL_FL;
++	tbl->data[1] = PCM_CHANNEL_FR;
++	tbl->data[2] = PCM_CHANNEL_FC;
++	tbl->data[3] = CHMIXER_COEFF_UNITY_Q14;	/* FL <- C */
++	tbl->data[4] = r;			/* FR <- C */
++	p = p + AR_CHMIXER_TBL_SIZE(2, 1);
++
++	/* FL/FR in, FL/FR out */
++	tbl = p;
++	tbl->num_output_channels = 2;
++	tbl->num_input_channels = 2;
++	tbl->data[0] = PCM_CHANNEL_FL;
++	tbl->data[1] = PCM_CHANNEL_FR;
++	tbl->data[2] = PCM_CHANNEL_FL;
++	tbl->data[3] = PCM_CHANNEL_FR;
++	tbl->data[4] = CHMIXER_COEFF_UNITY_Q14;	/* FL <- FL */
++	tbl->data[5] = 0;			/* FL <- FR */
++	tbl->data[6] = 0;			/* FR <- FL */
++	tbl->data[7] = r;			/* FR <- FR */
++
++	return q6apm_send_cmd_sync(apm, pkt, 0);
++}
++
++int audioreach_set_right_slot(struct q6apm *apm, struct audioreach_graph_info *info,
++			      bool right)
++{
++	struct audioreach_container *container;
++	struct audioreach_sub_graph *sgs;
++	struct audioreach_module *module;
++	int ret, n = 0;
++
++	list_for_each_entry(sgs, &info->sg_list, node) {
++		list_for_each_entry(container, &sgs->container_list, node) {
++			list_for_each_entry(module, &container->modules_list, node) {
++				if (module->module_id != MODULE_ID_MFC)
++					continue;
++				ret = audioreach_mfc_set_right_slot(apm, module, right);
++				if (ret)
++					return ret;
++				n++;
++			}
++		}
++	}
++
++	return n ? 0 : -ENOENT;
++}
++EXPORT_SYMBOL_GPL(audioreach_set_right_slot);
++
+ static int audioreach_set_compr_media_format(struct media_format *media_fmt_hdr,
+ 					     void *p,
+ 					     const struct audioreach_module_config *mcfg)
+@@ -1483,6 +1789,22 @@ static int audioreach_logging_set_media_format(struct q6apm_graph *graph,
+ 	return q6apm_send_cmd_sync(graph->apm, pkt, 0);
+ }
+ 
++/*
++ * 24-bit PCM reaches the DSP LSB-aligned in 32-bit words (S24_LE — the only
++ * 24-bit format the q6apm DAIs advertise), and the SPF's processing modules
++ * only operate on 16- or 32-bit sample words: 24-bit data must be described
++ * as 32 bits per sample at Q27, never as packed 24 at Q23.
++ */
++static unsigned int audioreach_bits_per_sample(unsigned int bit_width)
++{
++	return bit_width == 24 ? 32 : bit_width;
++}
++
++static unsigned int audioreach_q_factor(unsigned int bit_width)
++{
++	return bit_width == 24 ? 27 : bit_width - 1;
++}
++
+ static int audioreach_pcm_set_media_format(struct q6apm_graph *graph,
+ 					   const struct audioreach_module *module,
+ 					   const struct audioreach_module_config *mcfg)
+@@ -1524,8 +1846,8 @@ static int audioreach_pcm_set_media_format(struct q6apm_graph *graph,
+ 	media_cfg->endianness = PCM_LITTLE_ENDIAN;
+ 	media_cfg->interleaved = module->interleave_type;
+ 	media_cfg->num_channels = mcfg->num_channels;
+-	media_cfg->q_factor = mcfg->bit_width - 1;
+-	media_cfg->bits_per_sample = mcfg->bit_width;
++	media_cfg->q_factor = audioreach_q_factor(mcfg->bit_width);
++	media_cfg->bits_per_sample = audioreach_bits_per_sample(mcfg->bit_width);
+ 	/* Convert the physical mapping to a logical mapping of the channels */
+ 	for (i = 0, j = 0; i < AR_PCM_MAX_NUM_CHANNEL && j < mcfg->num_channels; i++) {
+ 		if (!mcfg->channel_map[i])
+@@ -1617,8 +1939,8 @@ static int audioreach_shmem_set_media_format(struct q6apm_graph *graph,
+ 		cfg->sample_rate = mcfg->sample_rate;
+ 		cfg->bit_width = mcfg->bit_width;
+ 		cfg->alignment = PCM_LSB_ALIGNED;
+-		cfg->bits_per_sample = mcfg->bit_width;
+-		cfg->q_factor = mcfg->bit_width - 1;
++		cfg->bits_per_sample = audioreach_bits_per_sample(mcfg->bit_width);
++		cfg->q_factor = audioreach_q_factor(mcfg->bit_width);
+ 		cfg->endianness = PCM_LITTLE_ENDIAN;
+ 		cfg->num_channels = mcfg->num_channels;
+ 		/* Convert the physical mapping to a logical mapping of the channels */
+@@ -1853,6 +2175,165 @@ int audioreach_set_media_format(struct q6apm_graph *graph,
+ }
+ EXPORT_SYMBOL_GPL(audioreach_set_media_format);
+ 
++/*
++ * Voice graphs: only the MFC takes the runtime format. The placeholder
++ * codecs belong to VCPM - it resolves them to the network's vocoder - and
++ * pushing a PCM media format at them derails that; the mailboxes and
++ * smart-sync configure themselves from the session.
++ *
++ * A data-logging module is the exception: it carries no runtime format at all,
++ * only the identity a DIAG capture selects it by, and it has to be enabled and
++ * given that identity or it logs nothing. Conventional graphs get this from
++ * q6apm_graph_media_format_pcm(); a hostless voice graph never runs that walk.
++ */
++/*
++ * The transmit voice graph - the one holding MAILBOX_TX - feeds the vocoder,
++ * and the vocoder takes the network's rate, not the PCM's: 8 kHz for a
++ * narrowband call, 16 kHz for AMR-WB. That rate is the modem's to name, and
++ * it does, through VCPM's calibration keys; the MFC formats that follow it
++ * are in the persistent calibration q6apm-vcpm-cal.c registers for the
++ * transmit subgraphs. So the AP writes no format to a transmit MFC at all:
++ * a fixed rate here is wrong for every call but one class. The receive
++ * graph keeps the PCM format: its MFCs convert the decoder's output upward
++ * and it is audible.
++ */
++int audioreach_voice_media_format(struct q6apm_graph *graph,
++				  struct audioreach_module_config *cfg)
++{
++	struct audioreach_graph_info *info = graph->info;
++	struct audioreach_container *container;
++	struct audioreach_sub_graph *sgs;
++	struct audioreach_module *module;
++	uint32_t mb_tx;
++	bool tx;
++	int ret;
++
++	tx = audioreach_count_module(info, MODULE_ID_MAILBOX_TX, &mb_tx) > 0;
++
++	list_for_each_entry(sgs, &info->sg_list, node) {
++		list_for_each_entry(container, &sgs->container_list, node) {
++			list_for_each_entry(module, &container->modules_list, node) {
++				switch (module->module_id) {
++				case MODULE_ID_MFC:
++					if (tx) {
++						dev_dbg(graph->apm->dev, "voice TX MFC 0x%x: format left to VCPM's calibration\n",
++							module->instance_id);
++						continue;
++					}
++					ret = audioreach_mfc_set_media_format(graph, module,
++									      cfg);
++					break;
++				case MODULE_ID_DATA_LOGGING:
++					ret = audioreach_set_media_format(graph, module, cfg);
++					break;
++				default:
++					continue;
++				}
++				if (ret)
++					return ret;
++			}
++		}
++	}
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(audioreach_voice_media_format);
++
++static int audioreach_send_vcpm_param(struct q6apm_graph *graph, uint32_t pid,
++				      void *payload, int size)
++{
++	struct apm_module_param_data *param_data;
++	int ret;
++	void *p;
++
++	struct gpr_pkt *pkt __free(kfree) =
++		audioreach_alloc_apm_cmd_pkt(APM_MODULE_PARAM_DATA_SIZE + size,
++					     APM_CMD_SET_CFG, 0);
++	if (IS_ERR(pkt))
++		return PTR_ERR(pkt);
++
++	p = (void *)pkt + GPR_HDR_SIZE + APM_CMD_HDR_SIZE;
++	param_data = p;
++	param_data->module_instance_id = VCPM_MODULE_INSTANCE_ID;
++	param_data->param_id = pid;
++	param_data->param_size = size;
++	param_data->error_code = 0;
++	memcpy(p + APM_MODULE_PARAM_DATA_SIZE, payload, size);
++
++	ret = q6apm_send_cmd_sync(graph->apm, pkt, 0);
++	dev_dbg(graph->dev, "VCPM param %#x (%d bytes): %d\n", pid, size, ret);
++
++	return ret;
++}
++
++/*
++ * The role tables ride inside GRAPH_OPEN (audioreach_fill_voice_cfg), the way
++ * the vendor delivers them. Here: validate the graph's roles for the
++ * direction, then hand VCPM the session parameters - the VSID, the TX device
++ * channel count, and the vocoder-packet loopback delay for loopback VSIDs.
++ */
++int audioreach_send_voice_config(struct q6apm_graph *graph, int dir,
++				 uint32_t vsid, uint32_t tx_channels,
++				 uint32_t lb_delay_ms)
++{
++	struct audioreach_voice_roles r;
++	bool send_lb_delay;
++	int ret;
++
++	ret = audioreach_collect_voice_roles(graph->info, &r);
++	if (ret)
++		return ret;
++
++	if (dir == SNDRV_PCM_STREAM_PLAYBACK) {
++		if (!r.rolecnt[AR_VROLE_RX_MB] || !r.rolecnt[AR_VROLE_DEC])
++			return -EINVAL;
++	} else {
++		if (!r.rolecnt[AR_VROLE_TX_MB] || !r.rolecnt[AR_VROLE_ENC])
++			return -EINVAL;
++	}
++
++	send_lb_delay = lb_delay_ms &&
++			(vsid == VOICE_VSID_LB_SUB1 || vsid == VOICE_VSID_LB_SUB2);
++
++	{
++		struct vcpm_param_vsid vp = { .vsid = vsid };
++
++		ret = audioreach_send_vcpm_param(graph, VCPM_PARAM_ID_VSID,
++						 &vp, sizeof(vp));
++		if (ret)
++			return ret;
++	}
++
++	if (dir == SNDRV_PCM_STREAM_CAPTURE && tx_channels) {
++		struct vcpm_tx_ch_info ci = {
++			.vsid = vsid,
++			.num_channels = tx_channels,
++		};
++
++		ret = audioreach_send_vcpm_param(graph,
++				VCPM_PARAM_ID_TX_DEV_PP_CHANNEL_INFO,
++				&ci, sizeof(ci));
++		if (ret)
++			return ret;
++	}
++
++	if (send_lb_delay) {
++		struct vcpm_lb_delay ld = {
++			.vsid = vsid,
++			.delay_ms = lb_delay_ms,
++		};
++
++		ret = audioreach_send_vcpm_param(graph,
++				VCPM_PARAM_ID_VOC_PKT_LOOPBACK_DELAY,
++				&ld, sizeof(ld));
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(audioreach_send_voice_config);
++
+ void audioreach_graph_free_buf(struct q6apm_graph *graph)
+ {
+ 	struct audioreach_graph_data *port;
+diff --git a/sound/soc/qcom/qdsp6/audioreach.h b/sound/soc/qcom/qdsp6/audioreach.h
+index 58af247b39ca5c33dfd26b74cbf43bddbec38db7..92acf0a3df551a948f71a1d123f7ca974d9b3403 100644
+--- a/sound/soc/qcom/qdsp6/audioreach.h
++++ b/sound/soc/qcom/qdsp6/audioreach.h
+@@ -31,7 +31,10 @@ struct q6apm_graph;
+ #define MODULE_ID_FLAC_DEC		0x0700102F
+ #define MODULE_ID_SMECNS_V2		0x07001031
+ #define MODULE_ID_MP3_DECODE		0x0700103B
++#define MODULE_ID_SMART_SYNC		0x0700103C
+ #define MODULE_ID_GAPLESS		0x0700104D
++#define MODULE_ID_MAILBOX_TX		0x07001056
++#define MODULE_ID_MAILBOX_RX		0x07001057
+ #define MODULE_ID_DISPLAY_PORT_SINK	0x07001069
+ #define MODULE_ID_SPEAKER_PROTECTION	0x070010E2
+ #define MODULE_ID_SPEAKER_PROTECTION_VI	0x070010E3
+@@ -46,6 +49,37 @@ struct q6apm_graph;
+ #define PRM_MODULE_INSTANCE_ID		0x00000002
+ #define AMDB_MODULE_INSTANCE_ID		0x00000003
+ #define VCPM_MODULE_INSTANCE_ID		0x00000004
++
++/*
++ * The Voice Call Processing Manager - the static ADSP service that runs a
++ * voice-call session once the client names the graph's voice roles (tag ->
++ * module instance) and a Voice System ID. Programmed with APM_CMD_SET_CFG
++ * against instance 0x4; the modem talks to it directly after that.
++ */
++#define VCPM_PARAM_ID_VOICE_CONFIG		0x08001162
++/*
++ * Per-subgraph persistent calibration. The vendor never sends the records it
++ * carries on their own: it registers this table for one subgraph with
++ * APM_CMD_REGISTER_CFG, out of band, after that graph's GRAPH_OPEN and before
++ * its prepare (audioreach-graphservices gsl_graph_send_persist_cal()).
++ */
++#define VCPM_PARAM_ID_CAL_TABLE			0x08001163
++#define VCPM_PARAM_ID_CLK_CTRL			0x080011AE
++#define VCPM_PROPERTY_ID_TAG_INFO		0x080011B2
++#define VCPM_PARAM_ID_VSID			0x080011BC
++#define VCPM_PARAM_ID_TX_DEV_PP_CHANNEL_INFO	0x08001310
++#define VCPM_PARAM_ID_VOC_PKT_LOOPBACK_DELAY	0x08001311
++
++#define VOICE_MOD_TAG_ID_ENCODER		0x08001177
++#define VOICE_MOD_TAG_ID_TX_MAILBOX		0x08001178
++#define VOICE_MOD_TAG_ID_DECODER		0x0800117B
++#define VOICE_MOD_TAG_ID_RX_MAILBOX		0x0800117C
++#define VOICE_MOD_TAG_ID_TX_SMART_SYNC		0x080011AD
++
++#define VOICE_VSID_SUB1				0x11C05000
++#define VOICE_VSID_SUB2				0x11DC5000
++#define VOICE_VSID_LB_SUB1			0x12006000
++#define VOICE_VSID_LB_SUB2			0x121C6000
+ #define AR_MODULE_INSTANCE_ID_START	0x00006000
+ #define AR_MODULE_INSTANCE_ID_END	0x00007000
+ #define AR_MODULE_DYNAMIC_INSTANCE_ID_START	0x00007000
+@@ -62,16 +96,23 @@ struct q6apm_graph;
+ #define APM_CMD_GRAPH_FLUSH			0x01001005
+ #define APM_CMD_SET_CFG				0x01001006
+ #define APM_CMD_GET_CFG				0x01001007
+-#define APM_CMD_REGISTER_CFG			0x01001008
+-#define APM_CMD_DEREGISTER_CFG			0x01001009
+ #define APM_CMD_SHARED_MEM_MAP_REGIONS		0x0100100C
+ #define APM_CMD_SHARED_MEM_UNMAP_REGIONS	0x0100100D
+ #define APM_CMD_REGISTER_MODULE_EVENTS		0x0100100E
++#define APM_CMD_REGISTER_CFG			0x01001008
++#define APM_CMD_DEREGISTER_CFG			0x01001009
+ #define APM_EVENT_MODULE_TO_CLIENT              0x03001000
+ #define APM_CMD_RSP_SHARED_MEM_MAP_REGIONS	0x02001001
+ #define APM_MMAP_TOKEN_GID_MASK			GENMASK(15, 0)
+ #define APM_MMAP_TOKEN_MAP_TYPE_POS_BUF		BIT(16)
+ #define APM_MMAP_TOKEN_MAP_TYPE_SHIFT		16
++/*
++ * Persistent-calibration mappings are neither the graph's data buffer nor its
++ * position buffer, and there may be two of them live at once, so they carry
++ * their own map type and a slot index rather than reusing either handle.
++ */
++#define APM_MMAP_TOKEN_MAP_TYPE_CAL		BIT(17)
++#define APM_MMAP_TOKEN_CAL_SLOT			BIT(18)
+ #define APM_CMD_RSP_GET_CFG			0x02001000
+ #define APM_CMD_CLOSE_ALL			0x01001013
+ #define APM_CMD_REGISTER_SHARED_CFG		0x0100100A
+@@ -161,8 +202,6 @@ struct apm_module_prop_cfg {
+ } __packed;
+ 
+ #define APM_PARAM_ID_MODULE_CONN		0x08001004
+-#define APM_PARAM_ID_MODULE_CTRL_LINK_CFG	0x08001061
+-#define APM_MODULE_PROP_ID_CTRL_LINK_INTENT_LIST	0x08001062
+ 
+ struct apm_param_id_module_conn {
+ 	uint32_t num_connections;
+@@ -432,6 +471,36 @@ struct apm_module_param_data  {
+ 
+ #define APM_MODULE_PARAM_DATA_SIZE	sizeof(struct apm_module_param_data)
+ 
++/* VCPM payloads (vcpm_api.h layouts) */
++struct vcpm_param_vsid {
++	uint32_t vsid;
++} __packed;
++
++struct vcpm_cfg_sg_props {
++	uint32_t sub_graph_id;
++	uint32_t num_props;
++} __packed;
++
++struct vcpm_prop_cfg {
++	uint32_t prop_id;
++	uint32_t prop_size;
++} __packed;
++
++struct vcpm_tag_miid {
++	uint32_t tag_id;
++	uint32_t module_iid;
++} __packed;
++
++struct vcpm_tx_ch_info {
++	uint32_t vsid;
++	uint32_t num_channels;
++} __packed;
++
++struct vcpm_lb_delay {
++	uint32_t vsid;
++	uint32_t delay_ms;	/* rounded up to 20 ms steps by the DSP */
++} __packed;
++
+ struct apm_module_param_shared_data  {
+ 	uint32_t param_id;
+ 	uint32_t param_size;
+@@ -471,19 +540,10 @@ struct apm_sg_prop_id_direction {
+ #define APM_SG_PROP_ID_DIR_SIZE		4
+ 
+ #define APM_SUB_GRAPH_PROP_ID_SCENARIO_ID	0x08001010
++#define APM_SUB_GRAPH_PROP_ID_VSID		0x080010CC
+ #define APM_SUB_GRAPH_SID_AUDIO_PLAYBACK	0x1
+ #define APM_SUB_GRAPH_SID_AUDIO_RECORD		0x2
+ #define APM_SUB_GRAPH_SID_AUDIO_VOICE_CALL	0x3
+-#define APM_SUB_GRAPH_PROP_ID_VSID		0x080010CC
+-#define APM_SUB_GRAPH_VSID_DONT_CARE		0xFFFFFFFF
+-#define VCPM_PARAM_ID_VSID			0x080011BC
+-#define VCPM_PARAM_ID_VOICE_CONFIG		0x08001162
+-#define VCPM_PROPERTY_ID_TAG_INFO			0x080011B2
+-#define VCPM_PARAM_ID_TX_DEV_PP_CHANNEL_INFO	0x08001310
+-#define VCPM_PARAM_ID_CAL_KEYS			0x0800116B
+-#define VCPM_CAL_KEY_ID_VOLUME_LEVEL		0x08001166
+-#define VCPM_CAL_KEY_ID_VOL_BOOST			0x080011B6
+-#define VCPM_CAL_KEY_ID_BWE			0x08001167
+ 
+ struct apm_sg_prop_id_scenario_id {
+ 	uint32_t scenario_id;
+@@ -752,6 +812,28 @@ struct param_id_mfc_media_format {
+ 	uint16_t channel_mapping[];
+ } __packed;
+ 
++/*
++ * A media format converter takes its channel-mixer weights as a list of
++ * tables, each for one input map to one output map: the two channel counts,
++ * the output map, the input map and the Q14 weights in [output][input]
++ * order, every table padded to a 32-bit boundary. The table whose maps match
++ * the running formats is the one applied; the rest are inert, and none
++ * matching leaves the built-in weights in force.
++ */
++#define PARAM_ID_CHMIXER_COEFF			0x0800101F
++#define CHMIXER_COEFF_UNITY_Q14			0x4000
++
++struct param_id_chmixer_coeff {
++	uint32_t num_coeff_tbls;
++} __packed;
++
++struct chmixer_coeff_tbl {
++	uint16_t num_output_channels;
++	uint16_t num_input_channels;
++	/* out_chmap[num_output_channels], in_chmap[num_input_channels], coeff[out][in] */
++	uint16_t data[];
++} __packed;
++
+ struct param_id_gapless_early_eos_delay_t {
+ 	uint32_t early_eos_delay_ms;
+ } __packed;
+@@ -884,20 +966,6 @@ struct sh_mem_pull_push_mode_position_buffer {
+ } __packed;
+ 
+ /* Graph */
+-struct audioreach_voice_tag {
+-	u32 tag_id;
+-	u32 module_instance_id;
+-};
+-
+-struct audioreach_control_link {
+-	u32 peer1_instance_id;
+-	u32 peer1_port_id;
+-	u32 peer2_instance_id;
+-	u32 peer2_port_id;
+-	u32 num_intents;
+-	const u32 *intents;
+-};
+-
+ struct audioreach_connection {
+ 	/* Connections */
+ 	uint32_t src_mod_inst_id;
+@@ -919,11 +987,6 @@ struct audioreach_graph_info {
+ 	uint32_t src_mod_op_port_id;
+ 	uint32_t dst_mod_inst_id;
+ 	uint32_t dst_mod_ip_port_id;
+-	/* Descriptor storage must remain valid until GRAPH_OPEN is serialized. */
+-	u32 num_connections;
+-	const struct apm_module_conn_obj *connections;
+-	u32 num_control_links;
+-	const struct audioreach_control_link *control_links;
+ };
+ 
+ struct audioreach_sub_graph {
+@@ -936,12 +999,9 @@ struct audioreach_sub_graph {
+ 	struct audioreach_graph_info *info;
+ 	uint32_t num_containers;
+ 	struct list_head container_list;
+-	u32 num_voice_tags;
+-	const struct audioreach_voice_tag *voice_tags;
+ };
+ 
+ struct audioreach_container {
+-	/* One module-list group per subgraph; shared firmware IDs use separate objects. */
+ 	uint32_t container_id;
+ 	uint32_t capability_id;
+ 	uint32_t graph_pos;
+@@ -1038,6 +1098,13 @@ struct audioreach_module_config {
+ };
+ 
+ /* Packet Allocation routines */
++int audioreach_send_voice_config(struct q6apm_graph *graph, int dir,
++				 uint32_t vsid, uint32_t tx_channels,
++				 uint32_t lb_delay_ms);
++int audioreach_voice_media_format(struct q6apm_graph *graph,
++				  struct audioreach_module_config *cfg);
++int audioreach_set_right_slot(struct q6apm *apm, struct audioreach_graph_info *info,
++			      bool right);
+ void *audioreach_alloc_apm_cmd_pkt(int pkt_size, uint32_t opcode, uint32_t
+ 				    token);
+ void audioreach_set_default_channel_mapping(u8 *ch_map, int num_channels);
+@@ -1051,6 +1118,9 @@ void *audioreach_alloc_pkt(int payload_size, uint32_t opcode,
+ 			   uint32_t dest_port);
+ void *audioreach_alloc_graph_pkt(struct q6apm *apm,
+ 				 const struct audioreach_graph_info *info);
++void *audioreach_alloc_graph_pkt_merged(struct q6apm *apm,
++					const struct audioreach_graph_info *info,
++					const struct audioreach_graph_info *extra);
+ /* Topology specific */
+ int audioreach_tplg_init(struct snd_soc_component *component);
+ 
+@@ -1061,10 +1131,6 @@ int audioreach_send_cmd_sync(struct device *dev, gpr_device_t *gdev, struct gpr_
+ 			     const struct gpr_pkt *pkt, uint32_t rsp_opcode);
+ int audioreach_graph_send_cmd_sync(struct q6apm_graph *graph, const struct gpr_pkt *pkt,
+ 				   uint32_t rsp_opcode);
+-int audioreach_voice_set_vsid(struct q6apm_graph *graph, u32 vsid);
+-int audioreach_voice_set_tx_channels(struct q6apm_graph *graph, u32 vsid, u32 channels);
+-int audioreach_voice_set_cal_keys(struct q6apm_graph *graph, u32 vsid, u32 volume,
+-				  bool volume_boost, bool bwe);
+ int audioreach_set_media_format(struct q6apm_graph *graph,
+ 				const struct audioreach_module *module,
+ 				const struct audioreach_module_config *cfg);
+diff --git a/sound/soc/qcom/qdsp6/q6apm-dai.c b/sound/soc/qcom/qdsp6/q6apm-dai.c
+new file mode 100755
+index 0000000000000000000000000000000000000000..95ea81789dbc1ed95976f9e7d14e160c80a055ff
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -0,0 +1,1194 @@
++// SPDX-License-Identifier: GPL-2.0
++// Copyright (c) 2021, Linaro Limited
++
++#include <linux/init.h>
++#include <linux/err.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++#include <sound/soc.h>
++#include <sound/soc-dapm.h>
++#include <linux/spinlock.h>
++#include <sound/pcm.h>
++#include <asm/div64.h>
++#include <asm/dma.h>
++#include <linux/dma-mapping.h>
++#include <sound/pcm_params.h>
++#include "q6apm.h"
++
++#define DRV_NAME "q6apm-dai"
++#define POS_BUFFER_BYTES	4096
++
++#define PLAYBACK_MIN_NUM_PERIODS	2
++#define PLAYBACK_MAX_NUM_PERIODS	8
++#define PLAYBACK_MAX_PERIOD_SIZE	65536
++#define PLAYBACK_MIN_PERIOD_SIZE	128
++#define CAPTURE_MIN_NUM_PERIODS		2
++#define CAPTURE_MAX_NUM_PERIODS		8
++#define CAPTURE_MAX_PERIOD_SIZE		65536
++#define CAPTURE_MIN_PERIOD_SIZE		6144
++#define BUFFER_BYTES_MAX (PLAYBACK_MAX_NUM_PERIODS * PLAYBACK_MAX_PERIOD_SIZE)
++#define BUFFER_BYTES_MIN (PLAYBACK_MIN_NUM_PERIODS * PLAYBACK_MIN_PERIOD_SIZE)
++#define COMPR_PLAYBACK_MAX_FRAGMENT_SIZE (128 * 1024)
++#define COMPR_PLAYBACK_MAX_NUM_FRAGMENTS (16 * 4)
++#define COMPR_PLAYBACK_MIN_FRAGMENT_SIZE (8 * 1024)
++#define COMPR_PLAYBACK_MIN_NUM_FRAGMENTS (4)
++#define SID_MASK_DEFAULT	0xF
++
++static const struct snd_compr_codec_caps q6apm_compr_caps = {
++	.num_descriptors = 1,
++	.descriptor[0].max_ch = 2,
++	.descriptor[0].sample_rates = {	8000, 11025, 12000, 16000, 22050,
++					24000, 32000, 44100, 48000, 88200,
++					96000, 176400, 192000 },
++	.descriptor[0].num_sample_rates = 13,
++	.descriptor[0].bit_rate[0] = 320,
++	.descriptor[0].bit_rate[1] = 128,
++	.descriptor[0].num_bitrates = 2,
++	.descriptor[0].profiles = 0,
++	.descriptor[0].modes = SND_AUDIOCHANMODE_MP3_STEREO,
++	.descriptor[0].formats = 0,
++};
++
++enum stream_state {
++	Q6APM_STREAM_IDLE = 0,
++	Q6APM_STREAM_STOPPED,
++	Q6APM_STREAM_RUNNING,
++};
++
++struct q6apm_dai_rtd {
++	struct snd_pcm_substream *substream;
++	struct snd_compr_stream *cstream;
++	struct snd_codec codec;
++	struct snd_compr_params codec_param;
++	struct snd_dma_buffer dma_buffer;
++	struct sh_mem_pull_push_mode_position_buffer *pos_buffer;
++	uint32_t last_pos_index;
++	phys_addr_t phys;
++	phys_addr_t pos_phys;
++	unsigned int pcm_size;
++	unsigned int push_pull_size;
++	unsigned int pcm_count;
++	unsigned int periods;
++	uint64_t bytes_sent;
++	uint64_t bytes_received;
++	uint64_t copied_total;
++	uint16_t bits_per_sample;
++	snd_pcm_uframes_t queue_ptr;
++	bool next_track;
++	enum stream_state state;
++	struct q6apm_graph *graph;
++	spinlock_t lock;
++	bool notify_on_drain;
++	/* hostless voice graph */
++	bool voice;
++	uint32_t vsid;
++};
++
++struct q6apm_dai_data {
++	long long sid;
++};
++
++static const struct snd_pcm_hardware q6apm_dai_hardware_capture = {
++	.info =                 (SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_BLOCK_TRANSFER |
++				 SNDRV_PCM_INFO_MMAP_VALID | SNDRV_PCM_INFO_INTERLEAVED |
++				 SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME |
++				 SNDRV_PCM_INFO_NO_REWINDS | SNDRV_PCM_INFO_SYNC_APPLPTR |
++				 SNDRV_PCM_INFO_BATCH),
++	.formats =              (SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE),
++	.rates =                SNDRV_PCM_RATE_8000_48000,
++	.rate_min =             8000,
++	.rate_max =             48000,
++	.channels_min =         2,
++	.channels_max =         4,
++	.buffer_bytes_max =     CAPTURE_MAX_NUM_PERIODS * CAPTURE_MAX_PERIOD_SIZE,
++	.period_bytes_min =	CAPTURE_MIN_PERIOD_SIZE,
++	.period_bytes_max =     CAPTURE_MAX_PERIOD_SIZE,
++	.periods_min =          CAPTURE_MIN_NUM_PERIODS,
++	.periods_max =          CAPTURE_MAX_NUM_PERIODS,
++	.fifo_size =            0,
++};
++
++static const struct snd_pcm_hardware q6apm_dai_hardware_playback = {
++	.info =                 (SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_BLOCK_TRANSFER |
++				 SNDRV_PCM_INFO_MMAP_VALID | SNDRV_PCM_INFO_INTERLEAVED |
++				 SNDRV_PCM_INFO_PAUSE | SNDRV_PCM_INFO_RESUME |
++				 SNDRV_PCM_INFO_NO_REWINDS | SNDRV_PCM_INFO_SYNC_APPLPTR |
++				 SNDRV_PCM_INFO_BATCH),
++	.formats =              (SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE),
++	.rates =                SNDRV_PCM_RATE_8000_192000,
++	.rate_min =             8000,
++	.rate_max =             192000,
++	.channels_min =         2,
++	.channels_max =         8,
++	.buffer_bytes_max =     (PLAYBACK_MAX_NUM_PERIODS * PLAYBACK_MAX_PERIOD_SIZE),
++	.period_bytes_min =	PLAYBACK_MIN_PERIOD_SIZE,
++	.period_bytes_max =     PLAYBACK_MAX_PERIOD_SIZE,
++	.periods_min =          PLAYBACK_MIN_NUM_PERIODS,
++	.periods_max =          PLAYBACK_MAX_NUM_PERIODS,
++	.fifo_size =            0,
++};
++
++/* 2 x 10 ms at 48 kHz/S16/stereo - a token geometry, no data ever moves */
++#define VOICE_PERIOD_BYTES	1920
++/* the handset's vocoder-packet loopback delay (odm resourcemanager.xml) */
++#define Q6APM_VOICE_LB_DELAY_MS	1000
++
++/*
++ * Hostless voice graphs: the mailbox modules exchange vocoder packets with
++ * the modem inside the DSP, the PCM is only the control surface. No MMAP,
++ * no data path, a token buffer.
++ */
++static const struct snd_pcm_hardware q6apm_dai_hardware_voice = {
++	.info =			(SNDRV_PCM_INFO_INTERLEAVED |
++				 SNDRV_PCM_INFO_BLOCK_TRANSFER |
++				 SNDRV_PCM_INFO_BATCH),
++	.formats =		SNDRV_PCM_FMTBIT_S16_LE,
++	.rates =		SNDRV_PCM_RATE_48000,
++	.rate_min =		48000,
++	.rate_max =		48000,
++	.channels_min =		1,
++	.channels_max =		2,
++	.buffer_bytes_max =	2 * VOICE_PERIOD_BYTES,
++	.period_bytes_min =	VOICE_PERIOD_BYTES,
++	.period_bytes_max =	VOICE_PERIOD_BYTES,
++	.periods_min =		2,
++	.periods_max =		2,
++	.fifo_size =		0,
++};
++
++static void event_handler(uint32_t opcode, uint32_t token, void *payload, void *priv)
++{
++	struct q6apm_dai_rtd *prtd = priv;
++	struct snd_pcm_substream *substream = prtd->substream;
++
++	switch (opcode) {
++	case APM_CLIENT_EVENT_WATERMARK_EVENT:
++		snd_pcm_period_elapsed(substream);
++		break;
++	case APM_CLIENT_EVENT_CMD_EOS_DONE:
++		prtd->state = Q6APM_STREAM_STOPPED;
++		break;
++	case APM_CLIENT_EVENT_DATA_WRITE_DONE:
++		snd_pcm_period_elapsed(substream);
++
++		break;
++	case APM_CLIENT_EVENT_DATA_READ_DONE:
++		snd_pcm_period_elapsed(substream);
++		if (prtd->state == Q6APM_STREAM_RUNNING)
++			q6apm_read(prtd->graph);
++
++		break;
++	default:
++		break;
++	}
++}
++
++static void event_handler_compr(uint32_t opcode, uint32_t token,
++				void *payload, void *priv)
++{
++	struct q6apm_dai_rtd *prtd = priv;
++	struct snd_compr_stream *substream = prtd->cstream;
++	uint32_t wflags = 0;
++	uint64_t avail;
++	uint32_t bytes_written, bytes_to_write;
++	bool is_last_buffer = false;
++
++	guard(spinlock_irqsave)(&prtd->lock);
++	switch (opcode) {
++	case APM_CLIENT_EVENT_CMD_EOS_DONE:
++		if (prtd->notify_on_drain) {
++			snd_compr_drain_notify(prtd->cstream);
++			prtd->notify_on_drain = false;
++		} else {
++			prtd->state = Q6APM_STREAM_STOPPED;
++		}
++		break;
++	case APM_CLIENT_EVENT_DATA_WRITE_DONE:
++		bytes_written = token >> APM_WRITE_TOKEN_LEN_SHIFT;
++		prtd->copied_total += bytes_written;
++		snd_compr_fragment_elapsed(substream);
++
++		if (prtd->state != Q6APM_STREAM_RUNNING)
++			break;
++
++		avail = prtd->bytes_received - prtd->bytes_sent;
++
++		if (avail > prtd->pcm_count) {
++			bytes_to_write = prtd->pcm_count;
++		} else {
++			if (substream->partial_drain || prtd->notify_on_drain)
++				is_last_buffer = true;
++			bytes_to_write = avail;
++		}
++
++		if (bytes_to_write) {
++			if (substream->partial_drain && is_last_buffer)
++				wflags |= APM_LAST_BUFFER_FLAG;
++
++			q6apm_write_async(prtd->graph,
++						bytes_to_write, 0, 0, wflags);
++
++			prtd->bytes_sent += bytes_to_write;
++
++			if (prtd->notify_on_drain && is_last_buffer)
++				audioreach_shared_memory_send_eos(prtd->graph);
++		}
++
++		break;
++	default:
++		break;
++	}
++}
++
++static int q6apm_dai_prepare(struct snd_soc_component *component,
++			     struct snd_pcm_substream *substream)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	struct audioreach_module_config cfg = {};
++	struct device *dev = component->dev;
++	struct q6apm_dai_data *pdata;
++	int ret;
++
++	pdata = snd_soc_component_get_drvdata(component);
++	if (!pdata)
++		return -EINVAL;
++
++	if (!prtd || !prtd->graph) {
++		dev_err(dev, "%s: private data null or audio client freed\n", __func__);
++		return -EINVAL;
++	}
++
++	cfg.direction = substream->stream;
++	cfg.sample_rate = runtime->rate;
++	cfg.num_channels = runtime->channels;
++	cfg.bit_width = prtd->bits_per_sample;
++	cfg.fmt = SND_AUDIOCODEC_PCM;
++	audioreach_set_default_channel_mapping(cfg.channel_map, runtime->channels);
++
++	if (prtd->voice) {
++		if (prtd->state) {
++			/* re-prepare: stop, nothing else to tear down */
++			q6apm_graph_stop(prtd->graph);
++			prtd->state = Q6APM_STREAM_IDLE;
++		}
++
++		ret = audioreach_send_voice_config(prtd->graph, substream->stream,
++						   prtd->vsid,
++						   substream->stream == SNDRV_PCM_STREAM_CAPTURE ?
++							runtime->channels : 0,
++						   Q6APM_VOICE_LB_DELAY_MS);
++		if (ret) {
++			dev_err(dev, "Voice config failed %d\n", ret);
++			return ret;
++		}
++
++		ret = audioreach_voice_media_format(prtd->graph, &cfg);
++		if (ret) {
++			dev_err(dev, "Failed to set media format %d\n", ret);
++			return ret;
++		}
++
++		ret = q6apm_graph_slot_prepare(prtd->graph, substream->stream, &cfg);
++		if (ret) {
++			dev_err(dev, "Failed to set the right slot %d\n", ret);
++			return ret;
++		}
++
++		ret = q6apm_graph_prepare(prtd->graph);
++		if (ret) {
++			dev_err(dev, "Failed to prepare Graph %d\n", ret);
++			return ret;
++		}
++
++		ret = q6apm_graph_start(prtd->graph);
++		if (ret) {
++			dev_err(dev, "Failed to Start Graph %d\n", ret);
++			return ret;
++		}
++
++		prtd->state = Q6APM_STREAM_RUNNING;
++
++		return 0;
++	}
++
++	if (prtd->state) {
++		/* clear the previous setup if any  */
++		q6apm_graph_stop(prtd->graph);
++		q6apm_free_fragments(prtd->graph, substream->stream);
++	}
++
++	prtd->last_pos_index = 0;
++	prtd->pcm_count = snd_pcm_lib_period_bytes(substream);
++	if (q6apm_is_graph_in_push_pull_mode(prtd->graph)) {
++		if (prtd->pcm_size != prtd->push_pull_size) {
++			ret = q6apm_push_pull_config(prtd->graph, prtd->phys, prtd->pos_phys,
++						     prtd->pcm_size);
++			if (ret < 0) {
++				dev_err(dev, "Push/Pull config failed rc = %d\n", ret);
++				return ret;
++			}
++
++			ret = q6apm_register_watermark_event(prtd->graph,
++							     prtd->pcm_size / prtd->periods,
++							     prtd->periods);
++			if (ret < 0) {
++				dev_err(dev, "WaterMark event config failed rc = %d\n", ret);
++				return ret;
++			}
++			prtd->push_pull_size = prtd->pcm_size;
++		}
++	} else {
++		ret = q6apm_alloc_fragments(prtd->graph, substream->stream, prtd->phys,
++					(prtd->pcm_size / prtd->periods), prtd->periods);
++		if (ret < 0) {
++			dev_err(dev, "Audio Start: Buffer Allocation failed rc = %d\n",	ret);
++			return ret;
++		}
++
++	}
++
++	ret = q6apm_graph_media_format_pcm(prtd->graph, &cfg);
++	if (ret < 0) {
++		dev_err(dev, "%s: CMD Format block failed\n", __func__);
++		return ret;
++	}
++
++	/* rate and channels are sent to audio driver */
++	ret = q6apm_graph_media_format_shmem(prtd->graph, &cfg);
++	if (ret < 0) {
++		dev_err(dev, "Failed to set media format %d\n", ret);
++		return ret;
++	}
++
++	ret = q6apm_graph_slot_prepare(prtd->graph, substream->stream, &cfg);
++	if (ret) {
++		dev_err(dev, "Failed to set the right slot %d\n", ret);
++		return ret;
++	}
++
++	ret = q6apm_graph_prepare(prtd->graph);
++	if (ret) {
++		dev_err(dev, "Failed to prepare Graph %d\n", ret);
++		return ret;
++	}
++
++	ret = q6apm_graph_start(prtd->graph);
++	if (ret) {
++		dev_err(dev, "Failed to Start Graph %d\n", ret);
++		return ret;
++	}
++	if (!q6apm_is_graph_in_push_pull_mode(prtd->graph)) {
++		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
++			int i;
++			/* Queue the buffers for Capture ONLY after graph is started */
++			for (i = 0; i < runtime->periods; i++)
++				q6apm_read(prtd->graph);
++		}
++	}
++
++	/* Now that graph as been prepared and started update the internal state accordingly */
++	prtd->state = Q6APM_STREAM_RUNNING;
++
++	return 0;
++}
++
++static int q6apm_dai_ack(struct snd_soc_component *component, struct snd_pcm_substream *substream)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	int i, ret = 0, avail_periods;
++
++	if (prtd->voice || q6apm_is_graph_in_push_pull_mode(prtd->graph))
++		return 0;
++
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++		avail_periods = (runtime->control->appl_ptr - prtd->queue_ptr)/runtime->period_size;
++		for (i = 0; i < avail_periods; i++) {
++			ret = q6apm_write_async(prtd->graph, prtd->pcm_count, 0, 0, NO_TIMESTAMP);
++			if (ret < 0) {
++				dev_err(component->dev, "Error queuing playback buffer %d\n", ret);
++				return ret;
++			}
++			prtd->queue_ptr += runtime->period_size;
++		}
++	}
++
++	return ret;
++}
++
++static int q6apm_dai_trigger(struct snd_soc_component *component,
++			     struct snd_pcm_substream *substream, int cmd)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	int ret = 0;
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++	case SNDRV_PCM_TRIGGER_RESUME:
++	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
++		break;
++	case SNDRV_PCM_TRIGGER_STOP:
++		/* TODO support be handled via SoftPause Module */
++		prtd->state = Q6APM_STREAM_STOPPED;
++		prtd->queue_ptr = 0;
++		prtd->last_pos_index = 0;
++		break;
++	case SNDRV_PCM_TRIGGER_SUSPEND:
++	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++
++	return ret;
++}
++
++static int q6apm_dai_open(struct snd_soc_component *component,
++			  struct snd_pcm_substream *substream)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct snd_soc_pcm_runtime *soc_prtd = snd_soc_substream_to_rtd(substream);
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(soc_prtd, 0);
++	struct device *dev = component->dev;
++	struct q6apm_dai_data *pdata;
++	struct q6apm_dai_rtd *prtd;
++	int graph_id, ret;
++
++	graph_id = cpu_dai->driver->id;
++
++	pdata = snd_soc_component_get_drvdata(component);
++	if (!pdata) {
++		dev_err(dev, "Drv data not found ..\n");
++		return -EINVAL;
++	}
++
++	prtd = kzalloc_obj(*prtd);
++	if (prtd == NULL)
++		return -ENOMEM;
++
++	spin_lock_init(&prtd->lock);
++	prtd->substream = substream;
++	prtd->graph = q6apm_graph_open(dev, event_handler, prtd, graph_id, substream->stream);
++	if (IS_ERR(prtd->graph)) {
++		dev_err(dev, "%s: Could not allocate memory\n", __func__);
++		ret = PTR_ERR(prtd->graph);
++		goto err;
++	}
++
++	prtd->voice = q6apm_is_voice_graph(prtd->graph, substream->stream);
++	if (prtd->voice) {
++		/*
++		 * Hostless: latch the session VSID, take the token geometry,
++		 * and skip every shared-memory constraint below.
++		 */
++		ret = q6apm_voice_acquire(dev, &prtd->vsid);
++		if (ret)
++			goto err_close;
++		runtime->hw = q6apm_dai_hardware_voice;
++		runtime->private_data = prtd;
++		/*
++		 * The vendor registers per-subgraph persistent calibration here
++		 * - immediately after this graph's GRAPH_OPEN, before its
++		 * session config, media format, prepare or start
++		 * (gsl_graph_send_persist_cal()). The tables target the TX
++		 * subgraphs, so only the TX half registers, and only once both
++		 * halves are open.
++		 */
++		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
++			q6apm_voice_cal_register(prtd->graph, pdata->sid);
++		return 0;
++	}
++
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
++		runtime->hw = q6apm_dai_hardware_playback;
++	else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
++		runtime->hw = q6apm_dai_hardware_capture;
++
++	/* Ensure that buffer size is a multiple of period size */
++	ret = snd_pcm_hw_constraint_integer(runtime, SNDRV_PCM_HW_PARAM_PERIODS);
++	if (ret < 0) {
++		dev_err(dev, "snd_pcm_hw_constraint_integer failed\n");
++		goto err_close;
++	}
++
++	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
++		ret = snd_pcm_hw_constraint_minmax(runtime, SNDRV_PCM_HW_PARAM_BUFFER_BYTES,
++						   BUFFER_BYTES_MIN, BUFFER_BYTES_MAX);
++		if (ret < 0) {
++			dev_err(dev, "constraint for buffer bytes min max ret = %d\n", ret);
++			goto err_close;
++		}
++	}
++
++	/* setup 10ms latency to accommodate DSP restrictions */
++	ret = snd_pcm_hw_constraint_step(runtime, 0, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, 480);
++	if (ret < 0) {
++		dev_err(dev, "constraint for period bytes step ret = %d\n", ret);
++		goto err_close;
++	}
++
++	ret = snd_pcm_hw_constraint_step(runtime, 0, SNDRV_PCM_HW_PARAM_BUFFER_SIZE, 480);
++	if (ret < 0) {
++		dev_err(dev, "constraint for buffer bytes step ret = %d\n", ret);
++		goto err_close;
++	}
++
++	runtime->private_data = prtd;
++	runtime->dma_bytes = BUFFER_BYTES_MAX;
++	if (pdata->sid < 0)
++		prtd->phys = substream->dma_buffer.addr;
++	else
++		prtd->phys = substream->dma_buffer.addr | (pdata->sid << 32);
++
++	if (q6apm_is_graph_in_push_pull_mode(prtd->graph)) {
++		void *pos_buffer;
++
++		prtd->pos_phys = prtd->phys + BUFFER_BYTES_MAX;
++		pos_buffer = (void *)(substream->dma_buffer.area + BUFFER_BYTES_MAX);
++		prtd->pos_buffer = (struct sh_mem_pull_push_mode_position_buffer *)(pos_buffer);
++	}
++
++	return 0;
++err_close:
++	q6apm_graph_close(prtd->graph);
++err:
++	kfree(prtd);
++
++	return ret;
++}
++
++static int q6apm_dai_close(struct snd_soc_component *component,
++			   struct snd_pcm_substream *substream)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct q6apm_dai_rtd *prtd = runtime->private_data;
++
++	q6apm_graph_slot_close(prtd->graph, substream->stream);
++
++	if (prtd->state) {
++		/* only stop graph that is started */
++		q6apm_graph_stop(prtd->graph);
++		if (!prtd->voice)
++			q6apm_free_fragments(prtd->graph, substream->stream);
++	}
++
++	if (prtd->voice) {
++		/* stopped, port still live, graph not yet closed */
++		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
++			q6apm_voice_cal_deregister(prtd->graph);
++		q6apm_voice_release(component->dev);
++	}
++
++	q6apm_graph_close(prtd->graph);
++	prtd->graph = NULL;
++	kfree(prtd);
++	runtime->private_data = NULL;
++
++	return 0;
++}
++
++static snd_pcm_uframes_t q6apm_dai_pointer(struct snd_soc_component *component,
++					   struct snd_pcm_substream *substream)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	snd_pcm_uframes_t ptr;
++
++	if (prtd->voice)
++		return 0;
++
++	if (q6apm_is_graph_in_push_pull_mode(prtd->graph)) {
++		int retries = 10;
++		uint32_t index, fc1, fc2;
++
++		/* index is valid if frame_counter does not change while reading. */
++		do {
++			fc1 = READ_ONCE(prtd->pos_buffer->frame_counter);
++			index = READ_ONCE(prtd->pos_buffer->index);
++			fc2 = READ_ONCE(prtd->pos_buffer->frame_counter);
++		} while (fc1 != fc2 && --retries);
++
++		if (fc1 != fc2)
++			index = prtd->last_pos_index;
++		else
++			prtd->last_pos_index = index;
++
++		ptr = bytes_to_frames(runtime, index);
++		return ptr;
++	}
++	ptr = q6apm_get_hw_pointer(prtd->graph, substream->stream) * runtime->period_size;
++	if (ptr)
++		return ptr - 1;
++
++	return 0;
++}
++
++static int q6apm_dai_hw_params(struct snd_soc_component *component,
++			       struct snd_pcm_substream *substream,
++			       struct snd_pcm_hw_params *params)
++{
++	struct snd_pcm_runtime *runtime = substream->runtime;
++	struct q6apm_dai_rtd *prtd = runtime->private_data;
++
++	prtd->pcm_size = params_buffer_bytes(params);
++	prtd->periods = params_periods(params);
++
++	switch (params_format(params)) {
++	case SNDRV_PCM_FORMAT_S16_LE:
++		prtd->bits_per_sample = 16;
++		break;
++	case SNDRV_PCM_FORMAT_S24_LE:
++		prtd->bits_per_sample = 24;
++		break;
++	default:
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++static int q6apm_dai_memory_map(struct snd_soc_component *component,
++				struct snd_pcm_substream *substream,
++				int graph_id, bool is_push_pull)
++{
++	struct q6apm_dai_data *pdata;
++	struct device *dev = component->dev;
++	phys_addr_t phys;
++	int ret;
++
++	pdata = snd_soc_component_get_drvdata(component);
++	if (!pdata) {
++		dev_err(component->dev, "Drv data not found ..\n");
++		return -EINVAL;
++	}
++
++	if (pdata->sid < 0)
++		phys = substream->dma_buffer.addr;
++	else
++		phys = substream->dma_buffer.addr | (pdata->sid << 32);
++
++	ret = q6apm_map_memory_fixed_region(dev, graph_id, phys, BUFFER_BYTES_MAX);
++	if (ret < 0)
++		dev_err(dev, "Audio Start: Buffer Allocation failed rc = %d\n",	ret);
++
++	if (is_push_pull) {
++		if (pdata->sid < 0)
++			phys = substream->dma_buffer.addr + BUFFER_BYTES_MAX;
++		else
++			phys = (substream->dma_buffer.addr + BUFFER_BYTES_MAX) | (pdata->sid << 32);
++
++		ret = q6apm_map_pos_buffer(dev, graph_id, phys, POS_BUFFER_BYTES);
++		if (ret < 0)
++			dev_err(dev, "Audio Start: Buffer Allocation failed rc = %d\n",	ret);
++	} else {
++
++	}
++
++	return ret;
++}
++
++static int q6apm_dai_pcm_new(struct snd_soc_component *component, struct snd_soc_pcm_runtime *rtd)
++{
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++	struct snd_pcm *pcm = rtd->pcm;
++	/*
++	 * Allocate one extra page as a workaround for a DSP bug where 32-bit
++	 * address arithmetic can overflow when the buffer is placed near the
++	 * end of the addressable range.
++	 */
++	int size = BUFFER_BYTES_MAX + PAGE_SIZE;
++	int graph_id, ret;
++	bool is_push_pull;
++	struct snd_pcm_substream *substream = NULL;
++
++	graph_id = cpu_dai->driver->id;
++
++	/* Note: DSP backend dais are uni-directional ONLY(either playback or capture) */
++	if (pcm->streams[SNDRV_PCM_STREAM_PLAYBACK].substream)
++		substream = pcm->streams[SNDRV_PCM_STREAM_PLAYBACK].substream;
++	else  if (pcm->streams[SNDRV_PCM_STREAM_CAPTURE].substream)
++		substream = pcm->streams[SNDRV_PCM_STREAM_CAPTURE].substream;
++
++
++	if (substream) {
++		if (q6apm_is_voice_graph_from_id(component->dev, graph_id,
++						 substream->stream))
++			/* hostless: a token buffer, nothing mapped to the DSP */
++			return snd_pcm_set_fixed_buffer_all(pcm, SNDRV_DMA_TYPE_DEV,
++							    component->dev, PAGE_SIZE);
++
++		is_push_pull = q6apm_is_graph_in_push_pull_mode_from_id(component->dev,
++									graph_id,
++									substream->stream);
++		if (is_push_pull)
++			size += POS_BUFFER_BYTES;
++
++		ret = snd_pcm_set_fixed_buffer_all(pcm, SNDRV_DMA_TYPE_DEV, component->dev, size);
++		if (ret)
++			return ret;
++
++		ret = q6apm_dai_memory_map(component, substream, graph_id, is_push_pull);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++static void q6apm_dai_memory_unmap(struct snd_soc_component *component,
++				   struct snd_pcm_substream *substream)
++{
++	struct snd_soc_pcm_runtime *soc_prtd;
++	struct snd_soc_dai *cpu_dai;
++	int graph_id;
++
++	soc_prtd = snd_soc_substream_to_rtd(substream);
++	if (!soc_prtd)
++		return;
++
++	cpu_dai = snd_soc_rtd_to_cpu(soc_prtd, 0);
++	if (!cpu_dai)
++		return;
++
++	graph_id = cpu_dai->driver->id;
++
++	if (q6apm_is_voice_graph_from_id(component->dev, graph_id, substream->stream))
++		return;
++
++	q6apm_unmap_memory_fixed_region(component->dev, graph_id);
++
++	if (q6apm_is_graph_in_push_pull_mode_from_id(component->dev, graph_id, substream->stream))
++		q6apm_unmap_pos_buffer(component->dev, graph_id);
++}
++
++static void q6apm_dai_pcm_free(struct snd_soc_component *component, struct snd_pcm *pcm)
++{
++	struct snd_pcm_substream *substream;
++
++	substream = pcm->streams[SNDRV_PCM_STREAM_CAPTURE].substream;
++	if (substream)
++		q6apm_dai_memory_unmap(component, substream);
++
++	substream = pcm->streams[SNDRV_PCM_STREAM_PLAYBACK].substream;
++	if (substream)
++		q6apm_dai_memory_unmap(component, substream);
++}
++
++static int q6apm_dai_compr_open(struct snd_soc_component *component,
++				struct snd_compr_stream *stream)
++{
++	struct snd_soc_pcm_runtime *rtd = stream->private_data;
++	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
++	struct snd_compr_runtime *runtime = stream->runtime;
++	struct q6apm_dai_rtd *prtd;
++	struct q6apm_dai_data *pdata;
++	struct device *dev = component->dev;
++	int ret, size;
++	int graph_id;
++
++	graph_id = cpu_dai->driver->id;
++	pdata = snd_soc_component_get_drvdata(component);
++	if (!pdata)
++		return -EINVAL;
++
++	prtd = kzalloc_obj(*prtd);
++	if (prtd == NULL)
++		return -ENOMEM;
++
++	prtd->cstream = stream;
++	prtd->graph = q6apm_graph_open(dev, event_handler_compr, prtd, graph_id,
++					SNDRV_PCM_STREAM_PLAYBACK);
++	if (IS_ERR(prtd->graph)) {
++		ret = PTR_ERR(prtd->graph);
++		kfree(prtd);
++		return ret;
++	}
++
++	runtime->private_data = prtd;
++	runtime->dma_bytes = BUFFER_BYTES_MAX;
++	size = COMPR_PLAYBACK_MAX_FRAGMENT_SIZE * COMPR_PLAYBACK_MAX_NUM_FRAGMENTS;
++	ret = snd_dma_alloc_pages(SNDRV_DMA_TYPE_DEV, dev, size, &prtd->dma_buffer);
++	if (ret)
++		return ret;
++
++	if (pdata->sid < 0)
++		prtd->phys = prtd->dma_buffer.addr;
++	else
++		prtd->phys = prtd->dma_buffer.addr | (pdata->sid << 32);
++
++	snd_compr_set_runtime_buffer(stream, &prtd->dma_buffer);
++	spin_lock_init(&prtd->lock);
++
++	q6apm_enable_compress_module(dev, prtd->graph, true);
++	return 0;
++}
++
++static int q6apm_dai_compr_free(struct snd_soc_component *component,
++				struct snd_compr_stream *stream)
++{
++	struct snd_compr_runtime *runtime = stream->runtime;
++	struct q6apm_dai_rtd *prtd = runtime->private_data;
++
++	q6apm_graph_stop(prtd->graph);
++	q6apm_free_fragments(prtd->graph, SNDRV_PCM_STREAM_PLAYBACK);
++	q6apm_unmap_memory_fixed_region(component->dev, prtd->graph->id);
++	q6apm_graph_close(prtd->graph);
++	snd_dma_free_pages(&prtd->dma_buffer);
++	prtd->graph = NULL;
++	kfree(prtd);
++	runtime->private_data = NULL;
++
++	return 0;
++}
++
++static int q6apm_dai_compr_get_caps(struct snd_soc_component *component,
++				    struct snd_compr_stream *stream,
++				    struct snd_compr_caps *caps)
++{
++	caps->direction = SND_COMPRESS_PLAYBACK;
++	caps->min_fragment_size = COMPR_PLAYBACK_MIN_FRAGMENT_SIZE;
++	caps->max_fragment_size = COMPR_PLAYBACK_MAX_FRAGMENT_SIZE;
++	caps->min_fragments = COMPR_PLAYBACK_MIN_NUM_FRAGMENTS;
++	caps->max_fragments = COMPR_PLAYBACK_MAX_NUM_FRAGMENTS;
++	caps->num_codecs = 4;
++	caps->codecs[0] = SND_AUDIOCODEC_MP3;
++	caps->codecs[1] = SND_AUDIOCODEC_AAC;
++	caps->codecs[2] = SND_AUDIOCODEC_FLAC;
++	caps->codecs[3] = SND_AUDIOCODEC_OPUS_RAW;
++
++	return 0;
++}
++
++static int q6apm_dai_compr_get_codec_caps(struct snd_soc_component *component,
++					  struct snd_compr_stream *stream,
++					  struct snd_compr_codec_caps *codec)
++{
++	switch (codec->codec) {
++	case SND_AUDIOCODEC_MP3:
++		*codec = q6apm_compr_caps;
++		break;
++	default:
++		break;
++	}
++
++	return 0;
++}
++
++static int q6apm_dai_compr_pointer(struct snd_soc_component *component,
++				   struct snd_compr_stream *stream,
++				   struct snd_compr_tstamp64 *tstamp)
++{
++	struct snd_compr_runtime *runtime = stream->runtime;
++	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	uint64_t temp_copied_total;
++
++	guard(spinlock_irqsave)(&prtd->lock);
++	tstamp->copied_total = prtd->copied_total;
++	temp_copied_total = tstamp->copied_total;
++	tstamp->byte_offset = do_div(temp_copied_total, prtd->pcm_size);
++
++	return 0;
++}
++
++static int q6apm_dai_compr_trigger(struct snd_soc_component *component,
++			    struct snd_compr_stream *stream, int cmd)
++{
++	struct snd_compr_runtime *runtime = stream->runtime;
++	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	int ret = 0;
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++	case SNDRV_PCM_TRIGGER_RESUME:
++	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
++		ret = q6apm_write_async(prtd->graph, prtd->pcm_count, 0, 0, NO_TIMESTAMP);
++		break;
++	case SNDRV_PCM_TRIGGER_STOP:
++		break;
++	case SNDRV_PCM_TRIGGER_SUSPEND:
++	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
++		break;
++	case SND_COMPR_TRIGGER_NEXT_TRACK:
++		prtd->next_track = true;
++		break;
++	case SND_COMPR_TRIGGER_DRAIN:
++	case SND_COMPR_TRIGGER_PARTIAL_DRAIN:
++		prtd->notify_on_drain = true;
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++
++	return ret;
++}
++
++static int q6apm_dai_compr_ack(struct snd_soc_component *component, struct snd_compr_stream *stream,
++			size_t count)
++{
++	struct snd_compr_runtime *runtime = stream->runtime;
++	struct q6apm_dai_rtd *prtd = runtime->private_data;
++
++	guard(spinlock_irqsave)(&prtd->lock);
++	prtd->bytes_received += count;
++
++	return count;
++}
++
++static int q6apm_dai_compr_set_params(struct snd_soc_component *component,
++				      struct snd_compr_stream *stream,
++				      struct snd_compr_params *params)
++{
++	struct snd_compr_runtime *runtime = stream->runtime;
++	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	struct q6apm_dai_data *pdata;
++	struct audioreach_module_config cfg = {};
++	struct snd_codec *codec = &params->codec;
++	int dir = stream->direction;
++	int ret;
++
++	pdata = snd_soc_component_get_drvdata(component);
++	if (!pdata)
++		return -EINVAL;
++
++	prtd->periods = runtime->fragments;
++	prtd->pcm_count = runtime->fragment_size;
++	prtd->pcm_size = runtime->fragments * runtime->fragment_size;
++	prtd->bits_per_sample = 16;
++
++	if (prtd->next_track != true) {
++		memcpy(&prtd->codec, codec, sizeof(*codec));
++
++		ret = q6apm_set_real_module_id(component->dev, prtd->graph, codec->id);
++		if (ret)
++			return ret;
++
++		cfg.direction = dir;
++		cfg.sample_rate = codec->sample_rate;
++		cfg.num_channels = 2;
++		cfg.bit_width = prtd->bits_per_sample;
++		cfg.fmt = codec->id;
++		audioreach_set_default_channel_mapping(cfg.channel_map,
++						       cfg.num_channels);
++		memcpy(&cfg.codec, codec, sizeof(*codec));
++
++		ret = q6apm_graph_media_format_shmem(prtd->graph, &cfg);
++		if (ret < 0)
++			return ret;
++
++		ret = q6apm_graph_media_format_pcm(prtd->graph, &cfg);
++		if (ret)
++			return ret;
++
++		ret = q6apm_alloc_fragments(prtd->graph, SNDRV_PCM_STREAM_PLAYBACK,
++					prtd->phys, (prtd->pcm_size / prtd->periods),
++					prtd->periods);
++		if (ret < 0)
++			return -ENOMEM;
++
++		ret = q6apm_graph_prepare(prtd->graph);
++		if (ret)
++			return ret;
++
++		ret = q6apm_graph_start(prtd->graph);
++		if (ret)
++			return ret;
++
++	} else {
++		cfg.direction = dir;
++		cfg.sample_rate = codec->sample_rate;
++		cfg.num_channels = 2;
++		cfg.bit_width = prtd->bits_per_sample;
++		cfg.fmt = codec->id;
++		memcpy(&cfg.codec, codec, sizeof(*codec));
++
++		ret = audioreach_compr_set_param(prtd->graph,  &cfg);
++		if (ret < 0)
++			return ret;
++	}
++	prtd->state = Q6APM_STREAM_RUNNING;
++
++	return 0;
++}
++
++static int q6apm_dai_compr_set_metadata(struct snd_soc_component *component,
++					struct snd_compr_stream *stream,
++					struct snd_compr_metadata *metadata)
++{
++	struct snd_compr_runtime *runtime = stream->runtime;
++	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	int ret = 0;
++
++	switch (metadata->key) {
++	case SNDRV_COMPRESS_ENCODER_PADDING:
++		q6apm_remove_trailing_silence(component->dev, prtd->graph,
++					      metadata->value[0]);
++		break;
++	case SNDRV_COMPRESS_ENCODER_DELAY:
++		q6apm_remove_initial_silence(component->dev, prtd->graph,
++					     metadata->value[0]);
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++
++	return ret;
++}
++
++static int q6apm_dai_compr_mmap(struct snd_soc_component *component,
++				struct snd_compr_stream *stream,
++				struct vm_area_struct *vma)
++{
++	struct snd_compr_runtime *runtime = stream->runtime;
++	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	struct device *dev = component->dev;
++
++	return dma_mmap_coherent(dev, vma, prtd->dma_buffer.area, prtd->dma_buffer.addr,
++				 prtd->dma_buffer.bytes);
++}
++
++static int q6apm_compr_copy(struct snd_soc_component *component,
++			    struct snd_compr_stream *stream, char __user *buf,
++			    size_t count)
++{
++	struct snd_compr_runtime *runtime = stream->runtime;
++	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	void *dstn;
++	size_t copy;
++	u32 wflags = 0;
++	u32 app_pointer;
++	uint64_t bytes_received;
++	uint64_t temp_bytes_received;
++	uint32_t bytes_to_write;
++	uint64_t avail, bytes_in_flight = 0;
++
++	bytes_received = prtd->bytes_received;
++	temp_bytes_received = bytes_received;
++
++	/**
++	 * Make sure that next track data pointer is aligned at 32 bit boundary
++	 * This is a Mandatory requirement from DSP data buffers alignment
++	 */
++	if (prtd->next_track) {
++		bytes_received = ALIGN(prtd->bytes_received, prtd->pcm_count);
++		temp_bytes_received = bytes_received;
++	}
++
++	app_pointer = do_div(temp_bytes_received, prtd->pcm_size);
++	dstn = prtd->dma_buffer.area + app_pointer;
++
++	if (count < prtd->pcm_size - app_pointer) {
++		if (copy_from_user(dstn, buf, count))
++			return -EFAULT;
++	} else {
++		copy = prtd->pcm_size - app_pointer;
++		if (copy_from_user(dstn, buf, copy))
++			return -EFAULT;
++		if (copy_from_user(prtd->dma_buffer.area, buf + copy, count - copy))
++			return -EFAULT;
++	}
++
++	guard(spinlock_irqsave)(&prtd->lock);
++	bytes_in_flight = prtd->bytes_received - prtd->copied_total;
++
++	if (prtd->next_track) {
++		prtd->next_track = false;
++		prtd->copied_total = ALIGN(prtd->copied_total, prtd->pcm_count);
++		prtd->bytes_sent = ALIGN(prtd->bytes_sent, prtd->pcm_count);
++	}
++
++	prtd->bytes_received = bytes_received + count;
++
++	/* Kick off the data to dsp if its starving!! */
++	if (prtd->state == Q6APM_STREAM_RUNNING && (bytes_in_flight == 0)) {
++		bytes_to_write = prtd->pcm_count;
++		avail = prtd->bytes_received - prtd->bytes_sent;
++
++		if (avail < prtd->pcm_count)
++			bytes_to_write = avail;
++
++		q6apm_write_async(prtd->graph, bytes_to_write, 0, 0, wflags);
++		prtd->bytes_sent += bytes_to_write;
++	}
++
++	return count;
++}
++
++static const struct snd_compress_ops q6apm_dai_compress_ops = {
++	.open		= q6apm_dai_compr_open,
++	.free		= q6apm_dai_compr_free,
++	.get_caps	= q6apm_dai_compr_get_caps,
++	.get_codec_caps	= q6apm_dai_compr_get_codec_caps,
++	.pointer	= q6apm_dai_compr_pointer,
++	.trigger	= q6apm_dai_compr_trigger,
++	.ack		= q6apm_dai_compr_ack,
++	.set_params	= q6apm_dai_compr_set_params,
++	.set_metadata	= q6apm_dai_compr_set_metadata,
++	.mmap		= q6apm_dai_compr_mmap,
++	.copy		= q6apm_compr_copy,
++};
++
++static const struct snd_soc_component_driver q6apm_fe_dai_component = {
++	.name		= DRV_NAME,
++	.open		= q6apm_dai_open,
++	.close		= q6apm_dai_close,
++	.prepare	= q6apm_dai_prepare,
++	.pcm_new	= q6apm_dai_pcm_new,
++	.pcm_free	= q6apm_dai_pcm_free,
++	.hw_params	= q6apm_dai_hw_params,
++	.pointer	= q6apm_dai_pointer,
++	.trigger	= q6apm_dai_trigger,
++	.ack		= q6apm_dai_ack,
++	.compress_ops	= &q6apm_dai_compress_ops,
++	.use_dai_pcm_id = true,
++	.remove_order   = SND_SOC_COMP_ORDER_EARLY,
++};
++
++static int q6apm_dai_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct device_node *node = dev->of_node;
++	struct q6apm_dai_data *pdata;
++	struct of_phandle_args args;
++	int rc;
++
++	pdata = devm_kzalloc(dev, sizeof(*pdata), GFP_KERNEL);
++	if (!pdata)
++		return -ENOMEM;
++
++	rc = of_parse_phandle_with_fixed_args(node, "iommus", 1, 0, &args);
++	if (rc < 0)
++		pdata->sid = -1;
++	else
++		pdata->sid = args.args[0] & SID_MASK_DEFAULT;
++
++	dev_set_drvdata(dev, pdata);
++
++	return devm_snd_soc_register_component(dev, &q6apm_fe_dai_component, NULL, 0);
++}
++
++#ifdef CONFIG_OF
++static const struct of_device_id q6apm_dai_device_id[] = {
++	{ .compatible = "qcom,q6apm-dais" },
++	{},
++};
++MODULE_DEVICE_TABLE(of, q6apm_dai_device_id);
++#endif
++
++static struct platform_driver q6apm_dai_platform_driver = {
++	.driver = {
++		.name = "q6apm-dai",
++		.of_match_table = of_match_ptr(q6apm_dai_device_id),
++	},
++	.probe = q6apm_dai_probe,
++};
++module_platform_driver(q6apm_dai_platform_driver);
++
++MODULE_DESCRIPTION("Q6APM dai driver");
++MODULE_LICENSE("GPL");
+diff --git a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+index 711f4eb7a6c54545ba59deabd07b861b915f2957..e204fd59e5129f42ee967b06979f12b164810d82 100644
+--- a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
++++ b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+@@ -18,7 +18,6 @@
+ #include "audioreach.h"
+ #include "q6apm.h"
+ #include "q6prm.h"
+-#include "q6apm-voice-backend.h"
+ 
+ #define AUDIOREACH_BE_PCM_BASE	16
+ 
+@@ -174,16 +173,11 @@ static int q6dma_hw_params(struct snd_pcm_substream *substream,
+ 	struct q6apm_lpass_dai_data *dai_data = dev_get_drvdata(dai->dev);
+ 	struct audioreach_module_config *cfg = &dai_data->module_config[dai->id];
+ 	int channels = hw_param_interval_c(params, SNDRV_PCM_HW_PARAM_CHANNELS)->max;
+-	int i;
+ 
+ 	cfg->bit_width = params_width(params);
+ 	cfg->sample_rate = params_rate(params);
+ 	cfg->num_channels = channels;
+-	memset(cfg->channel_map, 0, sizeof(cfg->channel_map));
+ 	audioreach_set_default_channel_mapping(cfg->channel_map, channels);
+-	for (i = 0; i < channels && i < AR_PCM_MAX_NUM_CHANNEL; i++)
+-		if (!cfg->channel_map[i])
+-			cfg->channel_map[i] = i + 1;
+ 
+ 	return 0;
+ }
+@@ -193,9 +187,6 @@ static void q6apm_lpass_dai_shutdown(struct snd_pcm_substream *substream, struct
+ 	struct q6apm_lpass_dai_data *dai_data = dev_get_drvdata(dai->dev);
+ 	int rc;
+ 
+-	if (q6apm_voice_backend_link(snd_soc_substream_to_rtd(substream)))
+-		return;
+-
+ 	if (dai_data->is_port_started[dai->id]) {
+ 		rc = q6apm_graph_stop(dai_data->graph[dai->id]);
+ 		dai_data->is_port_started[dai->id] = false;
+@@ -215,9 +206,6 @@ static int q6apm_lpass_dai_trigger(struct snd_pcm_substream *substream, int cmd,
+ 	struct q6apm_lpass_dai_data *dai_data = dev_get_drvdata(dai->dev);
+ 	int ret = 0;
+ 
+-	if (q6apm_voice_backend_link(snd_soc_substream_to_rtd(substream)))
+-		return 0;
+-
+ 	switch (cmd) {
+ 	case SNDRV_PCM_TRIGGER_START:
+ 	case SNDRV_PCM_TRIGGER_RESUME:
+@@ -245,9 +233,6 @@ static int q6apm_lpass_dai_prepare(struct snd_pcm_substream *substream, struct s
+ 	int graph_id = dai->id;
+ 	int rc;
+ 
+-	if (q6apm_voice_backend_link(snd_soc_substream_to_rtd(substream)))
+-		return 0;
+-
+ 	if (dai_data->is_port_started[dai->id]) {
+ 		q6apm_graph_stop(dai_data->graph[dai->id]);
+ 		dai_data->is_port_started[dai->id] = false;
+@@ -295,9 +280,6 @@ static int q6apm_lpass_dai_startup(struct snd_pcm_substream *substream, struct s
+ 	struct q6apm_graph *graph;
+ 	int graph_id = dai->id;
+ 
+-	if (q6apm_voice_backend_link(snd_soc_substream_to_rtd(substream)))
+-		return 0;
+-
+ 	if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+ 		graph = q6apm_graph_open(dai->dev, NULL, dai->dev, graph_id, substream->stream);
+ 		if (IS_ERR(graph)) {
+diff --git a/sound/soc/qcom/qdsp6/q6apm-vcpm-cal.c b/sound/soc/qcom/qdsp6/q6apm-vcpm-cal.c
+new file mode 100755
+index 0000000000000000000000000000000000000000..1fb2f58f5a339d9711d477242b1694dc140eced5
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/q6apm-vcpm-cal.c
+@@ -0,0 +1,741 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * VCPM per-subgraph persistent calibration for the hostless voice graphs.
++ *
++ * The vendor's voice path registers a VCPM_PARAM_ID_CAL_TABLE payload for
++ * each voice subgraph immediately after that graph's GRAPH_OPEN, out of band,
++ * with APM_CMD_REGISTER_CFG addressed to APM while the payload names VCPM
++ * (audioreach-graphservices gsl_graph_send_persist_cal()), and deregisters it
++ * at close. The tables for the two transmit stream subgraphs carry, among
++ * the vendor's own tuning, the output media format of every transmit MFC
++ * once per SAMPLING_RATE key - 8, 16, 32 and 48 kHz - and the modem's voice
++ * service supplies that key on every call. With them registered the transmit
++ * chain follows the vocoder the network negotiated; the AP writes nothing to
++ * those MFCs (audioreach_voice_media_format()). Without them a narrowband
++ * call's encoder refuses its input and the uplink is silent (experiment
++ * 0038).
++ *
++ * The tables are firmware files built from the handset ACDB's own blobs,
++ * filtered to the modules the shipped topology carries and pinned here by
++ * size and SHA-256. Everything is fail-closed: a table is only registered if
++ * its firmware matches its digest, its wrapper agrees with its content, its
++ * embedded subgraph is the expected one and is open exactly once, every
++ * module instance it addresses is VCPM's own or a module of that subgraph,
++ * and no other registration or shared-memory command is in flight. A second
++ * registration that fails takes the first one down again while both graphs
++ * are still unstarted.
++ */
++#include <linux/dma-mapping.h>
++#include <linux/firmware.h>
++#include <linux/unaligned.h>
++#include <crypto/sha2.h>
++#include "q6apm.h"
++
++#define Q6APM_VCAL_PORT_SG_TX_A		0x400c	/* vendor 0xb000003e */
++#define Q6APM_VCAL_PORT_SG_TX_B		0x400d	/* vendor 0xb000003f */
++
++/*
++ * Module instances the vendor's TX stream blobs address that the shipped
++ * topology does not carry: SMECNS_V2 (0x41a0), which this ADSP refuses to
++ * instantiate, and its neighbour 0x41a4. Generated from the topology's
++ * manifest; a table addressing either has not been filtered against the
++ * deployed topology and must not be registered.
++ */
++static const u32 q6apm_vcal_absent_iids[] = {
++	0x41a0, 0x41a4,
++};
++
++struct q6apm_vcal_fw {
++	const char *name;
++	u32 sg_id;
++	size_t size;			/* the wrapped file */
++	u8 sha256[SHA256_DIGEST_SIZE];
++};
++
++/*
++ * The two tables, pinned by size and digest (voice-audio/vcpm-tables in the
++ * port's project builds them; the device package ships them). The kernel
++ * refuses anything else, so a stale or mis-built file cannot reach the DSP.
++ */
++static const struct q6apm_vcal_fw q6apm_vcal_fw_400c = {
++	.name = "qcom/sm8550/salami/vcpm-cal-400c.bin",
++	.sg_id = Q6APM_VCAL_PORT_SG_TX_A, .size = 11384,
++	.sha256 = { 0x38, 0x83, 0x23, 0xf1, 0x4d, 0x60, 0xce, 0x46,
++		    0x74, 0x62, 0x97, 0x5a, 0x9c, 0xe1, 0xe2, 0x5f,
++		    0x60, 0xc2, 0xe1, 0x0d, 0x5e, 0x4b, 0xd2, 0xa0,
++		    0x48, 0x31, 0x19, 0x47, 0xb9, 0x50, 0x67, 0x49 },
++};
++
++static const struct q6apm_vcal_fw q6apm_vcal_fw_400d = {
++	.name = "qcom/sm8550/salami/vcpm-cal-400d.bin",
++	.sg_id = Q6APM_VCAL_PORT_SG_TX_B, .size = 4056,
++	.sha256 = { 0x8a, 0x00, 0x98, 0xce, 0x96, 0x29, 0x61, 0xc9,
++		    0x10, 0x5d, 0xd9, 0x16, 0xe1, 0x31, 0xce, 0xdc,
++		    0xa9, 0x4c, 0x40, 0x19, 0xda, 0x8a, 0xb2, 0xc1,
++		    0xd9, 0x26, 0x7b, 0xd0, 0xed, 0x18, 0xde, 0x26 },
++};
++
++/*
++ * Registration order matters: the vendor registers sg3e before sg3f, and a
++ * partial set is never left standing.
++ */
++static const struct q6apm_vcal_fw *const q6apm_vcal_tables[Q6APM_VCAL_MAX_TABLES] = {
++	&q6apm_vcal_fw_400c, &q6apm_vcal_fw_400d,
++};
++
++/* ------------------------------------------------------------------ blob */
++
++/*
++ * The emitted VCPM_PARAM_ID_CAL_TABLE layout, from BuildVcpmBlob. Only what
++ * the qualification needs is decoded: the identity of the table, and every
++ * module instance any reachable data-pool record addresses.
++ *
++ *   apm_module_param_data {iid, pid, param_size, error_code}
++ *   u32 num_subgraphs (1)
++ *   {subgraph_id, table_size, major, minor, master_key_offset (0), num_ckv}
++ *     per ckv table:  {table_size, key_table_offset, cal_dot_size, num_obj}
++ *       per object:   {lut_offset, num_data_offsets}
++ *                     num_data_offsets x {data_pool_offset, is_persistent}
++ *   u32 size; master keys
++ *   u32 size; cal key ids
++ *   u32 size; cal key values
++ *   u32 size; data pool: {iid, pid, param_size, error_code, payload, pad8}
++ */
++#define VCAL_SGID_PERSIST_HDR	8
++#define VCAL_MODULE_HDR		16
++
++struct vcal_reader {
++	const u8 *buf;
++	size_t len;
++	size_t pos;
++};
++
++static int vcal_u32(struct vcal_reader *r, u32 *v)
++{
++	if (r->pos > r->len || r->len - r->pos < sizeof(*v))
++		return -EBADMSG;
++	*v = get_unaligned_le32(r->buf + r->pos);
++	r->pos += sizeof(*v);
++	return 0;
++}
++
++#define VCAL_RD(r, v) do { if (vcal_u32((r), (v))) return -EBADMSG; } while (0)
++
++/* Does @iid belong to @sg in the graph that owns that subgraph? */
++static bool vcal_iid_in_subgraph(const struct audioreach_graph_info *info,
++				 u32 sg_id, u32 iid)
++{
++	struct audioreach_sub_graph *sg;
++	struct audioreach_container *cont;
++	struct audioreach_module *mod;
++
++	list_for_each_entry(sg, &info->sg_list, node) {
++		if (sg->sub_graph_id != sg_id)
++			continue;
++		list_for_each_entry(cont, &sg->container_list, node)
++			list_for_each_entry(mod, &cont->modules_list, node)
++				if (mod->instance_id == iid)
++					return true;
++	}
++	return false;
++}
++
++/*
++ * Walk the table and prove it addresses only this subgraph. Returns the number
++ * of data-pool records on success. Nothing is written; a malformed table is
++ * rejected rather than repaired.
++ */
++static int vcal_qualify_blob(struct device *dev,
++			     const struct audioreach_graph_info *info,
++			     const u8 *plain, size_t plain_len, u32 want_sg)
++{
++	struct vcal_reader r = { plain, plain_len, 0 };
++	u32 iid, pid, param_size, err, num_sg, sg_id, tbl_size;
++	u32 major, minor, mk_off, num_ckv, i, j, k;
++	u32 chunk[4], dp_size, dp_base, cur, records = 0;
++	u32 *dp_offsets;
++	size_t sub_info_end;
++	int ret = 0;
++
++	VCAL_RD(&r, &iid);
++	VCAL_RD(&r, &pid);
++	VCAL_RD(&r, &param_size);
++	VCAL_RD(&r, &err);
++	if (iid != VCPM_MODULE_INSTANCE_ID || pid != VCPM_PARAM_ID_CAL_TABLE) {
++		dev_err(dev, "vcpm-cal: table addresses <%#x, %#x>, not VCPM's cal table\n",
++			iid, pid);
++		return -EBADMSG;
++	}
++	if (err) {
++		dev_err(dev, "vcpm-cal: table error_code is %#x\n", err);
++		return -EBADMSG;
++	}
++	if (param_size > plain_len - VCAL_MODULE_HDR ||
++	    VCAL_MODULE_HDR + ALIGN(param_size, 8) != plain_len) {
++		dev_err(dev, "vcpm-cal: param_size %u against a %zu-byte table\n",
++			param_size, plain_len);
++		return -EBADMSG;
++	}
++
++	VCAL_RD(&r, &num_sg);
++	if (num_sg != 1) {
++		dev_err(dev, "vcpm-cal: num_subgraphs is %u\n", num_sg);
++		return -EBADMSG;
++	}
++	VCAL_RD(&r, &sg_id);
++	VCAL_RD(&r, &tbl_size);
++	VCAL_RD(&r, &major);
++	VCAL_RD(&r, &minor);
++	VCAL_RD(&r, &mk_off);
++	VCAL_RD(&r, &num_ckv);
++	if (sg_id != want_sg) {
++		dev_err(dev, "vcpm-cal: table owns subgraph %#x, the arm names %#x\n",
++			sg_id, want_sg);
++		return -EBADMSG;
++	}
++	if (mk_off) {
++		dev_err(dev, "vcpm-cal: master-key-table offset is %#x, the vendor zeroes it\n",
++			mk_off);
++		return -EBADMSG;
++	}
++	if (!num_ckv || num_ckv > 64)
++		return -EBADMSG;
++
++	/* pass 1: how many records, so the offset list can be sized */
++	{
++		struct vcal_reader s = r;
++
++		for (i = 0; i < num_ckv; i++) {
++			u32 t_size, key_off, dot_size, num_obj;
++
++			VCAL_RD(&s, &t_size);
++			VCAL_RD(&s, &key_off);
++			VCAL_RD(&s, &dot_size);
++			VCAL_RD(&s, &num_obj);
++			if (t_size != 12 + dot_size || !num_obj || num_obj > 4096)
++				return -EBADMSG;
++			for (j = 0; j < num_obj; j++) {
++				u32 lut_off, nparams;
++
++				VCAL_RD(&s, &lut_off);
++				VCAL_RD(&s, &nparams);
++				if (!nparams || nparams > 4096)
++					return -EBADMSG;
++				for (k = 0; k < nparams; k++) {
++					u32 tmp;
++
++					VCAL_RD(&s, &tmp);
++					VCAL_RD(&s, &tmp);
++				}
++				records += nparams;
++			}
++		}
++		sub_info_end = s.pos;
++	}
++	if (!records || records > 8192)
++		return -EBADMSG;
++
++	dp_offsets = kcalloc(records, sizeof(*dp_offsets), GFP_KERNEL);
++	if (!dp_offsets)
++		return -ENOMEM;
++
++	/* pass 2: collect the data-pool offsets in the order they are named */
++	records = 0;
++	for (i = 0; i < num_ckv; i++) {
++		u32 t_size, key_off, dot_size, num_obj;
++
++		if (vcal_u32(&r, &t_size) || vcal_u32(&r, &key_off) ||
++		    vcal_u32(&r, &dot_size) || vcal_u32(&r, &num_obj)) {
++			ret = -EBADMSG;
++			goto out;
++		}
++		for (j = 0; j < num_obj; j++) {
++			u32 lut_off, nparams;
++
++			if (vcal_u32(&r, &lut_off) || vcal_u32(&r, &nparams)) {
++				ret = -EBADMSG;
++				goto out;
++			}
++			for (k = 0; k < nparams; k++) {
++				u32 off, persist;
++
++				if (vcal_u32(&r, &off) || vcal_u32(&r, &persist)) {
++					ret = -EBADMSG;
++					goto out;
++				}
++				dp_offsets[records++] = off;
++			}
++		}
++	}
++	if (r.pos != sub_info_end) {
++		ret = -EBADMSG;
++		goto out;
++	}
++
++	/* the four sized chunks; only the data pool is walked */
++	for (i = 0; i < 4; i++) {
++		if (vcal_u32(&r, &chunk[i])) {
++			ret = -EBADMSG;
++			goto out;
++		}
++		if (chunk[i] > r.len - r.pos) {
++			ret = -EBADMSG;
++			goto out;
++		}
++		if (i < 3)
++			r.pos += chunk[i];
++	}
++	dp_size = chunk[3];
++	dp_base = r.pos;
++	if (dp_base + dp_size != VCAL_MODULE_HDR + param_size) {
++		dev_err(dev, "vcpm-cal: chunks end at %u, param_size ends at %u\n",
++			dp_base + dp_size, VCAL_MODULE_HDR + param_size);
++		ret = -EBADMSG;
++		goto out;
++	}
++
++	/* every record the table names: in range, in this subgraph, contiguous */
++	cur = 0;
++	for (i = 0; i < records; i++) {
++		u32 rec_iid, rec_pid, rec_size, rec_err;
++		struct vcal_reader s = { plain, dp_base + dp_size, dp_base + dp_offsets[i] };
++
++		if (dp_offsets[i] != cur) {
++			dev_err(dev, "vcpm-cal: record %u names data-pool offset %u, the next unread record is at %u\n",
++				i, dp_offsets[i], cur);
++			ret = -EBADMSG;
++			goto out;
++		}
++		if (vcal_u32(&s, &rec_iid) || vcal_u32(&s, &rec_pid) ||
++		    vcal_u32(&s, &rec_size) || vcal_u32(&s, &rec_err)) {
++			ret = -EBADMSG;
++			goto out;
++		}
++		if (rec_err || cur + 16 + ALIGN(rec_size, 8) > dp_size) {
++			ret = -EBADMSG;
++			goto out;
++		}
++		if (rec_iid != VCPM_MODULE_INSTANCE_ID &&
++		    !vcal_iid_in_subgraph(info, want_sg, rec_iid)) {
++			dev_err(dev, "vcpm-cal: record %u addresses iid %#x, which is not a module of subgraph %#x\n",
++				i, rec_iid, want_sg);
++			ret = -EBADMSG;
++			goto out;
++		}
++		for (j = 0; j < ARRAY_SIZE(q6apm_vcal_absent_iids); j++) {
++			if (rec_iid == q6apm_vcal_absent_iids[j]) {
++				dev_err(dev, "vcpm-cal: record %u addresses iid %#x, declared absent from this topology\n",
++					i, rec_iid);
++				ret = -EBADMSG;
++				goto out;
++			}
++		}
++		cur += 16 + ALIGN(rec_size, 8);
++	}
++	if (cur != dp_size) {
++		dev_err(dev, "vcpm-cal: %u of %u data-pool bytes reachable\n", cur, dp_size);
++		ret = -EBADMSG;
++		goto out;
++	}
++	ret = records;
++out:
++	kfree(dp_offsets);
++	return ret;
++}
++
++/* ------------------------------------------------------- graph qualification */
++
++/*
++ * Every instance declared absent must really be absent from every open graph.
++ */
++static int vcal_qualify_absent(struct device *dev, struct q6apm *apm)
++{
++	struct audioreach_graph *ar_graph;
++	struct audioreach_sub_graph *sg;
++	struct audioreach_container *cont;
++	struct audioreach_module *mod;
++	int id, i;
++
++	guard(mutex)(&apm->lock);
++	idr_for_each_entry(&apm->graph_idr, ar_graph, id)
++		list_for_each_entry(sg, &ar_graph->info->sg_list, node)
++			list_for_each_entry(cont, &sg->container_list, node)
++				list_for_each_entry(mod, &cont->modules_list, node)
++					for (i = 0; i < ARRAY_SIZE(q6apm_vcal_absent_iids); i++)
++						if (mod->instance_id == q6apm_vcal_absent_iids[i]) {
++							dev_err(dev, "vcpm-cal: iid %#x is present in graph %d but declared absent\n",
++								mod->instance_id, id);
++							return -EINVAL;
++						}
++	return 0;
++}
++
++/*
++ * The one open graph that owns @sg_id. The DSP files a CAL_TABLE by the
++ * subgraph id in its payload, whatever port it arrives on, so a table is
++ * qualified against the graph that really carries its subgraph - the RX
++ * graph for 0x400b although the TX graph sends it. The subgraph must be open
++ * exactly once; the returned info belongs to the topology and outlives the
++ * graph.
++ */
++static const struct audioreach_graph_info *
++vcal_find_owner(struct device *dev, struct q6apm *apm, u32 sg_id)
++{
++	const struct audioreach_graph_info *owner = NULL;
++	struct audioreach_graph *ar_graph;
++	struct audioreach_sub_graph *sg;
++	int id, owner_id = -1, seen = 0;
++
++	scoped_guard(mutex, &apm->lock) {
++		idr_for_each_entry(&apm->graph_idr, ar_graph, id)
++			list_for_each_entry(sg, &ar_graph->info->sg_list, node)
++				if (sg->sub_graph_id == sg_id) {
++					owner = ar_graph->info;
++					owner_id = id;
++					seen++;
++				}
++	}
++	if (seen != 1) {
++		dev_err(dev, "vcpm-cal: subgraph %#x is open %d times across the open graphs; it must be open exactly once\n",
++			sg_id, seen);
++		return NULL;
++	}
++	dev_dbg(dev, "vcpm-cal: subgraph %#x is owned by open graph %d\n",
++		 sg_id, owner_id);
++	return owner;
++}
++
++/* --------------------------------------------------------------- ownership */
++
++static void vcal_free(struct device *dev, struct q6apm_vcal_table *t)
++{
++	if (t->virt) {
++		dma_free_coherent(dev, t->size, t->virt, t->phys);
++		t->virt = NULL;
++	}
++	t->allocated = false;
++}
++
++/*
++ * The DSP is told an address in its own stream: the buffer's IOVA in the
++ * q6apm-dais IOMMU domain with the SMMU stream id in the high word, exactly
++ * what q6apm-dai does for a PCM buffer. Allocating against any other device,
++ * or handing over the bare IOVA, gives the DSP an address it cannot resolve.
++ */
++static u64 vcal_dsp_addr(const struct q6apm_vcal_table *t)
++{
++	if (t->sid < 0)
++		return t->phys;
++	return (u64)t->phys | ((u64)t->sid << 32);
++}
++
++static int vcal_load(struct q6apm_graph *graph, struct q6apm_vcal_table *t,
++		     const struct q6apm_vcal_fw *fw, long long sid)
++{
++	struct device *dev = graph->dev;
++	const struct firmware *blob;
++	u8 digest[SHA256_DIGEST_SIZE];
++	int ret;
++
++	t->fw = fw;
++	ret = request_firmware(&blob, fw->name, dev);
++	if (ret) {
++		dev_err(dev, "vcpm-cal: %s: not available (%d)\n", fw->name, ret);
++		t->build_rc = ret;
++		return ret;
++	}
++	if (blob->size != fw->size) {
++		dev_err(dev, "vcpm-cal: %s: %zu bytes, expected %zu\n",
++			fw->name, blob->size, fw->size);
++		ret = -EINVAL;
++		goto out;
++	}
++	sha256(blob->data, blob->size, digest);
++	if (memcmp(digest, fw->sha256, sizeof(digest))) {
++		dev_err(dev, "vcpm-cal: %s: sha256 does not match the built table\n",
++			fw->name);
++		ret = -EINVAL;
++		goto out;
++	}
++
++	/* the AcdbSgIdPersistData wrapper GSL allocates against */
++	if (blob->size < VCAL_SGID_PERSIST_HDR + VCAL_MODULE_HDR) {
++		ret = -EINVAL;
++		goto out;
++	}
++	t->sg_id = get_unaligned_le32(blob->data);
++	t->payload_size = get_unaligned_le32(blob->data + 4);
++	if (t->sg_id != fw->sg_id ||
++	    t->payload_size != blob->size - VCAL_SGID_PERSIST_HDR) {
++		dev_err(dev, "vcpm-cal: %s: wrapper {%#x, %u} against %zu bytes for subgraph %#x\n",
++			fw->name, t->sg_id, t->payload_size, blob->size, fw->sg_id);
++		t->wrapper_rc = -EINVAL;
++		ret = -EINVAL;
++		goto out;
++	}
++
++	t->size = blob->size;
++	t->sid = sid;
++	t->virt = dma_alloc_coherent(dev, t->size, &t->phys, GFP_KERNEL);
++	if (!t->virt) {
++		ret = -ENOMEM;
++		goto out;
++	}
++	memcpy(t->virt, blob->data, t->size);
++	t->allocated = true;
++	memcpy(t->sha256, digest, sizeof(digest));
++	dev_dbg(dev, "vcpm-cal: %s loaded: %zu bytes, subgraph %#x, payload %u, sid %lld, sha256 %*phN\n",
++		 fw->name, t->size, t->sg_id, t->payload_size, t->sid,
++		 SHA256_DIGEST_SIZE, t->sha256);
++out:
++	t->build_rc = ret;
++	release_firmware(blob);
++	return ret;
++}
++
++/* ---------------------------------------------------------------- the wire */
++
++static int vcal_send(struct q6apm_graph *graph, struct q6apm_vcal_table *t,
++		     u32 opcode)
++{
++	struct device *dev = graph->dev;
++	struct apm_cmd_header *hdr;
++	u64 payload_addr = vcal_dsp_addr(t) + VCAL_SGID_PERSIST_HDR;
++	int ret;
++	struct gpr_pkt *pkt __free(kfree) =
++		audioreach_alloc_cmd_pkt(0, opcode, 0, graph->port->id,
++					 APM_MODULE_INSTANCE_ID);
++
++	if (IS_ERR(pkt))
++		return PTR_ERR(pkt);
++
++	hdr = (void *)pkt + GPR_HDR_SIZE;
++	hdr->payload_address_lsw = lower_32_bits(payload_addr);
++	hdr->payload_address_msw = upper_32_bits(payload_addr);
++	hdr->mem_map_handle = t->mem_map_handle;
++	hdr->payload_size = t->payload_size;
++
++	/* the whole outbound packet and the exact bytes it points at, before the send */
++	dev_dbg(dev, "vcpm-cal: send seq %u opcode %#x src_port %#x dst_port %#x\n",
++		 ++t->seq, opcode, graph->port->id, APM_MODULE_INSTANCE_ID);
++	dev_dbg(dev, "vcpm-cal:   gpr %*phN\n",
++		 (int)(GPR_HDR_SIZE + APM_CMD_HDR_SIZE), (u8 *)pkt);
++	dev_dbg(dev, "vcpm-cal:   oob dsp_addr %#llx (iova %pad) +%u size %u handle %#x sha256 %*phN\n",
++		 payload_addr - VCAL_SGID_PERSIST_HDR, &t->phys,
++		 VCAL_SGID_PERSIST_HDR, t->payload_size,
++		 t->mem_map_handle, SHA256_DIGEST_SIZE, t->sha256);
++	if (t->payload_size <= 256)
++		dev_dbg(dev, "vcpm-cal:   oob %*phN\n",
++			 (int)t->payload_size, (u8 *)t->virt + VCAL_SGID_PERSIST_HDR);
++
++	t->send_called = true;
++	t->acknowledged_opcode = 0;
++	t->raw_dsp_status_valid = false;
++	t->raw_dsp_status = 0;
++	t->response_seen = false;
++
++	ret = audioreach_graph_send_cmd_sync(graph, pkt, 0);
++	t->send_rc = ret;
++	t->wait_completed = ret != -ETIMEDOUT;
++	t->response_seen = t->acknowledged_opcode == opcode;
++
++	dev_dbg(dev, "vcpm-cal: seq %u opcode %#x: send_rc %d wait_completed %d response_seen %d acknowledged_opcode %#x raw_dsp_status_valid %d raw_dsp_status %u\n",
++		 t->seq, opcode, t->send_rc, t->wait_completed, t->response_seen,
++		 t->acknowledged_opcode, t->raw_dsp_status_valid, t->raw_dsp_status);
++
++	if (ret == -ETIMEDOUT)
++		dev_warn(dev, "vcpm-cal: seq %u opcode %#x: no correlated response - this is a timeout, not a refusal; no DSP status exists\n",
++			 t->seq, opcode);
++	return ret;
++}
++
++/* ------------------------------------------------------------------- arms */
++
++/**
++ * q6apm_voice_cal_register() - register the arm's tables for a TX voice graph
++ * @graph: the live TX voice graph, already opened
++ * @sid: the SMMU stream id q6apm-dai read from its iommus property, or -1
++ *
++ * Runs after the TX graph's GRAPH_OPEN and before its VCPM session config,
++ * media format, prepare or start - the position gsl_graph_send_persist_cal()
++ * occupies. Every table of the arm is sent from this graph's port and
++ * qualified against the open graph that owns its subgraph. On any
++ * qualification failure nothing is sent, local resources are released, and
++ * the graph continues unaffected: a preflight refusal is a recorded outcome,
++ * not an error the session has to survive.
++ *
++ * Returns 0 whether or not tables were registered; only a partial arm that
++ * could not be unwound is fatal.
++ */
++int q6apm_voice_cal_register(struct q6apm_graph *graph, long long sid)
++{
++	struct q6apm *apm = graph->apm;
++	struct device *dev = graph->dev;
++	struct q6apm_vcal *vc = &apm->vcal;
++	const struct audioreach_graph_info *owner[Q6APM_VCAL_MAX_TABLES] = { };
++	unsigned int i;
++	int ret, records;
++
++	guard(mutex)(&vc->lock);
++
++	if (vc->ntables) {
++		dev_err(dev, "vcpm-cal: tables are still registered from an earlier session; registering nothing\n");
++		return 0;
++	}
++	if (vc->in_flight) {
++		dev_err(dev, "vcpm-cal: a registration is already in flight; registering nothing\n");
++		return 0;
++	}
++	vc->ntables = 0;
++
++	if (apm->voice_open_count < 2) {
++		dev_err(dev, "vcpm-cal: only %u voice graph(s) open; the vendor registers after both have opened. Registering nothing.\n",
++			apm->voice_open_count);
++		return 0;
++	}
++	if (vcal_qualify_absent(dev, apm))
++		return 0;
++	/* every subgraph the arm names must be open, once, before anything is sent */
++	for (i = 0; i < Q6APM_VCAL_MAX_TABLES; i++) {
++		owner[i] = vcal_find_owner(dev, apm, q6apm_vcal_tables[i]->sg_id);
++		if (!owner[i])
++			return 0;
++	}
++
++	vc->in_flight = true;
++	for (i = 0; i < Q6APM_VCAL_MAX_TABLES; i++) {
++		struct q6apm_vcal_table *t = &vc->tbl[i];
++
++		memset(t, 0, sizeof(*t));
++		if (vcal_load(graph, t, q6apm_vcal_tables[i], sid))
++			goto unwind;
++
++		records = vcal_qualify_blob(dev, owner[i],
++					    (u8 *)t->virt + VCAL_SGID_PERSIST_HDR,
++					    t->payload_size, t->sg_id);
++		if (records < 0) {
++			dev_err(dev, "vcpm-cal: %s failed qualification (%d)\n",
++				t->fw->name, records);
++			vcal_free(dev, t);
++			goto unwind;
++		}
++		dev_dbg(dev, "vcpm-cal: %s qualified: %d record(s), all inside subgraph %#x\n",
++			 t->fw->name, records, t->sg_id);
++
++		ret = q6apm_map_cal_region(apm, i, vcal_dsp_addr(t), t->size,
++					   &t->mem_map_handle);
++		t->map_rc = ret;
++		if (ret) {
++			dev_err(dev, "vcpm-cal: %s: shared-memory map failed %d\n",
++				t->fw->name, ret);
++			vcal_free(dev, t);
++			goto unwind;
++		}
++		t->mapped = true;
++		dev_dbg(dev, "vcpm-cal: %s: mapped, handle %#x\n",
++			 t->fw->name, t->mem_map_handle);
++
++		if (vcal_send(graph, t, APM_CMD_REGISTER_CFG))
++			goto unwind;
++		t->registered = true;
++		vc->ntables = i + 1;
++		dev_dbg(dev, "vcpm-cal: %s: REGISTERED for subgraph %#x\n",
++			 t->fw->name, t->sg_id);
++	}
++	vc->in_flight = false;
++	vc->graph = graph;
++	return 0;
++
++unwind:
++	/*
++	 * Never continue with an accidental partial arm: drop what is already
++	 * registered while both graphs are still unstarted, then release
++	 * everything this attempt owns.
++	 */
++	dev_err(dev, "vcpm-cal: registration incomplete - unwinding %u registered table(s); this call's uplink will be silent\n",
++		vc->ntables);
++	while (vc->ntables) {
++		struct q6apm_vcal_table *t = &vc->tbl[--vc->ntables];
++
++		if (t->registered) {
++			if (vcal_send(graph, t, APM_CMD_DEREGISTER_CFG)) {
++				dev_err(dev, "vcpm-cal: %s: deregistration failed; its mapping is deliberately leaked for this boot and cleanup is invalid\n",
++					t->fw->name);
++				t->mapped = false;
++				t->virt = NULL;
++				t->allocated = false;
++				continue;
++			}
++			t->registered = false;
++			t->deregistered = true;
++		}
++		if (t->mapped) {
++			q6apm_unmap_cal_region(apm, vc->ntables, t->mem_map_handle);
++			t->mapped = false;
++		}
++		vcal_free(dev, t);
++	}
++	for (i = 0; i < Q6APM_VCAL_MAX_TABLES; i++) {
++		struct q6apm_vcal_table *t = &vc->tbl[i];
++
++		if (t->mapped) {
++			q6apm_unmap_cal_region(apm, i, t->mem_map_handle);
++			t->mapped = false;
++		}
++		vcal_free(dev, t);
++	}
++	vc->ntables = 0;
++	vc->in_flight = false;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(q6apm_voice_cal_register);
++
++/**
++ * q6apm_voice_cal_deregister() - drop the arm's tables
++ * @graph: the TX voice graph, stopped but not yet closed
++ *
++ * Reverse order, while the graph port is still live, mirroring GSL's
++ * close-time ordering. A mapping is unmapped and freed only after its
++ * deregistration has been acknowledged with status zero; a table that could
++ * not be dropped keeps its buffer for the rest of the boot rather than handing
++ * the DSP memory back underneath it.
++ */
++void q6apm_voice_cal_deregister(struct q6apm_graph *graph)
++{
++	struct q6apm *apm = graph->apm;
++	struct device *dev = graph->dev;
++	struct q6apm_vcal *vc = &apm->vcal;
++
++	guard(mutex)(&vc->lock);
++
++	if (!vc->ntables)
++		return;
++	if (vc->graph != graph) {
++		dev_err(dev, "vcpm-cal: teardown on a graph that did not register; leaving the tables alone\n");
++		return;
++	}
++
++	while (vc->ntables) {
++		struct q6apm_vcal_table *t = &vc->tbl[--vc->ntables];
++
++		if (!t->registered)
++			continue;
++		if (vcal_send(graph, t, APM_CMD_DEREGISTER_CFG)) {
++			dev_err(dev, "vcpm-cal: %s: deregistration failed - the mapping is not reused or freed this boot, cleanup is INVALID, power-cycle before another arm\n",
++				t->fw->name);
++			t->mapped = false;
++			t->virt = NULL;
++			t->allocated = false;
++			continue;
++		}
++		t->registered = false;
++		t->deregistered = true;
++		dev_dbg(dev, "vcpm-cal: %s: DEREGISTERED for subgraph %#x\n",
++			 t->fw->name, t->sg_id);
++		q6apm_unmap_cal_region(apm, vc->ntables, t->mem_map_handle);
++		t->mapped = false;
++		vcal_free(dev, t);
++	}
++	vc->graph = NULL;
++}
++EXPORT_SYMBOL_GPL(q6apm_voice_cal_deregister);
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+index e3b5949c25946aa1a57d76955be8ae95bef77ecb..c9436ce5da26aec302dad74c7653c5541f7a6059 100644
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -2,7 +2,6 @@
+ // Copyright (c) 2020, Linaro Limited
+ 
+ #include <dt-bindings/soc/qcom,gpr.h>
+-#include <linux/cleanup.h>
+ #include <linux/delay.h>
+ #include <linux/jiffies.h>
+ #include <linux/kernel.h>
+@@ -14,7 +13,9 @@
+ #include <linux/soc/qcom/apr.h>
+ #include <linux/wait.h>
+ #include <sound/soc.h>
++#include <sound/soc-card.h>
+ #include <sound/soc-dapm.h>
++#include <sound/control.h>
+ #include <sound/pcm.h>
+ #include "audioreach.h"
+ #include "q6apm.h"
+@@ -30,40 +31,81 @@ struct apm_graph_mgmt_cmd {
+ 
+ static struct q6apm *g_apm;
+ 
+-int q6apm_send_cmd_sync(struct q6apm *apm, struct gpr_pkt *pkt,
++int q6apm_send_cmd_sync(struct q6apm *apm, const struct gpr_pkt *pkt,
+ 			uint32_t rsp_opcode)
+ {
+ 	gpr_device_t *gdev = apm->gdev;
+ 
+-	/* Some ADSPs answer only the port the APM service is registered on */
+-	pkt->hdr.src_port = gdev->svc.id;
+-
+ 	return audioreach_send_cmd_sync(&gdev->dev, gdev, &apm->result, &apm->lock,
+ 					NULL, &apm->wait, pkt, rsp_opcode);
+ }
+ 
++static bool q6apm_info_is_voice(struct audioreach_graph_info *info, int dir);
++
++static bool audioreach_info_has_module(const struct audioreach_graph_info *info, uint32_t iid)
++{
++	struct audioreach_container *container;
++	struct audioreach_sub_graph *sgs;
++	struct audioreach_module *module;
++
++	list_for_each_entry(sgs, &info->sg_list, node)
++		list_for_each_entry(container, &sgs->container_list, node)
++			list_for_each_entry(module, &container->modules_list, node)
++				if (module->instance_id == iid)
++					return true;
++	return false;
++}
++
++/*
++ * VCPM is told about a voice graph exactly once, at the
++ * front end's GRAPH_OPEN; the RX backend (the I2S sink) opens later, at the
++ * backend DAI's prepare, in an open that carries the FE->BE link and that APM
++ * does not forward to any proxy. The vendor opens stream, post-processing and
++ * device sub-graphs in one command. So: for a voice RX graph, find the
++ * backend it is routed to (the graph info that holds a link FROM one of this
++ * graph's modules - audioreach_connect_sub_graphs() put it there) and, if that
++ * backend is not open yet, open it in the same GRAPH_OPEN. Returns NULL for
++ * every other graph, and for a backend that is already open (today's path).
++ * Caller holds no apm lock.
++ */
++static struct audioreach_graph_info *q6apm_voice_rx_backend_info(struct q6apm *apm,
++								 struct audioreach_graph_info *info)
++{
++	struct audioreach_graph_info *cand;
++	int id;
++
++	if (!q6apm_info_is_voice(info, SNDRV_PCM_STREAM_PLAYBACK))
++		return NULL;
++
++	mutex_lock(&apm->lock);
++	idr_for_each_entry(&apm->graph_info_idr, cand, id) {
++		if (cand == info || !cand->src_mod_inst_id || !cand->dst_mod_inst_id)
++			continue;
++		if (!audioreach_info_has_module(info, cand->src_mod_inst_id))
++			continue;
++		if (idr_find(&apm->graph_idr, id))
++			cand = NULL;	/* already open: nothing to carry */
++		break;
++	}
++	mutex_unlock(&apm->lock);
++
++	return cand;
++}
++
+ static struct audioreach_graph *q6apm_get_audioreach_graph(struct q6apm *apm, uint32_t graph_id)
+ {
+-	struct audioreach_graph_info *info;
+-	struct audioreach_graph *graph;
++	struct audioreach_graph_info *info, *be_info;
++	struct audioreach_graph *graph, *be = NULL;
+ 	int id;
+ 
+-	guard(mutex)(&apm->graph_lock);
+-	if (READ_ONCE(apm->topology_uncertain))
+-		return ERR_PTR(-EUCLEAN);
+-	if (apm->hostless_owner)
+-		return ERR_PTR(-EBUSY);
+ 	mutex_lock(&apm->lock);
+ 	graph = idr_find(&apm->graph_idr, graph_id);
+-	if (graph) {
+-		bool live = kref_get_unless_zero(&graph->refcount);
++	mutex_unlock(&apm->lock);
+ 
+-		mutex_unlock(&apm->lock);
+-		if (!live)
+-			return ERR_PTR(-EBUSY);
++	if (graph) {
++		kref_get(&graph->refcount);
+ 		return graph;
+ 	}
+-	mutex_unlock(&apm->lock);
+ 
+ 	info = idr_find(&apm->graph_info_idr, graph_id);
+ 
+@@ -78,10 +120,25 @@ static struct audioreach_graph *q6apm_get_audioreach_graph(struct q6apm *apm, ui
+ 	graph->info = info;
+ 	graph->id = graph_id;
+ 
+-	graph->graph = audioreach_alloc_graph_pkt(apm, info);
++	be_info = q6apm_voice_rx_backend_info(apm, info);
++	if (be_info) {
++		be = kzalloc_obj(*be);
++		if (!be) {
++			kfree(graph);
++			return ERR_PTR(-ENOMEM);
++		}
++		be->apm = apm;
++		be->info = be_info;
++		be->id = be_info->id;
++		graph->adopted = be;
++		graph->graph = audioreach_alloc_graph_pkt_merged(apm, info, be_info);
++	} else {
++		graph->graph = audioreach_alloc_graph_pkt(apm, info);
++	}
+ 	if (IS_ERR(graph->graph)) {
+ 		void *err = graph->graph;
+ 
++		kfree(be);
+ 		kfree(graph);
+ 		return ERR_CAST(err);
+ 	}
+@@ -99,15 +156,33 @@ static struct audioreach_graph *q6apm_get_audioreach_graph(struct q6apm *apm, ui
+ 
+ 	kref_init(&graph->refcount);
+ 
+-	id = q6apm_send_cmd_sync(apm, graph->graph, 0);
+-	if (id) {
++	if (be) {
+ 		mutex_lock(&apm->lock);
+-		WRITE_ONCE(apm->topology_uncertain, true);
+-		idr_remove(&apm->graph_idr, graph_id);
++		id = idr_alloc(&apm->graph_idr, be, be->id, be->id + 1, GFP_KERNEL);
++		if (id < 0)
++			idr_remove(&apm->graph_idr, graph_id);
+ 		mutex_unlock(&apm->lock);
+-		kfree(graph->graph);
+-		kfree(graph);
+-		return ERR_PTR(id);
++		if (id < 0) {
++			dev_err(apm->dev, "Unable to register backend graph %d beside graph %d (%d)\n",
++				be->id, graph_id, id);
++			kfree(graph->graph);
++			kfree(graph);
++			kfree(be);
++			return ERR_PTR(id);
++		}
++		kref_init(&be->refcount);
++	}
++
++	graph->open_result.rc = q6apm_send_cmd_sync(apm, graph->graph, 0);
++	graph->open_result.opcode = apm->result.opcode;
++	graph->open_result.status = apm->result.status;
++	graph->open_result.seen = true;
++
++	if (be) {
++		be->open_result = graph->open_result;
++		dev_dbg(apm->dev, "GRAPH_OPEN graph %d opened backend graph %d with it: rc %d opcode 0x%x status %u\n",
++			 graph_id, be->id, graph->open_result.rc,
++			 graph->open_result.opcode, graph->open_result.status);
+ 	}
+ 
+ 	return graph;
+@@ -144,23 +219,25 @@ static int audioreach_graph_mgmt_cmd(struct audioreach_graph *graph, uint32_t op
+ 
+ static void q6apm_put_audioreach_graph(struct kref *ref)
+ {
+-	struct audioreach_graph *graph;
++	struct audioreach_graph *graph, *adopted;
+ 	struct q6apm *apm;
+-	int ret;
+ 
+ 	graph = container_of(ref, struct audioreach_graph, refcount);
+ 	apm = graph->apm;
+ 
+-	ret = audioreach_graph_mgmt_cmd(graph, APM_CMD_GRAPH_CLOSE);
++	audioreach_graph_mgmt_cmd(graph, APM_CMD_GRAPH_CLOSE);
+ 
+ 	mutex_lock(&apm->lock);
+-	if (ret)
+-		WRITE_ONCE(apm->topology_uncertain, true);
+ 	graph = idr_remove(&apm->graph_idr, graph->id);
+ 	mutex_unlock(&apm->lock);
+ 
++	adopted = graph->adopted;
+ 	kfree(graph->graph);
+ 	kfree(graph);
++
++	/* the backend this graph opened in its own GRAPH_OPEN */
++	if (adopted)
++		kref_put(&adopted->refcount, q6apm_put_audioreach_graph);
+ }
+ 
+ 
+@@ -239,7 +316,6 @@ static int __q6apm_map_memory_fixed_region(struct device *dev, unsigned int grap
+ 	int payload_size = sizeof(*cmd) + (sizeof(*mregions));
+ 	uint32_t buf_sz;
+ 	void *p;
+-	int ret;
+ 	uint32_t pos_mask = is_pos_buf ? APM_MMAP_TOKEN_MAP_TYPE_POS_BUF : 0;
+ 	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_apm_cmd_pkt(payload_size,
+ 					APM_CMD_SHARED_MEM_MAP_REGIONS, (graph_id | pos_mask));
+@@ -247,11 +323,6 @@ static int __q6apm_map_memory_fixed_region(struct device *dev, unsigned int grap
+ 	if (IS_ERR(pkt))
+ 		return PTR_ERR(pkt);
+ 
+-	guard(mutex)(&apm->graph_lock);
+-	if (READ_ONCE(apm->topology_uncertain))
+-		return -EUCLEAN;
+-	if (apm->hostless_owner)
+-		return -EBUSY;
+ 	info = idr_find(&apm->graph_info_idr, graph_id);
+ 	if (!info)
+ 		return -ENODEV;
+@@ -282,13 +353,90 @@ static int __q6apm_map_memory_fixed_region(struct device *dev, unsigned int grap
+ 	mregions->shm_addr_msw = upper_32_bits(phys);
+ 	mregions->mem_size_bytes = buf_sz;
+ 
++	return q6apm_send_cmd_sync(apm, pkt, APM_CMD_RSP_SHARED_MEM_MAP_REGIONS);
++}
++
++/*
++ * A dedicated mapping for one VCPM persistent-calibration table. It is neither
++ * a graph data buffer nor a position buffer, so it carries its own token type
++ * and slot and its handle is returned to the caller rather than stored on a
++ * graph: two tables can be live at once, and each must be unmapped against its
++ * own handle.
++ */
++int q6apm_map_cal_region(struct q6apm *apm, unsigned int slot, u64 dsp_addr,
++			 size_t sz, uint32_t *handle)
++{
++	struct apm_shared_map_region_payload *mregions;
++	struct apm_cmd_shared_mem_map_regions *cmd;
++	int payload_size = sizeof(*cmd) + sizeof(*mregions);
++	uint32_t token;
++	void *p;
++	int ret;
++
++	if (slot >= Q6APM_VCAL_MAX_TABLES)
++		return -EINVAL;
++
++	token = APM_MMAP_TOKEN_MAP_TYPE_CAL |
++		(slot ? APM_MMAP_TOKEN_CAL_SLOT : 0);
++
++	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_apm_cmd_pkt(payload_size,
++					APM_CMD_SHARED_MEM_MAP_REGIONS, token);
++	if (IS_ERR(pkt))
++		return PTR_ERR(pkt);
++
++	p = (void *)pkt + GPR_HDR_SIZE;
++	cmd = p;
++	cmd->mem_pool_id = APM_MEMORY_MAP_SHMEM8_4K_POOL;
++	cmd->num_regions = 1;
++	cmd->property_flag = 0x0;
++
++	mregions = p + sizeof(*cmd);
++	mregions->shm_addr_lsw = lower_32_bits(dsp_addr);
++	mregions->shm_addr_msw = upper_32_bits(dsp_addr);
++	mregions->mem_size_bytes = ALIGN(sz, 4096);
++
++	apm->vcal.tbl[slot].mem_map_handle = 0;
+ 	ret = q6apm_send_cmd_sync(apm, pkt, APM_CMD_RSP_SHARED_MEM_MAP_REGIONS);
+-	if (!ret && !(is_pos_buf ? info->pos_buf_mem_map_handle : info->mem_map_handle))
+-		ret = -EPROTO;
+ 	if (ret)
+-		WRITE_ONCE(apm->topology_uncertain, true);
++		return ret;
++	if (!apm->vcal.tbl[slot].mem_map_handle)
++		return -ENODEV;
++
++	*handle = apm->vcal.tbl[slot].mem_map_handle;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(q6apm_map_cal_region);
++
++int q6apm_unmap_cal_region(struct q6apm *apm, unsigned int slot, uint32_t handle)
++{
++	struct apm_cmd_shared_mem_unmap_regions *cmd;
++	uint32_t token;
++	int ret;
++
++	if (slot >= Q6APM_VCAL_MAX_TABLES || !handle)
++		return -EINVAL;
++
++	/*
++	 * The map type has to survive into the response: the shared unmap
++	 * handler resolves an ordinary token through the graph idr, which a
++	 * calibration mapping is not in.
++	 */
++	token = APM_MMAP_TOKEN_MAP_TYPE_CAL |
++		(slot ? APM_MMAP_TOKEN_CAL_SLOT : 0);
++
++	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_apm_cmd_pkt(sizeof(*cmd),
++					APM_CMD_SHARED_MEM_UNMAP_REGIONS, token);
++	if (IS_ERR(pkt))
++		return PTR_ERR(pkt);
++
++	cmd = (void *)pkt + GPR_HDR_SIZE;
++	cmd->mem_map_handle = handle;
++
++	ret = q6apm_send_cmd_sync(apm, pkt, APM_CMD_SHARED_MEM_UNMAP_REGIONS);
++	apm->vcal.tbl[slot].mem_map_handle = 0;
+ 	return ret;
+ }
++EXPORT_SYMBOL_GPL(q6apm_unmap_cal_region);
+ 
+ int q6apm_map_pos_buffer(struct device *dev, unsigned int graph_id, phys_addr_t phys, size_t sz)
+ {
+@@ -361,15 +509,11 @@ static int __q6apm_unmap_memory_fixed_region(struct device *dev, unsigned int gr
+ 	struct q6apm *apm = dev_get_drvdata(dev->parent);
+ 	struct audioreach_graph_info *info;
+ 	uint32_t mem_map_handle;
+-	int ret;
+ 	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_apm_cmd_pkt(sizeof(*cmd),
+ 						APM_CMD_SHARED_MEM_UNMAP_REGIONS, graph_id);
+ 	if (IS_ERR(pkt))
+ 		return PTR_ERR(pkt);
+ 
+-	guard(mutex)(&apm->graph_lock);
+-	if (READ_ONCE(apm->topology_uncertain))
+-		return -EUCLEAN;
+ 	info = idr_find(&apm->graph_info_idr, graph_id);
+ 	if (!info)
+ 		return -ENODEV;
+@@ -387,13 +531,8 @@ static int __q6apm_unmap_memory_fixed_region(struct device *dev, unsigned int gr
+ 
+ 	cmd = (void *)pkt + GPR_HDR_SIZE;
+ 	cmd->mem_map_handle = mem_map_handle;
+-	if (is_pos_buf)
+-		pkt->hdr.token |= APM_MMAP_TOKEN_MAP_TYPE_POS_BUF;
+ 
+-	ret = q6apm_send_cmd_sync(apm, pkt, APM_CMD_SHARED_MEM_UNMAP_REGIONS);
+-	if (ret)
+-		WRITE_ONCE(apm->topology_uncertain, true);
+-	return ret;
++	return q6apm_send_cmd_sync(apm, pkt, APM_CMD_SHARED_MEM_UNMAP_REGIONS);
+ }
+ 
+ int q6apm_unmap_memory_fixed_region(struct device *dev, unsigned int graph_id)
+@@ -614,30 +753,24 @@ static int graph_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+ 
+ 	switch (hdr->opcode) {
+ 	case APM_EVENT_MODULE_TO_CLIENT:
+-		if (!data->payload || data->payload_size < (int)sizeof(*event))
+-			break;
+ 		event = data->payload;
+-		if (event->event_payload_size > data->payload_size - sizeof(*event))
+-			break;
+ 		switch (event->event_id) {
+ 		case EVENT_ID_SH_MEM_PULL_PUSH_MODE_WATERMARK:
+ 			client_event = APM_CLIENT_EVENT_WATERMARK_EVENT;
+-			if (graph->cb)
+-				graph->cb(client_event, hdr->token, data->payload, graph->priv);
++			graph->cb(client_event, hdr->token, data->payload, graph->priv);
+ 			break;
+ 		}
+ 
+ 		break;
+ 	case DATA_CMD_RSP_WR_SH_MEM_EP_DATA_BUFFER_DONE_V2:
+-		if (!graph->ar_graph || !data->payload ||
+-		    data->payload_size < (int)sizeof(*done))
++		if (!graph->ar_graph)
+ 			break;
+ 		client_event = APM_CLIENT_EVENT_DATA_WRITE_DONE;
+ 		mutex_lock(&graph->lock);
+ 		token = hdr->token & APM_WRITE_TOKEN_MASK;
+ 
+ 		done = data->payload;
+-		if (!graph->rx_data.buf || token >= graph->rx_data.num_periods) {
++		if (!graph->rx_data.buf) {
+ 			mutex_unlock(&graph->lock);
+ 			break;
+ 		}
+@@ -658,18 +791,12 @@ static int graph_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+ 
+ 		break;
+ 	case DATA_CMD_RSP_RD_SH_MEM_EP_DATA_BUFFER_V2:
+-		/*
+-		 * Only the status and buffer address are read. Kaanapali's DSP
+-		 * sends 56 bytes, short of the metadata fields at the end.
+-		 */
+-		if (!graph->ar_graph || !data->payload ||
+-		    data->payload_size <
+-		    (int)offsetofend(typeof(*rd_done), buf_addr_msw))
++		if (!graph->ar_graph)
+ 			break;
+ 		client_event = APM_CLIENT_EVENT_DATA_READ_DONE;
+ 		mutex_lock(&graph->lock);
+ 		rd_done = data->payload;
+-		if (!graph->tx_data.buf || hdr->token >= graph->tx_data.num_periods) {
++		if (!graph->tx_data.buf) {
+ 			mutex_unlock(&graph->lock);
+ 			break;
+ 		}
+@@ -695,8 +822,6 @@ static int graph_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+ 			graph->cb(client_event, hdr->token, data->payload, graph->priv);
+ 		break;
+ 	case GPR_BASIC_RSP_RESULT:
+-		if (!data->payload || data->payload_size < (int)sizeof(*result))
+-			break;
+ 		switch (result->opcode) {
+ 		case APM_CMD_SHARED_MEM_MAP_REGIONS:
+ 		case DATA_CMD_WR_SH_MEM_EP_MEDIA_FORMAT:
+@@ -704,6 +829,25 @@ static int graph_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+ 		case APM_CMD_SET_CFG:
+ 		case APM_CMD_REGISTER_CFG:
+ 		case APM_CMD_DEREGISTER_CFG:
++			if (result->opcode == APM_CMD_REGISTER_CFG ||
++			    result->opcode == APM_CMD_DEREGISTER_CFG) {
++				struct q6apm_vcal *vc = &graph->apm->vcal;
++				unsigned int i;
++
++				/*
++				 * Keep the DSP's own status word beside the
++				 * wrapper's return code: a timeout has no
++				 * status at all and must never be reported as
++				 * a refusal.
++				 */
++				for (i = 0; i < Q6APM_VCAL_MAX_TABLES; i++) {
++					if (!vc->tbl[i].send_called)
++						continue;
++					vc->tbl[i].acknowledged_opcode = result->opcode;
++					vc->tbl[i].raw_dsp_status = result->status;
++					vc->tbl[i].raw_dsp_status_valid = true;
++				}
++			}
+ 			graph->result.opcode = result->opcode;
+ 			graph->result.status = result->status;
+ 			if (result->status)
+@@ -764,6 +908,99 @@ bool q6apm_is_graph_in_push_pull_mode(struct q6apm_graph *graph)
+ }
+ EXPORT_SYMBOL_GPL(q6apm_is_graph_in_push_pull_mode);
+ 
++/*
++ * A voice (hostless) graph carries exactly one mailbox for its direction and
++ * no shared-memory endpoint of any kind. The positive predicate keeps a
++ * malformed conventional graph from silently classifying as hostless.
++ */
++static bool q6apm_info_is_voice(struct audioreach_graph_info *info, int dir)
++{
++	struct audioreach_container *container;
++	struct audioreach_sub_graph *sgs;
++	struct audioreach_module *module;
++	int mailbox_rx = 0, mailbox_tx = 0, shmem = 0;
++
++	list_for_each_entry(sgs, &info->sg_list, node) {
++		list_for_each_entry(container, &sgs->container_list, node) {
++			list_for_each_entry(module, &container->modules_list, node) {
++				switch (module->module_id) {
++				case MODULE_ID_MAILBOX_RX:
++					mailbox_rx++;
++					break;
++				case MODULE_ID_MAILBOX_TX:
++					mailbox_tx++;
++					break;
++				case MODULE_ID_WR_SHARED_MEM_EP:
++				case MODULE_ID_RD_SHARED_MEM_EP:
++				case MODULE_ID_SH_MEM_PULL_MODE:
++				case MODULE_ID_SH_MEM_PUSH_MODE:
++					shmem++;
++					break;
++				}
++			}
++		}
++	}
++
++	if (shmem)
++		return false;
++	if (dir == SNDRV_PCM_STREAM_PLAYBACK)
++		return mailbox_rx == 1 && !mailbox_tx;
++
++	return mailbox_tx == 1 && !mailbox_rx;
++}
++
++bool q6apm_is_voice_graph(struct q6apm_graph *graph, int dir)
++{
++	return q6apm_info_is_voice(graph->info, dir);
++}
++EXPORT_SYMBOL_GPL(q6apm_is_voice_graph);
++
++bool q6apm_is_voice_graph_from_id(struct device *dev, unsigned int graph_id, int dir)
++{
++	struct q6apm *apm = dev_get_drvdata(dev->parent);
++	struct audioreach_graph_info *info;
++
++	info = idr_find(&apm->graph_info_idr, graph_id);
++	if (!info)
++		return false;
++
++	return q6apm_info_is_voice(info, dir);
++}
++EXPORT_SYMBOL_GPL(q6apm_is_voice_graph_from_id);
++
++static const uint32_t q6apm_voice_vsids[] = {
++	VOICE_VSID_SUB1,
++	VOICE_VSID_SUB2,
++	VOICE_VSID_LB_SUB1,
++	VOICE_VSID_LB_SUB2,
++};
++
++int q6apm_voice_acquire(struct device *dev, uint32_t *vsid)
++{
++	struct q6apm *apm = dev_get_drvdata(dev->parent);
++
++	mutex_lock(&apm->voice_lock);
++	if (apm->voice_open_count == 0)
++		apm->voice_vsid = q6apm_voice_vsids[apm->voice_vsid_idx];
++	apm->voice_open_count++;
++	*vsid = apm->voice_vsid;
++	mutex_unlock(&apm->voice_lock);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(q6apm_voice_acquire);
++
++void q6apm_voice_release(struct device *dev)
++{
++	struct q6apm *apm = dev_get_drvdata(dev->parent);
++
++	mutex_lock(&apm->voice_lock);
++	if (!WARN_ON(apm->voice_open_count == 0))
++		apm->voice_open_count--;
++	mutex_unlock(&apm->voice_lock);
++}
++EXPORT_SYMBOL_GPL(q6apm_voice_release);
++
+ static int q6apm_graph_get_module_iid(struct q6apm_graph *graph, uint32_t mid)
+ {
+ 	struct audioreach_module *module;
+@@ -843,16 +1080,13 @@ EXPORT_SYMBOL_GPL(q6apm_graph_open);
+ int q6apm_graph_close(struct q6apm_graph *graph)
+ {
+ 	struct audioreach_graph *ar_graph = graph->ar_graph;
+-	struct q6apm *apm = graph->apm;
+ 
+-	/* A queued data/event callback may still use graph and its client context. */
+-	gpr_free_port_sync(graph->port);
+-	audioreach_graph_free_buf(graph);
+ 	graph->ar_graph = NULL;
+ 	kref_put(&ar_graph->refcount, q6apm_put_audioreach_graph);
++	gpr_free_port(graph->port);
+ 	kfree(graph);
+ 
+-	return READ_ONCE(apm->topology_uncertain) ? -EUCLEAN : 0;
++	return 0;
+ }
+ EXPORT_SYMBOL_GPL(q6apm_graph_close);
+ 
+@@ -882,22 +1116,14 @@ EXPORT_SYMBOL_GPL(q6apm_graph_start);
+ int q6apm_graph_stop(struct q6apm_graph *graph)
+ {
+ 	struct audioreach_graph *ar_graph = graph->ar_graph;
+-	int ret;
+ 
+ 	if (ar_graph->start_count == 0)
+ 		return 0;
+ 
+-	if (ar_graph->start_count > 1) {
+-		ar_graph->start_count--;
++	if (--ar_graph->start_count > 0)
+ 		return 0;
+-	}
+ 
+-	ret = audioreach_graph_mgmt_cmd(ar_graph, APM_CMD_GRAPH_STOP);
+-	if (ret)
+-		WRITE_ONCE(graph->apm->topology_uncertain, true);
+-	else
+-		ar_graph->start_count = 0;
+-	return ret;
++	return audioreach_graph_mgmt_cmd(ar_graph, APM_CMD_GRAPH_STOP);
+ }
+ EXPORT_SYMBOL_GPL(q6apm_graph_stop);
+ 
+@@ -920,10 +1146,264 @@ static void q6apm_audio_remove(struct snd_soc_component *component)
+ 
+ #define APM_AUDIO_DRV_NAME "q6apm-audio"
+ 
++static const char * const q6apm_voice_vsid_texts[] = {
++	"Voice1", "Voice2", "Loopback1", "Loopback2",
++};
++
++static SOC_ENUM_SINGLE_EXT_DECL(q6apm_voice_vsid_enum, q6apm_voice_vsid_texts);
++
++static int q6apm_voice_vsid_get(struct snd_kcontrol *kcontrol,
++				struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct q6apm *apm = dev_get_drvdata(c->dev);
++
++	ucontrol->value.enumerated.item[0] = apm->voice_vsid_idx;
++
++	return 0;
++}
++
++static int q6apm_voice_vsid_put(struct snd_kcontrol *kcontrol,
++				struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct q6apm *apm = dev_get_drvdata(c->dev);
++	unsigned int idx = ucontrol->value.enumerated.item[0];
++	int ret = 0;
++
++	if (idx >= ARRAY_SIZE(q6apm_voice_vsids))
++		return -EINVAL;
++
++	mutex_lock(&apm->voice_lock);
++	if (apm->voice_open_count)
++		ret = -EBUSY;
++	else if (apm->voice_vsid_idx != idx) {
++		apm->voice_vsid_idx = idx;
++		ret = 1;
++	}
++	mutex_unlock(&apm->voice_lock);
++
++	return ret;
++}
++
++static const struct snd_kcontrol_new q6apm_controls[] = {
++	SOC_ENUM_EXT("Voice VSID", q6apm_voice_vsid_enum,
++		     q6apm_voice_vsid_get, q6apm_voice_vsid_put),
++};
++
++/* Right-slot gates, one per playback front end (struct q6apm_slot). */
++static struct q6apm_slot *q6apm_slot_find(struct q6apm *apm, int graph_id)
++{
++	struct q6apm_slot *slot;
++
++	list_for_each_entry(slot, &apm->slot_list, node)
++		if (slot->graph_id == graph_id)
++			return slot;
++
++	return NULL;
++}
++
++static void q6apm_slot_notify(struct q6apm_slot *slot)
++{
++	if (slot->kctl)
++		snd_ctl_notify(slot->card, SNDRV_CTL_EVENT_MASK_VALUE, &slot->kctl->id);
++}
++
++static int q6apm_slot_get(struct snd_kcontrol *kcontrol,
++			  struct snd_ctl_elem_value *ucontrol)
++{
++	struct q6apm_slot *slot = (struct q6apm_slot *)kcontrol->private_value;
++
++	ucontrol->value.integer.value[0] = slot->on;
++
++	return 0;
++}
++
++/*
++ * The gate moves only while its stream is open. A voice RX stream must also
++ * be running, and is written on the spot: a value set before a call can
++ * then never ride into its first buffer, and the control never reports a
++ * route the wire does not carry. Any other stream may be set between open
++ * and prepare, where the value waits for prepare to write it. The DSP's
++ * answer is the return value - a refused table leaves the control where it
++ * was.
++ */
++static int q6apm_slot_put(struct snd_kcontrol *kcontrol,
++			  struct snd_ctl_elem_value *ucontrol)
++{
++	struct q6apm_slot *slot = (struct q6apm_slot *)kcontrol->private_value;
++	struct q6apm *apm = slot->apm;
++	struct audioreach_graph *graph;
++	bool on = !!ucontrol->value.integer.value[0];
++	int ret = 0;
++
++	mutex_lock(&apm->slot_lock);
++	if (on == slot->on)
++		goto out;
++
++	mutex_lock(&apm->lock);
++	graph = idr_find(&apm->graph_idr, slot->graph_id);
++	if (graph && !kref_get_unless_zero(&graph->refcount))
++		graph = NULL;
++	mutex_unlock(&apm->lock);
++
++	if (!graph) {
++		ret = -EBUSY;
++		goto out;
++	}
++
++	if (graph->start_count && slot->gated)
++		ret = audioreach_set_right_slot(apm, graph->info, on);
++	else if (graph->start_count || slot->voice)
++		ret = -EBUSY;
++
++	kref_put(&graph->refcount, q6apm_put_audioreach_graph);
++
++	if (!ret) {
++		slot->on = on;
++		ret = 1;
++	}
++out:
++	mutex_unlock(&apm->slot_lock);
++
++	return ret;
++}
++
++int q6apm_slot_add(struct snd_soc_component *component, int graph_id,
++		   const char *link_name)
++{
++	struct q6apm *apm = dev_get_drvdata(component->dev);
++	struct snd_kcontrol_new kc = {
++		.iface = SNDRV_CTL_ELEM_IFACE_MIXER,
++		.info = snd_soc_info_bool_ext,
++		.get = q6apm_slot_get,
++		.put = q6apm_slot_put,
++	};
++	struct audioreach_graph_info *info;
++	struct q6apm_slot *slot;
++	char *name;
++	int ret;
++
++	mutex_lock(&apm->lock);
++	info = idr_find(&apm->graph_info_idr, graph_id);
++	mutex_unlock(&apm->lock);
++	if (!info)
++		return 0;
++
++	slot = devm_kzalloc(apm->dev, sizeof(*slot), GFP_KERNEL);
++	if (!slot)
++		return -ENOMEM;
++
++	name = kasprintf(GFP_KERNEL, "%s Right Slot Switch", link_name);
++	if (!name)
++		return -ENOMEM;
++
++	slot->apm = apm;
++	slot->card = component->card->snd_card;
++	slot->graph_id = graph_id;
++	slot->voice = q6apm_info_is_voice(info, SNDRV_PCM_STREAM_PLAYBACK);
++	slot->dflt = !slot->voice;
++	slot->on = slot->dflt;
++
++	kc.name = name;
++	kc.private_value = (unsigned long)slot;
++	ret = snd_soc_add_component_controls(component, &kc, 1);
++	if (!ret) {
++		slot->kctl = snd_soc_card_get_kcontrol(component->card, name);
++		mutex_lock(&apm->slot_lock);
++		list_add_tail(&slot->node, &apm->slot_list);
++		mutex_unlock(&apm->slot_lock);
++	}
++	kfree(name);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6apm_slot_add);
++
++/*
++ * Before the graph is prepared: the converter is written with the gate, so
++ * the first buffer already carries it. A voice RX stream goes to its
++ * default - closed - on every prepare; any other stream keeps what was set
++ * on it since it opened. A stream without a stereo FL/FR output has no
++ * right slot to gate; a voice RX stream shaped that way is refused rather
++ * than started open.
++ */
++int q6apm_graph_slot_prepare(struct q6apm_graph *graph, int dir,
++			     const struct audioreach_module_config *cfg)
++{
++	struct q6apm *apm = graph->apm;
++	struct q6apm_slot *slot;
++	bool changed = false;
++	int ret = 0;
++
++	if (dir != SNDRV_PCM_STREAM_PLAYBACK)
++		return 0;
++
++	mutex_lock(&apm->slot_lock);
++	slot = q6apm_slot_find(apm, graph->id);
++	if (!slot)
++		goto out;
++
++	if (slot->voice) {
++		changed = slot->on != slot->dflt;
++		slot->on = slot->dflt;
++	}
++	slot->gated = cfg->num_channels == 2 &&
++		      cfg->channel_map[0] == PCM_CHANNEL_FL &&
++		      cfg->channel_map[1] == PCM_CHANNEL_FR;
++
++	if (slot->gated)
++		ret = audioreach_set_right_slot(apm, graph->info, slot->on);
++	if (ret == -ENOENT && !slot->voice) {
++		/* no converter in this graph: nothing to gate */
++		slot->gated = false;
++		ret = 0;
++	} else if (!slot->gated && slot->voice) {
++		ret = -EINVAL;
++	}
++out:
++	mutex_unlock(&apm->slot_lock);
++	if (changed)
++		q6apm_slot_notify(slot);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6apm_graph_slot_prepare);
++
++/*
++ * The stream is closing: a gate whose default is closed is shut on the wire
++ * first, then the control returns to its default for the next stream.
++ */
++void q6apm_graph_slot_close(struct q6apm_graph *graph, int dir)
++{
++	struct q6apm *apm = graph->apm;
++	struct q6apm_slot *slot;
++	bool changed = false;
++
++	if (dir != SNDRV_PCM_STREAM_PLAYBACK)
++		return;
++
++	mutex_lock(&apm->slot_lock);
++	slot = q6apm_slot_find(apm, graph->id);
++	if (slot) {
++		changed = slot->on != slot->dflt;
++		if (changed && slot->gated && !slot->dflt)
++			audioreach_set_right_slot(apm, graph->info, slot->dflt);
++		slot->on = slot->dflt;
++		slot->gated = false;
++	}
++	mutex_unlock(&apm->slot_lock);
++	if (changed)
++		q6apm_slot_notify(slot);
++}
++EXPORT_SYMBOL_GPL(q6apm_graph_slot_close);
++
+ static const struct snd_soc_component_driver q6apm_audio_component = {
+ 	.name		= APM_AUDIO_DRV_NAME,
+ 	.probe		= q6apm_audio_probe,
+ 	.remove		= q6apm_audio_remove,
++	.controls	= q6apm_controls,
++	.num_controls	= ARRAY_SIZE(q6apm_controls),
+ 	.remove_order   = SND_SOC_COMP_ORDER_LAST,
+ };
+ 
+@@ -940,7 +1420,10 @@ static int apm_probe(gpr_device_t *gdev)
+ 	dev_set_drvdata(dev, apm);
+ 
+ 	mutex_init(&apm->lock);
+-	mutex_init(&apm->graph_lock);
++	mutex_init(&apm->voice_lock);
++	mutex_init(&apm->slot_lock);
++	INIT_LIST_HEAD(&apm->slot_list);
++	mutex_init(&apm->vcal.lock);
+ 	apm->dev = dev;
+ 	apm->gdev = gdev;
+ 	init_waitqueue_head(&apm->wait);
+@@ -996,14 +1479,10 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+ 	const struct gpr_hdr *hdr = &data->hdr;
+ 	int graph_id, is_pos_buf;
+ 
+-	if (!apm)
+-		return -ENODEV;
+ 	result = data->payload;
+ 
+ 	switch (hdr->opcode) {
+ 	case APM_CMD_RSP_GET_SPF_STATE:
+-		if (!data->payload || data->payload_size < (int)sizeof(u32))
+-			break;
+ 		apm->result.opcode = hdr->opcode;
+ 		apm->result.status = 0;
+ 		/* First word of result it state */
+@@ -1011,14 +1490,8 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+ 		wake_up(&apm->wait);
+ 		break;
+ 	case GPR_BASIC_RSP_RESULT:
+-		if (!data->payload || data->payload_size < (int)sizeof(*result))
+-			break;
+ 		switch (result->opcode) {
+ 		case APM_CMD_SHARED_MEM_MAP_REGIONS:
+-			/* Successful MAP completes only with the response carrying its handle. */
+-			if (!result->status)
+-				break;
+-			fallthrough;
+ 		case APM_CMD_GRAPH_START:
+ 		case APM_CMD_GRAPH_OPEN:
+ 		case APM_CMD_GRAPH_PREPARE:
+@@ -1026,8 +1499,6 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+ 		case APM_CMD_GRAPH_FLUSH:
+ 		case APM_CMD_GRAPH_STOP:
+ 		case APM_CMD_SET_CFG:
+-		case APM_CMD_REGISTER_CFG:
+-		case APM_CMD_DEREGISTER_CFG:
+ 			apm->result.opcode = result->opcode;
+ 			apm->result.status = result->status;
+ 			if (result->status)
+@@ -1036,21 +1507,26 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+ 			wake_up(&apm->wait);
+ 			break;
+ 		case APM_CMD_SHARED_MEM_UNMAP_REGIONS:
+-			apm->result.opcode = result->opcode;
+-			apm->result.status = result->status;
+-			graph_id = hdr->token & APM_MMAP_TOKEN_GID_MASK;
+-			is_pos_buf = hdr->token & APM_MMAP_TOKEN_MAP_TYPE_POS_BUF;
+-			info = idr_find(&apm->graph_info_idr, graph_id);
+-			if (!result->status && info) {
+-				if (is_pos_buf)
+-					info->pos_buf_mem_map_handle = 0;
+-				else
+-					info->mem_map_handle = 0;
+-			} else {
+-				WRITE_ONCE(apm->topology_uncertain, true);
+-				if (!info)
+-					apm->result.status = EINVAL;
++			if (hdr->token & APM_MMAP_TOKEN_MAP_TYPE_CAL) {
++				unsigned int slot = !!(hdr->token & APM_MMAP_TOKEN_CAL_SLOT);
++
++				apm->vcal.tbl[slot].mem_map_handle = 0;
++				apm->result.opcode = result->opcode;
++				apm->result.status = result->status;
++				wake_up(&apm->wait);
++				break;
+ 			}
++			apm->result.opcode = hdr->opcode;
++			apm->result.status = 0;
++			rsp = data->payload;
++
++			info = idr_find(&apm->graph_info_idr, hdr->token);
++			if (info)
++				info->mem_map_handle = 0;
++			else
++				dev_err(dev, "Error (%d) Processing 0x%08x cmd\n", result->status,
++					result->opcode);
++
+ 			wake_up(&apm->wait);
+ 			break;
+ 		default:
+@@ -1058,24 +1534,28 @@ static int apm_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+ 		}
+ 		break;
+ 	case APM_CMD_RSP_SHARED_MEM_MAP_REGIONS:
+-		if (!data->payload || data->payload_size < (int)sizeof(*rsp))
+-			break;
+ 		apm->result.opcode = hdr->opcode;
+ 		apm->result.status = 0;
+ 		rsp = data->payload;
++		if (hdr->token & APM_MMAP_TOKEN_MAP_TYPE_CAL) {
++			unsigned int slot = !!(hdr->token & APM_MMAP_TOKEN_CAL_SLOT);
++
++			apm->vcal.tbl[slot].mem_map_handle = rsp->mem_map_handle;
++			wake_up(&apm->wait);
++			break;
++		}
+ 		graph_id = hdr->token & APM_MMAP_TOKEN_GID_MASK;
+ 		is_pos_buf = hdr->token & APM_MMAP_TOKEN_MAP_TYPE_POS_BUF;
+ 
+ 		info = idr_find(&apm->graph_info_idr, graph_id);
+-		if (info && rsp->mem_map_handle) {
++		if (info) {
+ 			if (is_pos_buf)
+ 				info->pos_buf_mem_map_handle = rsp->mem_map_handle;
+ 			else
+ 				info->mem_map_handle = rsp->mem_map_handle;
+ 		} else {
+-			apm->result.status = EINVAL;
+-			dev_err(dev, "Invalid map response handle %#x for graph %d\n",
+-				rsp->mem_map_handle, graph_id);
++			dev_err(dev, "Error (%d) Processing 0x%08x cmd\n", result->status,
++				result->opcode);
+ 		}
+ 
+ 		wake_up(&apm->wait);
+diff --git a/sound/soc/qcom/qdsp6/q6apm.h b/sound/soc/qcom/qdsp6/q6apm.h
+index 7b67f0e02768d5f45631c77592d60c38d55c39a6..c9926afb24e42d5547cf12e2f0837bd514cece73 100644
+--- a/sound/soc/qcom/qdsp6/q6apm.h
++++ b/sound/soc/qcom/qdsp6/q6apm.h
+@@ -50,6 +50,51 @@
+ #define APM_LAST_BUFFER_FLAG			BIT(30)
+ #define NO_TIMESTAMP				0xFF00
+ 
++#define Q6APM_VCAL_MAX_TABLES	2
++
++/*
++ * One VCPM persistent-calibration table: its firmware, its own coherent
++ * buffer and mapping handle, and the wire evidence for the register and
++ * deregister commands. Ownership is explicit so every failure path knows
++ * exactly what it must undo.
++ */
++struct q6apm_vcal_table {
++	const struct q6apm_vcal_fw *fw;
++	void *virt;
++	dma_addr_t phys;
++	size_t size;			/* the wrapped table */
++	uint32_t payload_size;		/* the plain table, what is registered */
++	uint32_t sg_id;
++	long long sid;			/* SMMU stream id, or -1 */
++	uint32_t mem_map_handle;
++	uint8_t sha256[32];
++
++	bool allocated;
++	bool mapped;
++	bool registered;
++	bool deregistered;
++
++	unsigned int seq;
++	int build_rc;
++	int map_rc;
++	int send_rc;
++	int wrapper_rc;
++	bool send_called;
++	bool wait_completed;
++	bool response_seen;
++	uint32_t acknowledged_opcode;
++	bool raw_dsp_status_valid;
++	uint32_t raw_dsp_status;
++};
++
++struct q6apm_vcal {
++	struct mutex lock;
++	bool in_flight;
++	unsigned int ntables;
++	struct q6apm_graph *graph;
++	struct q6apm_vcal_table tbl[Q6APM_VCAL_MAX_TABLES];
++};
++
+ struct q6apm {
+ 	struct device *dev;
+ 	gpr_port_t *port;
+@@ -58,19 +103,34 @@ struct q6apm {
+ 	wait_queue_head_t wait;
+ 	struct gpr_ibasic_rsp_result_t result;
+ 
+-	/* Serialize graph creation until the DSP has completed GRAPH_OPEN. */
+-	struct mutex graph_lock;
++	struct mutex cmd_lock;
+ 	struct mutex lock;
+ 	uint32_t state;
+ 
++	/*
++	 * Voice-call session state for hostless (mailbox) graphs. One call
++	 * system-wide: the VSID selected by the "Voice VSID" control is
++	 * latched on the first voice open and control writes are refused
++	 * while any voice graph is open.
++	 */
++	struct mutex voice_lock;
++	unsigned int voice_open_count;
++	uint32_t voice_vsid_idx;
++	uint32_t voice_vsid;
++
++	/* VCPM per-subgraph persistent calibration (q6apm-vcpm-cal.c) */
++	struct q6apm_vcal vcal;
++
+ 	struct list_head widget_list;
+ 	struct idr graph_idr;
+ 	struct idr graph_info_idr;
+ 	struct idr sub_graphs_idr;
+ 	struct idr containers_idr;
+ 	struct idr modules_idr;
+-	const void *hostless_owner; /* Protected by graph_lock. */
+-	bool topology_uncertain; /* Sticky until APM reinitialization after a DSP failure. */
++
++	/* one right-slot gate per playback front end, q6apm_graph_slot_prepare() */
++	struct mutex slot_lock;
++	struct list_head slot_list;
+ };
+ 
+ struct audio_buffer {
+@@ -85,6 +145,18 @@ struct audioreach_graph_data {
+ 	atomic_t hw_ptr;
+ };
+ 
++/*
++ * What the DSP answered to this graph's GRAPH_OPEN, recorded as it arrives:
++ * the open is issued from paths that discard their return value, and later
++ * opens may need to know whether this graph is genuinely open on the DSP.
++ */
++struct audioreach_graph_cmd_result {
++	bool seen;
++	int rc;
++	uint32_t opcode;
++	uint32_t status;
++};
++
+ struct audioreach_graph {
+ 	struct audioreach_graph_info *info;
+ 	uint32_t id;
+@@ -94,6 +166,14 @@ struct audioreach_graph {
+ 	void *graph;
+ 	struct kref refcount;
+ 	struct q6apm *apm;
++	struct audioreach_graph_cmd_result open_result;
++	/*
++	 * The backend graph this (voice RX) graph opened in its own
++	 * GRAPH_OPEN. Registered in graph_idr under the backend's id so the
++	 * backend DAI takes a reference instead of opening; this graph holds
++	 * the initial reference and drops it when it closes.
++	 */
++	struct audioreach_graph *adopted;
+ };
+ 
+ typedef void (*q6apm_cb) (uint32_t opcode, uint32_t token,
+@@ -150,7 +230,7 @@ int q6apm_alloc_fragments(struct q6apm_graph *graph,
+ int q6apm_free_fragments(struct q6apm_graph *graph, unsigned int dir);
+ int q6apm_unmap_memory_fixed_region(struct device *dev, unsigned int graph_id);
+ /* Helpers */
+-int q6apm_send_cmd_sync(struct q6apm *apm, struct gpr_pkt *pkt,
++int q6apm_send_cmd_sync(struct q6apm *apm, const struct gpr_pkt *pkt,
+ 			uint32_t rsp_opcode);
+ 
+ /* Callback for graph specific */
+@@ -165,8 +245,44 @@ int q6apm_set_real_module_id(struct device *dev, struct q6apm_graph *graph, uint
+ int q6apm_get_hw_pointer(struct q6apm_graph *graph, int dir);
+ bool q6apm_is_graph_in_push_pull_mode(struct q6apm_graph *graph);
+ bool q6apm_is_graph_in_push_pull_mode_from_id(struct device *dev, unsigned int graph_id, int dir);
++bool q6apm_is_voice_graph(struct q6apm_graph *graph, int dir);
++bool q6apm_is_voice_graph_from_id(struct device *dev, unsigned int graph_id, int dir);
++int q6apm_voice_acquire(struct device *dev, uint32_t *vsid);
++void q6apm_voice_release(struct device *dev);
+ int q6apm_push_pull_config(struct q6apm_graph *graph, phys_addr_t bphys,
+ 			   phys_addr_t pphys, uint32_t size);
+ 
+ int q6apm_register_watermark_event(struct q6apm_graph *graph, int watermark_bytes, int num_levels);
++
++/*
++ * A playback front end's right-slot gate, "<link> Right Slot Switch". The
++ * value lives here; the stream's media format converter is written to match
++ * it at prepare and on a live change, and the gate returns to its default
++ * whenever the stream closes. A voice RX front end defaults to closed - the
++ * earpiece - and is put back there on every prepare, so a call starts and
++ * ends with the right slot at digital zero whatever userspace did last; its
++ * switch only moves while the stream runs.
++ */
++struct q6apm_slot {
++	struct list_head node;
++	struct q6apm *apm;
++	struct snd_card *card;
++	struct snd_kcontrol *kctl;
++	int graph_id;
++	bool voice;
++	bool dflt;
++	bool on;
++	bool gated;
++};
++
++int q6apm_slot_add(struct snd_soc_component *component, int graph_id, const char *link_name);
++int q6apm_graph_slot_prepare(struct q6apm_graph *graph, int dir,
++			     const struct audioreach_module_config *cfg);
++void q6apm_graph_slot_close(struct q6apm_graph *graph, int dir);
++/* VCPM per-subgraph persistent calibration */
++int q6apm_map_cal_region(struct q6apm *apm, unsigned int slot, u64 dsp_addr,
++			 size_t sz, uint32_t *handle);
++int q6apm_unmap_cal_region(struct q6apm *apm, unsigned int slot, uint32_t handle);
++int q6apm_voice_cal_register(struct q6apm_graph *graph, long long sid);
++void q6apm_voice_cal_deregister(struct q6apm_graph *graph);
+ #endif /* __APM_GRAPH_ */
+diff --git a/sound/soc/qcom/qdsp6/topology.c b/sound/soc/qcom/qdsp6/topology.c
+index fd1f5edd8dd06a2457bed100ef4721aa62093e61..6cf5a7e9eccc9d040fae7f38d00098a07d63f7ac 100644
+--- a/sound/soc/qcom/qdsp6/topology.c
++++ b/sound/soc/qcom/qdsp6/topology.c
+@@ -312,37 +312,22 @@ audioreach_get_module_priv_data(const struct snd_soc_tplg_private *private)
+ 
+ 	for (sz = 0; sz < le32_to_cpu(private->size); ) {
+ 		const struct snd_soc_tplg_vendor_array *mod_array;
+-		u32 array_size;
+ 
+ 		mod_array = (struct snd_soc_tplg_vendor_array *)((u8 *)private->array + sz);
+-		array_size = le32_to_cpu(mod_array->size);
+-
+ 		if (le32_to_cpu(mod_array->type) == SND_SOC_AR_TPLG_MODULE_CFG_TYPE) {
+ 			struct audioreach_module_priv_data *pdata;
+-			u32 nwords;
+-
+-			/* size is the byte count of the __le32 data[] */
+-			nwords = array_size / sizeof(__le32);
+-
+-			/* the blob must lie within the private data */
+-			if (sizeof(*pdata) + (u64)array_size >
+-			    le32_to_cpu(private->size) - sz)
+-				return ERR_PTR(-EINVAL);
+ 
+-			pdata = kzalloc_flex(*pdata, data, nwords);
++			pdata = kzalloc_flex(*pdata, data,
++					     le32_to_cpu(mod_array->size));
+ 			if (!pdata)
+ 				return ERR_PTR(-ENOMEM);
+ 
+-			memcpy(pdata, ((u8 *)private->data + sz),
+-			       struct_size(pdata, data, nwords));
++			memcpy(pdata, ((u8 *)private->data + sz), struct_size(pdata, data,
++						le32_to_cpu(mod_array->size)));
+ 			return pdata;
+ 		}
+ 
+-		/* a zero size would never advance the walk */
+-		if (!array_size)
+-			return ERR_PTR(-EINVAL);
+-
+-		sz = sz + array_size;
++		sz = sz + le32_to_cpu(mod_array->size);
+ 	}
+ 
+ 	return NULL;
+@@ -588,7 +573,7 @@ static struct audioreach_module *audioreach_parse_common_tokens(struct q6apm *ap
+ 		mod->max_ip_port = max_ip_port;
+ 		mod->max_op_port = max_op_port;
+ 		mod->src_mod_inst_id = src_mod_inst_id;
+-		for (pn = 0; pn < AR_MAX_MOD_LINKS; pn++) {
++		for (pn = 0; pn < mod->max_op_port; pn++) {
+ 			if (src_mod_op_port_id[pn] && dst_mod_inst_id[pn] &&
+ 			    dst_mod_ip_port_id[pn]) {
+ 				mod->src_mod_op_port_id[id] = src_mod_op_port_id[pn];
+@@ -626,12 +611,6 @@ static int audioreach_widget_load_module_common(struct snd_soc_component *compon
+ 		return mod ? PTR_ERR(mod) : -ENODEV;
+ 
+ 	mod->data = audioreach_get_module_priv_data(&tplg_w->priv);
+-	if (IS_ERR(mod->data)) {
+-		int rc = PTR_ERR(mod->data);
+-
+-		mod->data = NULL;
+-		return rc;
+-	}
+ 
+ 	dobj = &w->dobj;
+ 	dobj->private = mod;
+@@ -933,6 +912,14 @@ static int audioreach_widget_load_buffer(struct snd_soc_component *component,
+ 	case MODULE_ID_DISPLAY_PORT_SINK:
+ 		audioreach_widget_dp_module_load(mod, mod_array);
+ 		break;
++	case MODULE_ID_MAILBOX_RX:
++	case MODULE_ID_MAILBOX_TX:
++		/*
++		 * Voice chain heads: carried as aif widgets so the FE stream
++		 * attaches by stream_name; configured by VCPM, so there is
++		 * nothing to parse beyond the common tokens.
++		 */
++		break;
+ 	default:
+ 		return -EINVAL;
+ 	}
+@@ -1206,7 +1193,18 @@ static int audioreach_route_unload(struct snd_soc_component *scomp,
+ 
+ static int audioreach_tplg_complete(struct snd_soc_component *component)
+ {
+-	/* TBD */
++	struct snd_soc_pcm_runtime *rtd;
++	int ret;
++
++	/* one right-slot gate per playback front end */
++	for_each_card_rtds(component->card, rtd) {
++		if (!rtd->dai_link->dynamic || rtd->dai_link->capture_only)
++			continue;
++		ret = q6apm_slot_add(component, rtd->dai_link->id, rtd->dai_link->name);
++		if (ret)
++			return ret;
++	}
++
+ 	return 0;
+ }
+ 

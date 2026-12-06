@@ -1,0 +1,165 @@
+diff --git a/drivers/soc/qcom/rpmh-internal.h b/drivers/soc/qcom/rpmh-internal.h
+--- a/drivers/soc/qcom/rpmh-internal.h
++++ b/drivers/soc/qcom/rpmh-internal.h
+@@ -98,6 +98,7 @@
+  * @tcs_base:           Start address of the TCS registers in this controller.
+  * @id:                 Instance id in the controller (Direct Resource Voter).
+  * @num_tcs:            Number of TCSes in this DRV.
++ * @irq:                Linux IRQ for TCS completions.
+  * @rsc_pm:             CPU PM notifier for controller.
+  *                      Used when solver mode is not present.
+  * @cpus_in_pm:         Number of CPUs not in idle power collapse.
+@@ -114,6 +115,7 @@
+  *                      cache_lock.
+  * @tcs_wait:           Wait queue used to wait for @tcs_in_use to free up a
+  *                      slot
++ * @tcs_wait_reported:  A prolonged wait was reported for this DRV.
+  * @client:             Handle to the DRV's client.
+  * @dev:                RSC device.
+  */
+@@ -123,6 +125,7 @@
+ 	void __iomem *tcs_base;
+ 	int id;
+ 	int num_tcs;
++	int irq;
+ 	struct notifier_block rsc_pm;
+ 	struct notifier_block genpd_nb;
+ 	atomic_t cpus_in_pm;
+@@ -130,6 +133,7 @@
+ 	DECLARE_BITMAP(tcs_in_use, MAX_TCS_NR);
+ 	spinlock_t lock;
+ 	wait_queue_head_t tcs_wait;
++	bool tcs_wait_reported;
+ 	struct rpmh_ctrlr client;
+ 	struct device *dev;
+ 	struct rsc_ver ver;
+diff --git a/drivers/soc/qcom/rpmh-rsc.c b/drivers/soc/qcom/rpmh-rsc.c
+--- a/drivers/soc/qcom/rpmh-rsc.c
++++ b/drivers/soc/qcom/rpmh-rsc.c
+@@ -12,6 +12,7 @@
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
++#include <linux/irq.h>
+ #include <linux/kernel.h>
+ #include <linux/ktime.h>
+ #include <linux/list.h>
+@@ -81,6 +82,8 @@
+ #define RSC_DRV_CTL_TCS_DATA_LO		0x40
+ #define RSC_DRV_CTL_TCS_DATA_LO_MASK	0xFFFFFFFF
+ #define RSC_DRV_CTL_TCS_DATA_SIZE	32
++
++#define TCS_WAIT_REPORT_MS		1000
+ 
+ #define TCS_AMC_MODE_ENABLE		BIT(16)
+ #define TCS_AMC_MODE_TRIGGER		BIT(24)
+@@ -626,6 +629,48 @@
+ 	return find_free_tcs(tcs);
+ }
+ 
++/*
++ * Report the first prolonged slot wait on each controller. Snapshot software
++ * ownership under drv->lock, then sample hardware without holding that lock.
++ * Completions can race with the register reads, so report the raw status.
++ */
++static void report_tcs_wait(struct rsc_drv *drv, const struct tcs_group *tcs,
++			   const struct tcs_request *msg, unsigned long in_use)
++{
++	u32 status = readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]);
++	u32 enabled = readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_ENABLE]);
++	bool pending;
++	int ret, i, j;
++
++	ret = irq_get_irqchip_state(drv->irq, IRQCHIP_STATE_PENDING, &pending);
++	dev_warn(drv->dev,
++		 "TCS wait exceeded %u ms: group=%#x in-use=%#lx irq=%d irq-status=%#x irq-enable=%#x gic-pending=%d\n",
++		 TCS_WAIT_REPORT_MS, tcs->mask, in_use, drv->irq,
++		 status, enabled, ret ? ret : pending);
++
++	for (i = 0; i < msg->num_cmds; i++)
++		dev_warn(drv->dev, "waiting cmd=%d addr=%#x\n", i, msg->cmds[i].addr);
++
++	for_each_set_bit(i, &in_use, MAX_TCS_NR) {
++		u32 control = read_tcs_reg(drv, drv->regs[RSC_DRV_CONTROL], i);
++		u32 tcs_status = read_tcs_reg(drv, drv->regs[RSC_DRV_STATUS], i);
++		unsigned long commands;
++
++		commands = read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], i);
++		dev_warn(drv->dev, "TCS=%d control=%#x status=%#x commands=%#lx\n",
++			 i, control, tcs_status, commands);
++
++		for_each_set_bit(j, &commands, tcs->ncpt) {
++			u32 addr = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_ADDR], i, j);
++			u32 msgid = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_MSGID], i, j);
++			u32 cmd_status = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_STATUS], i, j);
++
++			dev_warn(drv->dev, "TCS=%d cmd=%d addr=%#x msgid=%#x status=%#x\n",
++				 i, j, addr, msgid, cmd_status);
++		}
++	}
++}
++
+ /**
+  * rpmh_rsc_send_data() - Write / trigger active-only message.
+  * @drv: The controller.
+@@ -651,6 +696,7 @@
+ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
+ {
+ 	struct tcs_group *tcs;
++	unsigned long in_use;
+ 	int tcs_id;
+ 
+ 	might_sleep();
+@@ -661,7 +707,18 @@
+ 
+ 	spin_lock_irq(&drv->lock);
+ 
+-	/* Wait forever for a free tcs. It better be there eventually! */
++	if (!drv->tcs_wait_reported &&
++	    !wait_event_lock_irq_timeout(drv->tcs_wait,
++					 (tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
++					 drv->lock, msecs_to_jiffies(TCS_WAIT_REPORT_MS)) &&
++	    !drv->tcs_wait_reported) {
++		drv->tcs_wait_reported = true;
++		in_use = drv->tcs_in_use[0];
++		spin_unlock_irq(&drv->lock);
++		report_tcs_wait(drv, tcs, msg, in_use);
++		spin_lock_irq(&drv->lock);
++	}
++
+ 	wait_event_lock_irq(drv->tcs_wait,
+ 			    (tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
+ 			    drv->lock);
+@@ -677,17 +734,16 @@
+ 		write_tcs_reg_sync(drv, drv->regs[RSC_DRV_CMD_ENABLE], tcs_id, 0);
+ 		enable_tcs_irq(drv, tcs_id, true);
+ 	}
+-	spin_unlock_irq(&drv->lock);
+-
+ 	/*
+-	 * These two can be done after the lock is released because:
+-	 * - We marked "tcs_in_use" under lock.
+-	 * - Once "tcs_in_use" has been marked nobody else could be writing
+-	 *   to these registers until the interrupt goes off.
+-	 * - The interrupt can't go off until we trigger w/ the last line
+-	 *   of __tcs_set_trigger() below.
++	 * Conflict checks by other submitters inspect CMD_ENABLE and the
++	 * address registers. Publish them while holding the same lock as
++	 * the check, including when a wake TCS is borrowed.
+ 	 */
+ 	__tcs_buffer_write(drv, tcs_id, 0, msg);
++	read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], tcs_id);
++	spin_unlock_irq(&drv->lock);
++
++	/* The slot remains busy until the triggered transfer completes. */
+ 	__tcs_set_trigger(drv, tcs_id, true);
+ 
+ 	return 0;
+@@ -1108,6 +1164,7 @@
+ 	if (irq < 0)
+ 		return irq;
+ 
++	drv->irq = irq;
+ 	ret = devm_request_irq(&pdev->dev, irq, tcs_tx_done,
+ 			       IRQF_TRIGGER_HIGH | IRQF_NO_SUSPEND,
+ 			       drv->name, drv);

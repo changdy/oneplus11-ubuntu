@@ -1,0 +1,243 @@
+--- a/drivers/nfc/nxp-nci/core.c
++++ b/drivers/nfc/nxp-nci/core.c
+@@ -167,13 +167,14 @@
+ 
+ 	nci_set_parent_dev(info->ndev, pdev);
+ 	nci_set_drvdata(info->ndev, info);
++	/* The transport must be ready before userspace can open the device. */
++	*ndev = info->ndev;
+ 	r = nci_register_device(info->ndev);
+ 	if (r < 0) {
++		*ndev = NULL;
+ 		nci_free_device(info->ndev);
+ 		return r;
+ 	}
+-
+-	*ndev = info->ndev;
+ 	return r;
+ }
+ EXPORT_SYMBOL(nxp_nci_probe);
+@@ -186,15 +187,17 @@
+ 		nxp_nci_fw_work_complete(info, -ESHUTDOWN);
+ 	cancel_work_sync(&info->fw_info.work);
+ 
++	/* Closing an active NCI device calls nxp_nci_close(), which takes info_lock. */
++	nci_unregister_device(ndev);
+ 	mutex_lock(&info->info_lock);
+ 
+ 	if (info->phy_ops->set_mode)
+ 		info->phy_ops->set_mode(info->phy_id, NXP_NCI_MODE_COLD);
+ 
+-	nci_unregister_device(ndev);
+-	nci_free_device(ndev);
+-
+ 	mutex_unlock(&info->info_lock);
++	if (info->phy_ops->quiesce)
++		info->phy_ops->quiesce(info->phy_id);
++	nci_free_device(ndev);
+ }
+ EXPORT_SYMBOL(nxp_nci_remove);
+ 
+--- a/drivers/nfc/nxp-nci/i2c.c
++++ b/drivers/nfc/nxp-nci/i2c.c
+@@ -13,6 +13,9 @@
+  */
+ 
+ #include <linux/acpi.h>
++#include <linux/clk.h>
++#include <linux/property.h>
++#include <linux/regulator/consumer.h>
+ #include <linux/delay.h>
+ #include <linux/i2c.h>
+ #include <linux/interrupt.h>
+@@ -37,23 +40,40 @@
+ 	struct gpio_desc *gpiod_en;
+ 	struct gpio_desc *gpiod_fw;
+ 
++	bool irq_enabled;
++	u8 empty_irqs;
+ 	int hard_fault; /*
+ 			 * < 0 if hardware error occurred (e.g. i2c err)
+ 			 * and prevents normal operation.
+ 			 */
+ };
+ 
++static void nxp_nci_i2c_mask_irq(struct nxp_nci_i2c_phy *phy)
++{
++	if (!phy->irq_enabled)
++		return;
++
++	/* The threaded handler takes info_lock, which the mode callback holds. */
++	disable_irq_nosync(phy->i2c_dev->irq);
++	phy->irq_enabled = false;
++}
++
+ static int nxp_nci_i2c_set_mode(void *phy_id,
+ 				    enum nxp_nci_mode mode)
+ {
+ 	struct nxp_nci_i2c_phy *phy = (struct nxp_nci_i2c_phy *) phy_id;
+ 
+-	gpiod_set_value_cansleep(phy->gpiod_fw, (mode == NXP_NCI_MODE_FW) ? 1 : 0);
+-	gpiod_set_value_cansleep(phy->gpiod_en, (mode != NXP_NCI_MODE_COLD) ? 1 : 0);
+-	usleep_range(10000, 15000);
+-
+-	if (mode == NXP_NCI_MODE_COLD)
+-		phy->hard_fault = 0;
++	nxp_nci_i2c_mask_irq(phy);
++	gpiod_set_value_cansleep(phy->gpiod_fw, mode == NXP_NCI_MODE_FW);
++	gpiod_set_value_cansleep(phy->gpiod_en, mode != NXP_NCI_MODE_COLD);
++	usleep_range(20000, 25000);
++	phy->empty_irqs = 0;
++	WRITE_ONCE(phy->hard_fault, 0);
++
++	if (mode != NXP_NCI_MODE_COLD) {
++		phy->irq_enabled = true;
++		enable_irq(phy->i2c_dev->irq);
++	}
+ 
+ 	return 0;
+ }
+@@ -64,8 +84,9 @@
+ 	struct nxp_nci_i2c_phy *phy = phy_id;
+ 	struct i2c_client *client = phy->i2c_dev;
+ 
+-	if (phy->hard_fault != 0)
+-		return phy->hard_fault;
++	r = READ_ONCE(phy->hard_fault);
++	if (r)
++		return r;
+ 
+ 	r = i2c_master_send(client, skb->data, skb->len);
+ 	if (r < 0) {
+@@ -89,9 +110,18 @@
+ 	return r;
+ }
+ 
++static void nxp_nci_i2c_quiesce(void *phy_id)
++{
++	struct nxp_nci_i2c_phy *phy = phy_id;
++
++	/* COLD masks the IRQ. Drain any thread before freeing the NCI device. */
++	synchronize_irq(phy->i2c_dev->irq);
++}
++
+ static const struct nxp_nci_phy_ops i2c_phy_ops = {
+ 	.set_mode = nxp_nci_i2c_set_mode,
+ 	.write = nxp_nci_i2c_write,
++	.quiesce = nxp_nci_i2c_quiesce,
+ };
+ 
+ static int nxp_nci_i2c_fw_read(struct nxp_nci_i2c_phy *phy,
+@@ -211,7 +241,7 @@
+ 
+ 	mutex_lock(&info->info_lock);
+ 
+-	if (phy->hard_fault != 0)
++	if (phy->hard_fault || info->mode == NXP_NCI_MODE_COLD)
+ 		goto exit_irq_handled;
+ 
+ 	switch (info->mode) {
+@@ -226,23 +256,20 @@
+ 		break;
+ 	}
+ 
+-	if (r == -EREMOTEIO) {
+-		phy->hard_fault = r;
+-		if (info->mode == NXP_NCI_MODE_FW)
+-			nxp_nci_fw_recv_frame(phy->ndev, NULL);
+-	}
+-	if (r == -ENXIO) {
+-		/*
+-		 * -ENXIO may occur if the controller has not yet
+-		 * provided data after asserting IRQ.
+-		 */
+-		dev_dbg(&client->dev, "No data available yet\n");
++	/* The controller can assert a level IRQ before the I2C frame is ready. */
++	if (r == -ENXIO && ++phy->empty_irqs < 8) {
++		usleep_range(1000, 2000);
+ 		goto exit_irq_handled;
+ 	}
+ 	if (r < 0) {
+-		nfc_err(&client->dev, "Read failed with error %d\n", r);
++		WRITE_ONCE(phy->hard_fault, r);
++		nxp_nci_i2c_mask_irq(phy);
++		if (info->mode == NXP_NCI_MODE_FW)
++			nxp_nci_fw_recv_frame(phy->ndev, NULL);
++		dev_warn_ratelimited(&client->dev, "IRQ masked after I2C read error %d\n", r);
+ 		goto exit_irq_handled;
+ 	}
++	phy->empty_irqs = 0;
+ 
+ 	switch (info->mode) {
+ 	case NXP_NCI_MODE_NCI:
+@@ -276,6 +303,7 @@
+ {
+ 	struct device *dev = &client->dev;
+ 	struct nxp_nci_i2c_phy *phy;
++	struct clk *ref_clk;
+ 	unsigned long irqflags;
+ 	int r;
+ 
+@@ -308,10 +336,15 @@
+ 		return PTR_ERR(phy->gpiod_fw);
+ 	}
+ 
+-	r = nxp_nci_probe(phy, &client->dev, &i2c_phy_ops,
+-			  NXP_NCI_I2C_MAX_PAYLOAD, &phy->ndev);
+-	if (r < 0)
+-		return r;
++	/* Keep the vendor's 1.8 V rail and reference clock active while bound. */
++	if (device_property_present(dev, "vdd-supply")) {
++		r = devm_regulator_get_enable(dev, "vdd");
++		if (r)
++			return dev_err_probe(dev, r, "Cannot enable NFC vdd\n");
++	}
++	ref_clk = devm_clk_get_optional_enabled(dev, NULL);
++	if (IS_ERR(ref_clk))
++		return dev_err_probe(dev, PTR_ERR(ref_clk), "Cannot enable NFC reference clock\n");
+ 
+ 	/*
+ 	 * ACPI platforms may report incorrect IRQ trigger types
+@@ -330,16 +363,15 @@
+ 			irqflags = IRQF_TRIGGER_RISING;
+ 	}
+ 
+-	r = request_threaded_irq(client->irq, NULL,
+-				 nxp_nci_i2c_irq_thread_fn,
+-				 irqflags | IRQF_ONESHOT,
+-				 NXP_NCI_I2C_DRIVER_NAME, phy);
+-	if (r < 0) {
+-		nfc_err(&client->dev, "Unable to register IRQ handler\n");
+-		nxp_nci_remove(phy->ndev);
+-	}
++	r = devm_request_threaded_irq(dev, client->irq, NULL,
++				     nxp_nci_i2c_irq_thread_fn,
++				     irqflags | IRQF_ONESHOT | IRQF_NO_AUTOEN,
++				     NXP_NCI_I2C_DRIVER_NAME, phy);
++	if (r)
++		return dev_err_probe(dev, r, "Unable to register IRQ handler\n");
+ 
+-	return r;
++	return nxp_nci_probe(phy, dev, &i2c_phy_ops,
++			     NXP_NCI_I2C_MAX_PAYLOAD, &phy->ndev);
+ }
+ 
+ static void nxp_nci_i2c_remove(struct i2c_client *client)
+@@ -347,7 +379,6 @@
+ 	struct nxp_nci_i2c_phy *phy = i2c_get_clientdata(client);
+ 
+ 	nxp_nci_remove(phy->ndev);
+-	free_irq(client->irq, phy);
+ }
+ 
+ static const struct i2c_device_id nxp_nci_i2c_id_table[] = {
+--- a/drivers/nfc/nxp-nci/nxp-nci.h
++++ b/drivers/nfc/nxp-nci/nxp-nci.h
+@@ -31,6 +31,7 @@
+ struct nxp_nci_phy_ops {
+ 	int (*set_mode)(void *id, enum nxp_nci_mode mode);
+ 	int (*write)(void *id, struct sk_buff *skb);
++	void (*quiesce)(void *id);
+ };
+ 
+ struct nxp_nci_fw_info {

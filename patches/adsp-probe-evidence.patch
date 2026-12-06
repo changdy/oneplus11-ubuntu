@@ -1,12 +1,15 @@
 --- a/initramfs/init
 +++ b/initramfs/init
-@@ -84,8 +84,19 @@
+@@ -84,8 +84,22 @@
  
  mount -t configfs configfs /sys/kernel/config
  # Same gadget script as the installed system (salami-device usr/lib/salami/usb-gadget).
 -/bin/salami-usb-gadget
 -ifconfig usb0 192.168.77.2 netmask 255.255.255.0 up
 +/bin/salami-usb-evidence &
++if [ -x /bin/salami-ssc-evidence ]; then
++    /bin/salami-ssc-evidence &
++fi
 +if [ -x /bin/salami-usb-export ]; then
 +    /bin/salami-usb-export &
 +fi

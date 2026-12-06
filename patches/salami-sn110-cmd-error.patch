@@ -1,0 +1,32 @@
+--- a/net/nfc/nci/core.c
++++ b/net/nfc/nci/core.c
+@@ -1612,6 +1612,7 @@
+ {
+ 	struct nci_dev *ndev = container_of(work, struct nci_dev, cmd_work);
+ 	struct sk_buff *skb;
++	int err;
+ 
+ 	pr_debug("cmd_cnt %d\n", atomic_read(&ndev->cmd_cnt));
+ 
+@@ -1630,10 +1631,17 @@
+ 			 nci_opcode_oid(nci_opcode(skb->data)),
+ 			 nci_plen(skb->data));
+ 
+-		nci_send_frame(ndev, skb);
+-
+-		mod_timer(&ndev->cmd_timer,
+-			  jiffies + msecs_to_jiffies(NCI_CMD_TIMEOUT));
++		err = nci_send_frame(ndev, skb);
++		if (err < 0) {
++			/* A command rejected by the transport has no reply to wait for. */
++			atomic_set(&ndev->cmd_cnt, 1);
++			nci_req_cancel(ndev, -err);
++			if (!skb_queue_empty_lockless(&ndev->cmd_q))
++				queue_work(ndev->cmd_wq, &ndev->cmd_work);
++		} else {
++			mod_timer(&ndev->cmd_timer,
++				  jiffies + msecs_to_jiffies(NCI_CMD_TIMEOUT));
++		}
+ 		kcov_remote_stop();
+ 	}
+ }

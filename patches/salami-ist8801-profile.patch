@@ -1,0 +1,14 @@
+--- a/ist8801-hall.c
++++ b/ist8801-hall.c
+@@ -236,9 +236,9 @@
+ 			delta = up_val - down_val;
+ 
+ 		if (delta > IST8801_POSITION_DELTA)
+-			position = SND_PROFILE_RING;	/* slider up */
++			position = SND_PROFILE_SILENT;	/* slider up */
+ 		else if (delta < -IST8801_POSITION_DELTA)
+-			position = SND_PROFILE_SILENT;	/* slider down */
++			position = SND_PROFILE_RING;	/* slider down */
+ 		else
+ 			position = SND_PROFILE_VIBRATE;	/* middle */
+ 

@@ -1,0 +1,12 @@
+diff --git a/kernel/sm8550-oneplus-salami.dts b/kernel/sm8550-oneplus-salami.dts
+--- a/kernel/sm8550-oneplus-salami.dts
++++ b/kernel/sm8550-oneplus-salami.dts
+@@ -558,7 +558,7 @@
+ 		led-max-microamp = <500000>;
+ 		flash-max-microamp = <2000000>;
+ 		/* Stock qcom,duration-ms = 1280. */
+ 		flash-max-timeout-us = <1280000>;
+-		function-enumerator = <0>;
++		/* The single LED should register as white:flash for Phosh. */
+ 	};
+ };

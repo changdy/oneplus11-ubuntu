@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* PHB110 project 22811 Hall rails from the COS15 DTBO. */
+#ifndef SALAMI_HALL_SUPPLIES_DTSI
+#define SALAMI_HALL_SUPPLIES_DTSI
+&{/soc@0/rsc@17a00000/regulators-0} {
+	hall_vio: ldo1 {
+		regulator-name = "salami-l1b-hall";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+	};
+
+	hall_vdd: ldo2 {
+		regulator-name = "salami-l2b-hall";
+		regulator-min-microvolt = <3008000>;
+		regulator-max-microvolt = <3008000>;
+	};
+};
+#endif

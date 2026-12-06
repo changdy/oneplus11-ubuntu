@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Only the driver for the identified pair is loaded by this RAM trial. */
+#include "salami-hall-identify.dtsi"
+#include "salami-mxm1120-trial.dtsi"
+
+&i2c9 {
+	ist8801_down: hall-sensor@18 {
+		compatible = "oplus,hall-ist8801,down";
+		reg = <0x18>;
+		vdd-supply = <&hall_vdd>;
+		vio-supply = <&hall_vio>;
+	};
+
+	ist8801_up: hall-sensor@19 {
+		compatible = "oplus,hall-ist8801,up";
+		reg = <0x19>;
+		vdd-supply = <&hall_vdd>;
+		vio-supply = <&hall_vio>;
+	};
+};
+
+&{/hall-identify} {
+	hall-clients = <&ist8801_down &ist8801_up &mxm1120_down &mxm1120_up>;
+};

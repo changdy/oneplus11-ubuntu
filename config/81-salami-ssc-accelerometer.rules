@@ -1,0 +1,2 @@
+# Enable the experimental SSC accelerometer on the Salami ADSP trial.
+SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel"

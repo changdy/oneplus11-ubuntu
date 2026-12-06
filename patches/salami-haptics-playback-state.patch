@@ -1,0 +1,43 @@
+--- a/qcom-spmi-haptics.c
++++ b/qcom-spmi-haptics.c
+@@ -1104,6 +1104,32 @@
+ 	haptics_enable_module(h, false);
+ }
+ 
++static ssize_t playback_state_show(struct device *dev,
++				   struct device_attribute *attr, char *buf)
++{
++	struct qcom_haptics *h = dev_get_drvdata(dev);
++	unsigned int enable, play, amplitude;
++	int ret;
++
++	guard(mutex)(&h->play_lock);
++	ret = regmap_read(h->regmap, h->cfg_base + HAP_CFG_EN_CTL_REG, &enable);
++	if (ret)
++		return ret;
++	ret = regmap_read(h->regmap, h->cfg_base + HAP_CFG_SPMI_PLAY_REG, &play);
++	if (ret)
++		return ret;
++	ret = regmap_read(h->regmap, h->ptn_base + HAP_PTN_DIRECT_PLAY_REG, &amplitude);
++	if (ret)
++		return ret;
++
++	return sysfs_emit(buf, "enable=0x%02x play=0x%02x amplitude=0x%02x\n",
++			  enable, play, amplitude);
++}
++static DEVICE_ATTR_RO(playback_state);
++
++static struct attribute *haptics_diagnostics_attrs[] = { &dev_attr_playback_state.attr, NULL };
++ATTRIBUTE_GROUPS(haptics_diagnostics);
++
+ static int haptics_identify(struct qcom_haptics *h)
+ {
+ 	u32 cfg_rev, ptn_rev;
+@@ -1322,6 +1348,7 @@
+ 		.name		= "qcom-spmi-haptics",
+ 		.of_match_table	= qcom_haptics_of_match,
+ 		.pm		= pm_ptr(&qcom_haptics_pm_ops),
++		.dev_groups	= haptics_diagnostics_groups,
+ 	},
+ };
+ module_platform_driver(qcom_haptics_driver);

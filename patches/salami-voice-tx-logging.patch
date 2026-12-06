@@ -1,0 +1,19 @@
+diff --git a/sound/soc/qcom/qdsp6/audioreach.c b/sound/soc/qcom/qdsp6/audioreach.c
+--- a/sound/soc/qcom/qdsp6/audioreach.c
++++ b/sound/soc/qcom/qdsp6/audioreach.c
+@@ -2225,6 +2225,15 @@
+ 					break;
+ 				case MODULE_ID_DATA_LOGGING:
+ 					ret = audioreach_set_media_format(graph, module, cfg);
++					/* Keep the TX mailbox and the paired call playback
++					 * graph alive when the optional log tap is rejected.
++					 */
++					if (tx && ret == -EINVAL) {
++						dev_warn(graph->apm->dev,
++							 "voice TX log tap %#x refused configuration (%d)\n",
++							 module->instance_id, ret);
++						continue;
++					}
+ 					break;
+ 				default:
+ 					continue;

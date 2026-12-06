@@ -56,6 +56,8 @@ test -x "$root/usr/bin/gnome-calls"
 test -x "$root/usr/bin/chatty"
 test -x "$root/usr/bin/81voltd"
 test -x "$root/usr/lib/salami/check-ims"
+test -s "$root/usr/share/libcamera/ipa/simple/uncalibrated.yaml"
+test -s "$root/usr/lib/aarch64-linux-gnu/spa-0.2/libcamera/libspa-libcamera.so"
 test -L "$root/etc/systemd/system/ModemManager.service.wants/81voltd.service"
 test ! -L "$root/etc/systemd/system/default.target.wants/81voltd.service"
 # Ubuntu's greetd and greetd-greeter PAM stacks both include the login policy.
@@ -67,6 +69,7 @@ if [[ -n ${SALAMI_SSH_AUTHORIZED_KEYS_FILE:-} ]]; then
 fi
 test -s "$root/usr/lib/modules/$release/modules.dep"
 grep -q '/snd-soc-tfa987x\.ko' "$root/usr/lib/modules/$release/modules.dep"
+grep -Eq '/system_heap\.ko([.:]|$)' "$root/usr/lib/modules/$release/"{modules.dep,modules.builtin}
 cmp "$root/boot/boot.img-$release" "$work/kernel-package/boot.img"
 test -e "$root/etc/systemd/system/graphical.target.wants/greetd.service" || \
     systemctl --root="$root" is-enabled greetd.service

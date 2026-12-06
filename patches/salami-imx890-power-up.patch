@@ -1,0 +1,73 @@
+--- a/drivers/media/i2c/imx890.c
++++ b/drivers/media/i2c/imx890.c
+@@ -79,16 +79,19 @@
+ 	"PN9",
+ };
+ 
+-/* Stock power-up order */
+-static const char * const imx890_supply_names[] = {
+-	"dovdd",	/* Digital I/O power */
+-	"avdd",		/* Analog power */
+-	"vaux1",	/* Module supply, 1.8 V */
+-	"dvdd",		/* Digital core power */
+-	"vaux2",	/* Module supply, 2.8 V */
+-};
+-
+-#define IMX890_NUM_SUPPLIES	ARRAY_SIZE(imx890_supply_names)
++/* Sequence of the five sensor rails on OnePlus Salami. */
++static const struct {
++	const char *name;
++	unsigned int delay_us;
++} imx890_supply_settings[] = {
++	{ "avdd", 0 },
++	{ "vaux1", 0 },
++	{ "dvdd", 0 },
++	{ "dovdd", 2000 },
++	{ "vaux2", 1000 },
++};
++
++#define IMX890_NUM_SUPPLIES	ARRAY_SIZE(imx890_supply_settings)
+ 
+ struct imx890 {
+ 	struct device *dev;
+@@ -1439,13 +1442,16 @@
+ {
+ 	struct v4l2_subdev *sd = dev_get_drvdata(dev);
+ 	struct imx890 *imx890 = to_imx890(sd);
++	unsigned int i;
+ 	int ret;
+ 
+-	ret = regulator_bulk_enable(IMX890_NUM_SUPPLIES, imx890->supplies);
+-	if (ret)
+-		return ret;
+-
+-	usleep_range(1000, 1500);
++	for (i = 0; i < IMX890_NUM_SUPPLIES; i++) {
++		ret = regulator_enable(imx890->supplies[i].consumer);
++		if (ret)
++			goto disable_regulators;
++		if (imx890_supply_settings[i].delay_us)
++			fsleep(imx890_supply_settings[i].delay_us);
++	}
+ 
+ 	ret = clk_prepare_enable(imx890->mclk);
+ 	if (ret)
+@@ -1458,7 +1464,8 @@
+ 	return 0;
+ 
+ disable_regulators:
+-	regulator_bulk_disable(IMX890_NUM_SUPPLIES, imx890->supplies);
++	while (i > 0)
++		regulator_disable(imx890->supplies[--i].consumer);
+ 
+ 	return ret;
+ }
+@@ -1519,7 +1526,7 @@
+ 				     "cannot get reset GPIO\n");
+ 
+ 	for (i = 0; i < IMX890_NUM_SUPPLIES; i++)
+-		imx890->supplies[i].supply = imx890_supply_names[i];
++		imx890->supplies[i].supply = imx890_supply_settings[i].name;
+ 
+ 	ret = devm_regulator_bulk_get(imx890->dev, IMX890_NUM_SUPPLIES,
+ 				      imx890->supplies);

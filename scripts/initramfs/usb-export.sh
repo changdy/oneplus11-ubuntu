@@ -24,6 +24,9 @@ export_snapshot() (
     for name in build-id.txt uname.txt usb-events.txt usb-state.txt dmesg.txt; do
         cp "$evidence/$name" "$directory/$name" || exit 1
     done
+    if [ -s "$evidence/ssc.txt" ]; then
+        cp "$evidence/ssc.txt" "$directory/ssc.txt" || exit 1
+    fi
     touch "$directory/complete" || exit 1
     umount "$target" || exit 1
     trap - EXIT
@@ -42,6 +45,9 @@ while :; do
             grep -Fqx "PARTNAME=$partition_name" "$node/uevent" || continue
         # Wait for the RAM recorder to finish reporting this partition.
         [ -s "$evidence/dmesg.txt" ] && grep -Fqx "$path" "$evidence/usb-state.txt" || continue
+        if [ -x /bin/salami-ssc-evidence ] && [ ! -e "$evidence/ssc-complete" ]; then
+            continue
+        fi
         sequence=$(cat "${path%/*}/diskseq" 2>/dev/null) || continue
         case "$seen" in *" $sequence "*) continue ;; esac
         seen="$seen$sequence "

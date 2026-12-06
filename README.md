@@ -63,6 +63,26 @@ sudo env SALAMI_PASSWORD_HASH_FILE="$HOME/salami-password.hash" \
 
 Phosh 的内核包使用 UTC 构建时间区分版本。更新或回退时，先在外置 Ubuntu 安装对应的内核包，再用同一构建的 `boot-phosh-usb.img` 临时启动。保留上一套内核包和启动镜像，方便恢复。
 
+#### 构建磁盘维护
+
+`build.sh` 在创建输出目录前检查可用空间，RAM 探针默认至少 12 GiB，Phosh 默认至少 24 GiB。`SALAMI_MIN_FREE_GIB` 可调整门槛。WSL 从 `/mnt/<盘符>/` 下的仓库构建时，脚本也检查该 Windows 卷。若 VHDX 在另一块盘，或仓库在 WSL 的 ext4 内，通过 `SALAMI_HOST_DISK_PATH` 指定 VHDX 所在的卷，例如在 Phosh 的 `sudo env` 参数中加入 `SALAMI_HOST_DISK_PATH=/mnt/c`。大批并行构建前还需按各任务的峰值预留空间。
+
+保留当前真机验收基线、上一套可回退镜像、待试机候选和验证日志。旧构建退役且相关测试结束后，先预览可回收空间，再按需清理。脚本在核对 `artifacts/SHA256SUMS` 后移除指定构建的内核编译目录和已展开的根文件系统，保留交付归档、源码和日志。仍需用于 QEMU、临时内置根或内置安装器的构建应保留 `work/`。
+
+```sh
+sudo bash scripts/prune-build-work.sh /path/to/retired-build
+sudo bash scripts/prune-build-work.sh --apply /path/to/retired-build
+```
+
+QEMU 测试结束后保留串口日志，回收测试用的解包根和临时虚拟盘。本机可在 `build/host/wsl-distro/ext4.vhdx` 超过 200 GiB 或 C 盘可用空间低于 40 GiB 时安排整理。清理一批文件后，先确认专用发行版内的构建和 QEMU 均已停止，再从 PowerShell 回收 Windows 空间。使用 `wsl --help` 中提供 `--compact` 的版本。[WSL 原生压缩命令](https://github.com/microsoft/WSL/blob/master/localization/strings/en-US/Resources.resw)
+
+```powershell
+wsl -d SalamiBuild-Ubuntu -u root -- fstrim -v /
+wsl --terminate SalamiBuild-Ubuntu
+wsl --manage SalamiBuild-Ubuntu --compact
+Get-Item build/host/wsl-distro/ext4.vhdx | Select-Object Name, Length
+```
+
 Phosh 构建会同时安装 [日常应用清单](config/phosh-apps.txt) 中的 Ubuntu 软件包、Mozilla 签名源的 ARM64 Firefox，以及校验过发布方 SHA-256 的 LocalSend 1.19.0。已运行 Ubuntu 的 ARM64 手机可从仓库根目录执行 `sudo bash scripts/install-phosh-apps.sh` 安装同一套应用。Firefox 和 LocalSend 也会在 Phosh 的手机适配筛选下显示。GNOME Camera 随镜像安装，摄像头拍照和录像另行验收。[Mozilla 安装说明](https://support.mozilla.org/en-US/kb/install-firefox-linux) · [LocalSend 发布校验值](https://github.com/localsend/localsend/releases/expanded_assets/v1.19.0)
 
 Phosh 包含 OpenSSH。需要开机后远程登录时，在构建命令的 `env` 参数中传入 `SALAMI_SSH_AUTHORIZED_KEYS_FILE`，指向电脑的 SSH 公钥文件。生成的镜像会启用 `ssh.service`，首次启动时生成主机密钥。使用对应私钥运行 `ssh -i <私钥文件> salami@<手机地址>`。本机 Phrog 仍使用构建时设置的密码。
@@ -70,6 +90,8 @@ Phosh 包含 OpenSSH。需要开机后远程登录时，在构建命令的 `env`
 Salami 的 WCN7850 需要本机原厂蓝牙地址完成控制器注册。可在 ColorOS 开启蓝牙后查询 `persist.vendor.service.bdroid.bdaddr`。这台 PHB110 的属性记录为空，已从同一设备校验过的 ColorOS 备份取得 Android 安全设置保存的蓝牙地址，并通过 BlueZ 上电和扫描验证。将地址保存在 Ubuntu 的 `/var/lib/salami/bluetooth-address`，权限设为 `0600`。设备服务在 HCI 出现时读取该文件。
 
 验证真机 USB-C 主机和外置根时，设置 `SALAMI_ADSP_FIRMWARE_DIR`，构建带匹配原厂 ADSP 的探针和 Phosh 镜像。用同次 Phosh 构建生成的根文件系统准备外置盘。提取目录、日志和回退流程见 [原厂 ADSP 固件准备](docs/firmware.md)。
+
+在 PHB110 `PHB110_15.0.0.831(CN01)` 的 Phosh 构建环境中设置 `SALAMI_VOICE_AUDIO=1`，用新的输出目录构建通话音频候选。构建从固定版本的本地 `ubuntu-oneplus-salami` 参考仓库校验拓扑和校准文件。可用 `sudo /usr/lib/salami/voice-audio --loopback --seconds 8` 检查 DSP 回环。复测外放时，等 IMS 注册、关闭普通媒体录放，运行 `sudo /usr/lib/salami/voice-audio --follow-call --seconds 30` 后拨号。助手会等到接通后启动通话收发两路，选通右扬声器，挂断时恢复混音器。首台 PHB110 已在临时镜像上听清电信客服播报。[实机听音记录](docs/validation.md#临时镜像听清电信客服播报)
 
 ## 实机验证顺序
 

@@ -41,6 +41,12 @@ bash "$project/scripts/install-phosh-apps.sh" "$root"
 install -D -m 644 "$project/config/salami-81voltd.conf" \
     "$root/etc/systemd/system/81voltd.service.d/65-salami.conf"
 install -D -m 755 "$project/scripts/check-salami-ims.py" "$root/usr/lib/salami/check-ims"
+install -D -m 644 "$project/config/70-salami-feedbackd.rules" \
+    "$root/usr/lib/udev/rules.d/70-salami-feedbackd.rules"
+install -D -m 644 "$project/config/70-salami-camera.rules" \
+    "$root/usr/lib/udev/rules.d/70-salami-camera.rules"
+install -d "$root/usr/lib/modules-load.d"
+printf 'system_heap\n' > "$root/usr/lib/modules-load.d/salami-camera.conf"
 systemctl --root="$root" disable 81voltd.service
 systemctl --root="$root" add-wants ModemManager.service 81voltd.service
 
@@ -102,10 +108,19 @@ chmod 644 "$root/usr/lib/salami/libllvm-host-cpu.so"
 chroot "$root" /usr/lib/salami/wifi-board
 
 topology=$root/usr/lib/firmware/qcom/sm8550/salamisnd-tplg.bin
-install -d "$(dirname "$topology")"
-m4 -I "$reference/audio" -I "$work/audioreach-topology" "$reference/audio/salamisnd.m4" > "$work/salamisnd.conf"
-alsatplg -c "$work/salamisnd.conf" -o "$topology"
-chmod 644 "$topology"
+if [[ -d $work/salami-voice-firmware ]]; then
+    install -D -m 644 "$work/salami-voice-firmware/salamisnd-tplg.bin" "$topology"
+    for calibration in vcpm-cal-400c.bin vcpm-cal-400d.bin; do
+        install -D -m 644 "$work/salami-voice-firmware/salami/$calibration" \
+            "$(dirname "$topology")/salami/$calibration"
+    done
+    install -D -m 755 "$(dirname -- "$0")/salami-voice-audio.py" "$root/usr/lib/salami/voice-audio"
+else
+    install -d "$(dirname "$topology")"
+    m4 -I "$reference/audio" -I "$work/audioreach-topology" "$reference/audio/salamisnd.m4" > "$work/salamisnd.conf"
+    alsatplg -c "$work/salamisnd.conf" -o "$topology"
+    chmod 644 "$topology"
+fi
 
 install -D -m 755 "$(dirname -- "$0")/reprobe-salami-gpu.sh" "$root/usr/lib/salami/reprobe-gpu"
 install -D -m 755 "$(dirname -- "$0")/with-salami-render-node.sh" "$root/usr/lib/salami/with-render-node"

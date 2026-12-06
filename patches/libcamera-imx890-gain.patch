@@ -1,0 +1,20 @@
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -653,6 +653,17 @@
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx708", CameraSensorHelperImx708)
+ 
++class CameraSensorHelperImx890 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx890()
++	{
++		/* G = 16384 / (16384 - register value). */
++		gain_ = AnalogueGainLinear{ 0, 16384, -1, 16384 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx890", CameraSensorHelperImx890)
++
+ class CameraSensorHelperOv2685 : public CameraSensorHelper
+ {
+ public:

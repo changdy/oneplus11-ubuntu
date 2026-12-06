@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* PHB110 project 22811, ColorOS 15 SN110T wiring. */
+#include <dt-bindings/clock/qcom,rpmh.h>
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&tlmm {
+	salami-nfc-trial {
+		nfc_irq_active: irq-active-state {
+			pins = "gpio55";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		nfc_ven_active: ven-active-state {
+			pins = "gpio30";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		nfc_fwdl: firmware-download-state {
+			pins = "gpio59";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+&i2c0 {
+	clock-frequency = <400000>;
+	status = "okay";
+
+	nfc@28 {
+		compatible = "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <55 IRQ_TYPE_LEVEL_HIGH>;
+		enable-gpios = <&tlmm 30 GPIO_ACTIVE_HIGH>;
+		firmware-gpios = <&tlmm 59 GPIO_ACTIVE_HIGH>;
+		clocks = <&rpmhcc RPMH_LN_BB_CLK2>;
+		vdd-supply = <&vreg_l15b>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_irq_active &nfc_ven_active &nfc_fwdl>;
+	};
+};
