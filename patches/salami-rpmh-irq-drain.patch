@@ -1,0 +1,30 @@
+Subject: soc: qcom: rpmh-rsc: Flush completion writes before releasing a TCS
+
+The completion handler clears the command enable and interrupt registers
+with relaxed writes. Another CPU can reuse the slot as soon as software
+clears tcs_in_use. Drain the outstanding writes with a status read before
+handing off the slot, so a delayed clear cannot affect a subsequent
+transfer. Also drain the interrupt mask update for a borrowed wake TCS.
+
+diff --git a/drivers/soc/qcom/rpmh-rsc.c b/drivers/soc/qcom/rpmh-rsc.c
+--- a/drivers/soc/qcom/rpmh-rsc.c
++++ b/drivers/soc/qcom/rpmh-rsc.c
+@@ -472,14 +472,17 @@ skip:
+ 		write_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], i, 0);
+ 		writel_relaxed(BIT(i), drv->tcs_base + drv->regs[RSC_DRV_IRQ_CLEAR]);
+ 		spin_lock(&drv->lock);
+-		clear_bit(i, drv->tcs_in_use);
+ 		/*
+ 		 * Disable interrupt for WAKE TCS to avoid being
+ 		 * spammed with interrupts coming when the solver
+ 		 * sends its wake votes.
+ 		 */
+ 		if (!drv->tcs[ACTIVE_TCS].num_tcs)
+ 			enable_tcs_irq(drv, i, false);
++
++		/* Drain the posted writes before another CPU can reuse the slot. */
++		readl(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]);
++		clear_bit(i, drv->tcs_in_use);
+ 		spin_unlock(&drv->lock);
+ 		wake_up(&drv->tcs_wait);
+ 		if (req)

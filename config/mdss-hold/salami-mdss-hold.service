@@ -1,0 +1,10 @@
+[Unit]
+Description=Hold Salami MDSS active across screen blanking
+After=greetd.service
+
+[Service]
+Type=exec
+ExecStart=/usr/local/sbin/salami-mdss-hold
+
+[Install]
+WantedBy=graphical.target

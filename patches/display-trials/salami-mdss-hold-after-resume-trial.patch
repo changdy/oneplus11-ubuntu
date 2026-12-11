@@ -1,0 +1,64 @@
+Subject: [TRIAL] drm/msm: acquire the Salami MDSS hold after the first resume
+
+Keep the display client's normal boot order, then hold MDSS across
+panel blanking. Exercise this change with the SM8550 SMMU handoff,
+RPMh and interconnect changes retained.
+
+--- a/drivers/gpu/drm/msm/msm_mdss.c
++++ b/drivers/gpu/drm/msm/msm_mdss.c
+@@ -283,6 +283,19 @@
+ 		msm_mdss_4x_setup_ubwc(msm_mdss);
+ 	/* else UBWC 1.0 or none, no params to program */
+ 
++	/*
++	 * Let the display client resume MDSS in the normal order. Once
++	 * MDSS is active, hold a reference across panel blanking so UFS
++	 * cannot get stuck behind a fresh display bandwidth request.
++	 */
++	if (!msm_mdss->runtime_pm_held &&
++	    of_machine_is_compatible("oneplus,salami") &&
++	    of_device_is_compatible(msm_mdss->dev->of_node, "qcom,sm8550-mdss")) {
++		pm_runtime_get_noresume(msm_mdss->dev);
++		msm_mdss->runtime_pm_held = true;
++		dev_info(msm_mdss->dev, "holding MDSS runtime PM after the first successful resume\n");
++	}
++
+ 	return ret;
+ 
+ put_mdp_paths:
+@@ -437,18 +450,6 @@
+ 	irq_set_chained_handler_and_data(irq, msm_mdss_irq,
+ 					 msm_mdss);
+ 
+-	/*
+-	 * On Salami the first MDSS resume after screen blanking can leave
+-	 * an MM0 bandwidth request outstanding and block UFS. Hold a PM
+-	 * reference before publishing runtime PM to children. The first
+-	 * display client still powers up MDSS in its normal sequence.
+-	 */
+-	if (of_machine_is_compatible("oneplus,salami") &&
+-	    of_device_is_compatible(pdev->dev.of_node, "qcom,sm8550-mdss")) {
+-		pm_runtime_get_noresume(&pdev->dev);
+-		msm_mdss->runtime_pm_held = true;
+-		dev_info(&pdev->dev, "holding MDSS runtime PM across screen blanking on Salami\n");
+-	}
+ 	pm_runtime_enable(&pdev->dev);
+ 
+ 	return msm_mdss;
+@@ -506,16 +507,6 @@
+ 		return PTR_ERR(mdss);
+ 
+ 	platform_set_drvdata(pdev, mdss);
+-
+-	/* Some display children access registers without checking parent PM. */
+-	if (mdss->runtime_pm_held) {
+-		ret = pm_runtime_resume(dev);
+-		if (ret < 0) {
+-			msm_mdss_destroy(mdss);
+-			return dev_err_probe(dev, ret,
+-					     "failed to power display before adding children\n");
+-		}
+-	}
+ 
+ 	/*
+ 	 * MDP5/DPU based devices don't have a flat hierarchy. There is a top

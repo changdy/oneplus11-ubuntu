@@ -1,0 +1,44 @@
+Subject: drm/panel: read the three display identification bytes in the Salami trial
+
+Allow a separately requested read of the display model registers while the
+panel is enabled. Return the first error without publishing a partial ID.
+Leave sequence selection to the existing driver.
+
+--- a/drivers/gpu/drm/panel/panel-samsung-amb670yf07.c
++++ b/drivers/gpu/drm/panel/panel-samsung-amb670yf07.c
+@@ -584,6 +584,35 @@
+ static DEVICE_ATTR_ADMIN_RO(panel_power_mode);
+ 
++static ssize_t panel_model_id_show(struct device *dev,
++				   struct device_attribute *attr, char *buf)
++{
++	struct amb670yf07 *ctx = dev_get_drvdata(dev);
++	static const u8 id_regs[] = { 0xda, 0xdb, 0xdc };
++	u8 id[ARRAY_SIZE(id_regs)];
++	ssize_t ret = -EAGAIN;
++	unsigned int i;
++
++	mutex_lock(&ctx->lock);
++	if (!ctx->prepared || !ctx->enabled)
++		goto out;
++
++	for (i = 0; i < ARRAY_SIZE(id_regs); i++) {
++		ret = mipi_dsi_dcs_read(ctx->dsi, id_regs[i], &id[i], 1);
++		if (ret != 1) {
++			if (ret >= 0)
++				ret = ret ? -EPROTO : -ENODATA;
++			goto out;
++		}
++	}
++	ret = sysfs_emit(buf, "0x%02x%02x%02x\n", id[0], id[1], id[2]);
++out:
++	mutex_unlock(&ctx->lock);
++	return ret;
++}
++static DEVICE_ATTR_ADMIN_RO(panel_model_id);
++
+ static struct attribute *amb670yf07_trial_attrs[] = {
+ 	&dev_attr_panel_power_mode.attr,
++	&dev_attr_panel_model_id.attr,
+ 	NULL,
+ };

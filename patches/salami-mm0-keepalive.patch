@@ -1,0 +1,20 @@
+Subject: interconnect: qcom: sm8550: Trial a minimum active MM0 vote on Salami
+
+PHB110 repeatedly reports an unacknowledged MM0 command during an MDSS
+runtime transition. Keep a minimum vote when the multimedia high-frequency
+path goes idle. bcm-voter applies this floor to the active and wake buckets.
+This change is for the opt-in Salami trial kernel.
+
+An SC8180X report records the same BCM and hardware command status:
+https://lists.openwall.net/linux-kernel/2026/11/16/2115
+
+--- a/drivers/interconnect/qcom/sm8550.c
++++ b/drivers/interconnect/qcom/sm8550.c
+@@ -1136,6 +1136,7 @@
+ 
+ static struct qcom_icc_bcm bcm_mm0 = {
+ 	.name = "MM0",
++	.keepalive = true,
+ 	.num_nodes = 1,
+ 	.nodes = { &qns_mem_noc_hf },
+ };

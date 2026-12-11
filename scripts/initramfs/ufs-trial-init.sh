@@ -86,6 +86,11 @@ lun_for() {
     fi
 }
 
+if [ -f /bin/salami-trial-reset.ko ]; then
+    [ -f /bin/userdata-root ] && [ ! -e /bin/install-userdata ] || diagnostics "REJECT reset outside a RAM trial"
+    insmod /bin/salami-trial-reset.ko || diagnostics "REJECT eight-minute reset could not be armed"
+fi
+
 # Enumeration order differs between the USB and internal boots.
 if [ "$board" = salami ]; then
     # The SM8550 host is built in, but its QMP PHY must bind before it can enumerate LUNs.

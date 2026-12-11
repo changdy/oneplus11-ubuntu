@@ -1,0 +1,45 @@
+Subject: [TRIAL] drm/panel: preserve inherited Iris7 bypass on initial prepare
+
+The PHB110 currently boots with ABYP-ready asserted, then the Linux
+driver resets Iris7 before sending panel commands. In the FHD trial
+the host completed transfers but the DCS power-mode readback was empty.
+Test preserving the inherited bypass once while using the same FHD
+timings, panel reset and firmware. Later prepares use the existing
+reset and retry path.
+
+--- a/drivers/gpu/drm/panel/iris7-bypass.c
++++ b/drivers/gpu/drm/panel/iris7-bypass.c
+@@ -37,6 +37,7 @@ struct iris7_bypass {
+ 	spinlock_t wire_lock;
+ 	bool supply_enabled;
+ 	bool clock_enabled;
++	bool try_inherited_abyp;
+ };
+ 
+ static void iris7_enter_abyp(struct iris7_bypass *iris)
+@@ -109,6 +110,17 @@ int iris7_bypass_reset_and_wait(struct iris7_bypass *iris)
+ 	ret = gpiod_direction_output(iris->wakeup, 0);
+ 	if (ret)
+ 		return ret;
++
++	if (iris->try_inherited_abyp) {
++		iris->try_inherited_abyp = false;
++		ret = gpiod_get_value_cansleep(iris->abyp_ready);
++		if (ret < 0)
++			return ret;
++		if (ret) {
++			dev_info(iris->dev, "using inherited Iris7 ABYP on first prepare\n");
++			return 0;
++		}
++	}
+ 	/* reset descriptor is active-low: logical 1 asserts physical low. */
+ 	ret = gpiod_direction_output(iris->reset, 1);
+ 	if (ret)
+@@ -234,6 +246,7 @@ struct iris7_bypass *devm_iris7_bypass_get(struct device *dev)
+ 	ret = gpiod_get_value_cansleep(iris->abyp_ready);
+ 	if (ret < 0)
+ 		return ERR_PTR(ret);
++	iris->try_inherited_abyp = ret != 0;
+ 	dev_info(dev, "inherited ABYP-ready=%d; controlled sequence pending\n", ret);
+ 	ret = devm_add_action_or_reset(dev, iris7_cleanup, iris);
+ 	if (ret)

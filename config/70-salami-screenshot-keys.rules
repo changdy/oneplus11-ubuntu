@@ -1,0 +1,3 @@
+# Leave USB, Bluetooth and virtual input devices outside the board shortcut.
+SUBSYSTEM=="input", KERNEL=="event[0-9]*", DEVPATH!="/devices/virtual/*", ATTRS{phys}=="pmic_pwrkey/input0", ATTRS{name}=="pmic_pwrkey", SYMLINK+="input/salami-power", TAG+="systemd", ENV{SYSTEMD_WANTS}+="salami-screenshot-keys.service"
+SUBSYSTEM=="input", KERNEL=="event[0-9]*", DEVPATH!="/devices/virtual/*", ATTRS{phys}=="gpio-keys/input0", ATTRS{name}=="gpio-keys", SYMLINK+="input/salami-volume-down", TAG+="systemd", ENV{SYSTEMD_WANTS}+="salami-screenshot-keys.service"

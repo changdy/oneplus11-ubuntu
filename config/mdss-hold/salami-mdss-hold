@@ -1,0 +1,40 @@
+#!/bin/sh
+set -eu
+
+mdss=/sys/bus/platform/drivers/msm-mdss/ae00000.display-subsystem
+
+model=$(tr -d '\000' </sys/firmware/devicetree/base/model 2>/dev/null || true)
+if [ "$model" != 'OnePlus 11 (salami)' ] ||
+   [ ! -r "$mdss/of_node/compatible" ] ||
+   ! tr '\000' '\n' <"$mdss/of_node/compatible" | grep -Fxq 'qcom,sm8550-mdss'; then
+    echo "Not Salami SM8550 display subsystem (model='$model'); skipping MDSS hold."
+    exit 0
+fi
+
+i=0
+while [ "$i" -lt 360 ]; do
+    control=$(cat "$mdss/power/control")
+    if [ "$control" = on ]; then
+        uptime_str=$(cat /proc/uptime)
+        echo "MDSS power/control already on at uptime $uptime_str."
+        exit 0
+    fi
+
+    status=$(cat "$mdss/power/runtime_status")
+    if [ "$status" = active ]; then
+        printf 'on\n' >"$mdss/power/control"
+        if [ "$(cat "$mdss/power/control")" = on ]; then
+            uptime_str=$(cat /proc/uptime)
+            echo "Held MDSS power/control=on at uptime $uptime_str."
+            exit 0
+        fi
+        echo "Failed to verify MDSS power/control=on." >&2
+        exit 1
+    fi
+
+    i=$((i + 1))
+    sleep 0.5
+done
+
+echo "MDSS never active; not holding"
+exit 0

@@ -1,0 +1,133 @@
+Subject: [TRIAL] drm/panel: validate the inherited FHD panel before resetting it
+
+Keep the bootloader GPIO levels until the DSI host can try to read
+DCS power mode. Only adopt the live panel if VOUT was high, reset was
+released and the panel returns a factory status. Otherwise perform the
+existing cold initialization. Subsequent prepares always initialize
+the hardware.
+
+--- a/drivers/gpu/drm/panel/panel-samsung-amb670yf07.c
++++ b/drivers/gpu/drm/panel/panel-samsung-amb670yf07.c
+@@ -38,6 +38,7 @@
+ 	struct iris7_bypass *iris;
+ 	struct mutex lock;
+ 	const struct amb670yf07_rate *rate;
++	bool first_prepare;
+ 	bool prepared;
+ 	bool enabled;
+ 	bool hbm;
+@@ -253,11 +254,20 @@
+ {
+ 	int ret, err;
+ 
+-	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+-	gpiod_set_value_cansleep(ctx->vout_gpio, 0);
+-	ret = iris7_bypass_power_off(ctx->iris);
+-	if (ret)
+-		dev_err(&ctx->dsi->dev, "failed to power off Iris: %d\n", ret);
++	ret = gpiod_direction_output(ctx->reset_gpio, 1);
++	if (ret)
++		dev_err(&ctx->dsi->dev, "failed to assert panel reset: %d\n", ret);
++	err = gpiod_direction_output(ctx->vout_gpio, 0);
++	if (err) {
++		dev_err(&ctx->dsi->dev, "failed to disable panel vout: %d\n", err);
++		if (!ret)
++			ret = err;
++	}
++	err = iris7_bypass_power_off(ctx->iris);
++	if (err && !ret)
++		ret = err;
++	if (err)
++		dev_err(&ctx->dsi->dev, "failed to power off Iris: %d\n", err);
+ 	err = regulator_disable(ctx->supplies[1].consumer);
+ 	if (err) {
+ 		dev_err(&ctx->dsi->dev, "failed to disable vci: %d\n", err);
+@@ -275,9 +285,28 @@
+ {
+ 	struct amb670yf07 *ctx = to_amb670yf07(panel);
+ 	const struct amb670yf07_rate *mode_rate = NULL;
+-	int ret, err;
++	int ret, err, reset, vout;
++	bool inherited_on = false;
++	u8 power_mode = 0;
+ 
+ 	mutex_lock(&ctx->lock);
++	if (ctx->first_prepare) {
++		ctx->first_prepare = false;
++		reset = gpiod_get_value_cansleep(ctx->reset_gpio);
++		vout = gpiod_get_value_cansleep(ctx->vout_gpio);
++		inherited_on = reset == 0 && vout == 1;
++		dev_info(&ctx->dsi->dev, "panel handoff: inherited reset=%d vout=%d\n",
++			 reset, vout);
++	}
++
++	if (!inherited_on) {
++		ret = gpiod_direction_output(ctx->reset_gpio, 1);
++		if (ret)
++			goto unlock;
++		ret = gpiod_direction_output(ctx->vout_gpio, 0);
++		if (ret)
++			goto unlock;
++	}
+ 	if (ctx->connector && ctx->connector->state && ctx->connector->state->crtc &&
+ 	    ctx->connector->state->crtc->state) {
+ 		unsigned int vref = drm_mode_vrefresh(&ctx->connector->state->crtc->state->adjusted_mode);
+@@ -304,7 +333,9 @@
+ 		goto iris_off;
+ 	}
+ 
+-	gpiod_set_value_cansleep(ctx->vout_gpio, 1);
++	ret = gpiod_direction_output(ctx->vout_gpio, 1);
++	if (ret)
++		goto power_off;
+ 	ret = iris7_bypass_reset_and_wait(ctx->iris);
+ 	if (ret)
+ 		goto power_off;
+@@ -312,7 +343,24 @@
+ 	if (ret)
+ 		goto power_off;
+ 	dev_info(&ctx->dsi->dev, "vsync source: TP/TSP\n");
+-	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
++	if (inherited_on) {
++		ret = mipi_dsi_dcs_get_power_mode(ctx->dsi, &power_mode);
++		dev_info(&ctx->dsi->dev, "panel handoff: before reset DCS 0x0a ret=%d value=0x%02x\n",
++			 ret, power_mode);
++		if (!ret && (power_mode == 0x9f || power_mode == 0x9d)) {
++			ret = gpiod_direction_output(ctx->reset_gpio, 0);
++			if (ret)
++				goto power_off;
++			ctx->prepared = true;
++			dev_info(&ctx->dsi->dev, "panel handoff: kept the bootloader's live FHD panel\n");
++			mutex_unlock(&ctx->lock);
++			return 0;
++		}
++	}
++
++	ret = gpiod_direction_output(ctx->reset_gpio, 0);
++	if (ret)
++		goto power_off;
+ 	usleep_range(10000, 10100);
+ 	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+ 	usleep_range(5000, 5100);
+@@ -340,6 +388,7 @@
+ 	err = iris7_bypass_power_off(ctx->iris);
+ 	if (err)
+ 		dev_err(&ctx->dsi->dev, "Iris rollback failed: %d\n", err);
++unlock:
+ 	mutex_unlock(&ctx->lock);
+ 	return ret;
+ }
+@@ -513,10 +562,11 @@
+ 	ret = regulator_set_load(ctx->supplies[1].consumer, 10000);
+ 	if (ret)
+ 		return ret;
+-	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
++	ctx->first_prepare = true;
++	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_ASIS);
+ 	if (IS_ERR(ctx->reset_gpio))
+ 		return dev_err_probe(dev, PTR_ERR(ctx->reset_gpio), "failed to get reset\n");
+-	ctx->vout_gpio = devm_gpiod_get(dev, "vout", GPIOD_OUT_LOW);
++	ctx->vout_gpio = devm_gpiod_get(dev, "vout", GPIOD_ASIS);
+ 	if (IS_ERR(ctx->vout_gpio))
+ 		return dev_err_probe(dev, PTR_ERR(ctx->vout_gpio), "failed to get vout\n");
+ 	ctx->vsync_mux_gpio = devm_gpiod_get(dev, "vsync-mux", GPIOD_ASIS);

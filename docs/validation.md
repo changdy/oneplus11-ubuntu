@@ -10,6 +10,92 @@
 
 截至 12 月 3 日，真机 USB-C 供电、外置根和图形会话仍待测试。12 月 4 日至 5 日的真机结果见下文。[COS15 内刷前复核](#12-月-5-日-cos15-内刷前复核)
 
+## 12 月 9 日强制重启后的两项修复复查
+
+通过固定主机密钥的 USB SSH 复查内置 Ubuntu。内核为 `7.3.5-salami-phosh-adsp`，根文件系统为 `/dev/sda14` ext4。以北京时间记录。
+
+- **强制重启前**：上一轮 Ubuntu 于 19:08 启动。20:29 替换了 `gnome-session-init-worker`，并启用了 `salami-mdss-hold.service` 的开机启动。该轮没有服务运行日志。机主报告手机假死后手动强制重启。该轮持久日志停在 21:34:54，未记录到达系统重启目标。本轮开机做了 ext4 日志恢复，pstore 为空。现存记录无法确定这次假死卡在何处。
+- **MDSS 保持**：下一轮于 21:37:21 记录 `Held MDSS power/control=on`，服务成功退出。随后内屏输出关闭、`dpms=Off` 时，实测 MDSS 仍是 `power/control=on`、`runtime_status=active`，USB SSH 可用。21:44 经 Phoc 的桌面显示接口点亮，内屏输出变为 `enabled`、`dpms=On`，MDSS 保持 `active`，未出现不可中断等待进程。同一轮机主短按电源键并滑动，确认物理屏可亮、触控正常。更长时间的熄屏和多轮唤醒待复测。
+- **GNOME 会话退出**：运行中的 `gnome-session-init-worker` 与已安装的修正版 SHA-256 一致（`d98a95619debfd9277233914d721ee0e6eaafd003d7700c20b65685a32ef52de`）。在该版本运行时执行一次正常软件重启。单调时钟记录 `session-1.scope` 在 485.805 秒开始停止、487.421 秒完成，耗时约 1.6 秒。系统约 4.5 秒到达 `reboot.target`，未记录 90 秒停止超时。21:46:19 通过 USB SSH 确认进入新一轮内置 Ubuntu，`graphical.target` 已激活，修正版会话进程和 MDSS 保持均再次生效。
+- **从熄屏状态再重启**：21:52:20 发出正常重启前，内置 Ubuntu 正常响应 USB SSH，内屏为 `disabled`、`dpms=Off`，MDSS 为 `on`、`active`。旧系统的 `session-1.scope` 约 1.0 秒退出，约 4.0 秒到达重启目标。发令约 61 秒后通过 USB SSH 确认新的开机标识。图形目标、登录服务和 DSI 输出均已启用，MDSS 保持服务成功。开机初期曾采到两个处于不可中断等待的线程，随后三次采样均无此类线程。两轮均未见会话停止超时或 RPMh 阻塞记录。本次屏幕状态为软件读数。
+
+## 12 月 9 日关机和开机前两分钟复测
+
+通过已配对的 USB SSH 在 PHB110 内置 Ubuntu `7.3.5-salami-phosh-adsp` 上复测。22:30 和 22:35 两次都由 systemd 正常重启，分别观察到新开机后 120.23 秒和 120.30 秒。以下时间均以北京时间或对应开机的单调时钟计。[首次复测](../build/boot-shutdown-fixes-20261209/service-reboot/observer.log) · [第二次复测](../build/boot-shutdown-fixes-20261209/observer.log)
+
+- 将 Calls 用户服务的启动参数改为软件包自身 D-Bus 激活所用的 `--gapplication-service`。两轮复测中，Phrog 会话均启动了拨号后台，`Result=success`、`NRestarts=0`。Stevia 随 `mobi.phosh.OSK.target` 停止，两轮均未再发生关机时的启动重试。第一轮关机仍有一次 Stevia 退出码 1。让 NetworkManager 先于 ModemManager 停止后，原先的 D-Bus `AccessDenied` 消失，两轮仍有一次承载已在断开的提示，基带随后正常离线。[服务改动](../scripts/customize-phosh.sh) · [关机日志](../build/boot-shutdown-fixes-20261209/service-reboot/shutdown-tail.log) · [拨号和软键盘状态](../build/boot-shutdown-fixes-20261209/post-check.sh.log)
+- GPU SMMU 使用 `3d90000.clock-controller` 提供的时钟。复测前在 11.37 秒报 `-110`，42.40 秒才重新探测。由 `systemd-modules-load` 在第 7.48 秒加载 `gpucc-sm8550` 后，SMMU 在第 7.61 秒进入硬件探测，前 120 秒未再报这项超时。Adreno 渲染节点可用，现有 GPU 准备服务仍在第 45.23 秒完成。[早载配置](../config/salami-gpu-clock.conf) · [加载记录](../build/boot-shutdown-fixes-20261209/gpu-display-check.sh.log) · [启动日志](../build/boot-shutdown-fixes-20261209/startup-first120s.log)
+- 在一次登录界面重启中记录到 11 次 DRM 非阻塞翻页提交返回 `-EBUSY`（`flags=0x201`）。仅给 Phrog 进程设置软件光标的另一轮记录到 2 次，仍可复现。通过 greetd 系统服务环境传递同一变量的整机启动中，Phoc 未继承该变量，记录到 25 次 DSI 提交失败。该试验配置已撤回。120 秒读到内屏输出进入 `DPMS Off`，MDSS 保持 `active`，本轮证据来自软件读数。[原配置追踪](../build/boot-shutdown-fixes-20261209/greetd-trace-effective.sh.log) · [软件光标追踪](../build/boot-shutdown-fixes-20261209/greetd-cursor-test.sh.log) · [状态采样](../build/boot-shutdown-fixes-20261209/boot-samples.log)
+- 启动仍记录 ADSP `GET_SPF_STATE` 超时及 `MultiMedia2` 缺少后端。登录界面的 PipeWire 枚举了 UCM 的扬声器和主麦，针对扬声器的 1 秒静音 PCM 流正常完成。扬声器主路由使用 `MultiMedia1`。[音频试验](../build/boot-shutdown-fixes-20261209/silent-speaker-test.sh.log) · [音频节点](../build/boot-shutdown-fixes-20261209/post-check.sh.log)
+
+### 12 月 9 日内屏翻页和音频 DSP 就绪修复
+
+真机为 PHB110、COS15 831 底包、A 槽内置 Ubuntu `7.3.5-salami-phosh-adsp`。基线启动前 120 秒有 39 次 DSI 提交失败和 1 次 APM `GET_SPF_STATE` 超时。[基线日志](../build/reboot-recheck-20261209-225158/startup-first120s.log)
+
+- Phoc 的内屏非阻塞翻页遇到 `-EBUSY` 时，以 2 毫秒为间隔重试，等待预算为 18 毫秒。请求的原子标志和缓冲区不变，超出预算或遇到其他错误仍由 wlroots 正常报告。ARM64 QEMU 与本机模拟均覆盖成功恢复、持续繁忙、等待中断、其他错误和非内屏路径。真机短测记录了翻页恢复，23:07 和 23:14 的两轮整机重启均未在前 120 秒记录 `Atomic commit failed`。[翻页修复](../scripts/salami-dsi-flip-retry.c) · [短测日志](../build/dsi-adsp-repair-20261209/install-display.sh.log) · [启动日志](../build/dsi-adsp-repair-20261209/startup-first120s.log)
+- 第一轮启动中，原格式的 SPF 查询等满 5 秒仍未收到就绪回复。改为发送仅含 GPR 头的请求，并用独立端口接收回复后，第二轮在开机第 42.17 秒报告 `SPF ready before APM registration`。未再记录 `GET_SPF_STATE` 超时。扬声器的 1 秒静音 PCM 正常完成，`MultiMedia2` 的独立路由告警仍存在。最后一次状态采样为开机后 120.27 秒，屏幕为驱动报告的空闲熄屏，MDSS 为 `active`。[首轮音频日志](../build/dsi-adsp-repair-20261209/first-reboot/startup-first120s.log) · [音频修复](../patches/salami-q6apm-spf-ready.patch) · [模块和就绪复核](../build/dsi-adsp-repair-20261209/verify-repair.sh.log) · [播放测试](../build/dsi-adsp-repair-20261209/silent-speaker-test.sh.log)
+- 真机仅更新了文件系统中的启动包装脚本、翻页共享库和音频模块覆盖。原启动包装脚本备份于 `/var/lib/salami/dsi-adsp-repair/with-render-node.before`。回退音频时删除 `updates/salami/snd-q6apm.ko` 后重新运行 `depmod`，下一轮启动会选回发行时的模块。标准 Phosh 构建已纳入两项修复。[构建入口](../scripts/build.sh) · [Phosh 根文件系统配置](../scripts/customize-phosh.sh)
+
+#### 12 月 10 日凌晨空闲重启监控
+
+每次发出重启请求前保存设备标识、开机时间、显示控制器状态、运行中的通话、失败单元、阻塞线程和近期故障。00:14、01:14 两轮均确认空闲且无通话，正常重启并完成开机后 120 秒观察。两轮均记录 SPF 回复就绪，DSI 提交失败和 DSP 就绪超时均为零。[监控记录](../build/dsi-adsp-repair-20261209/overnight/events.jsonl)
+
+02:14 的第三轮在 `DPMS Off`、MDSS 为 `active`、无通话和无阻塞线程时发出普通重启。系统接受指令。主机于 02:15:15 再次枚举到 USB NCM，USB 地址有 ICMP 应答，USB SSH 未恢复可用。到 02:19 仍读不到新的开机 ID 或系统日志，定时重启按无法操作的条件停止。现有数据无法确定设备卡住的具体阶段。[重启前状态](../build/dsi-adsp-repair-20261209/overnight/reboot-20261210-021446/scheduled-preflight.log) · [连接时间线](../build/dsi-adsp-repair-20261209/overnight/reboot-20261210-021446/observer.log) · [USB 枚举](../build/dsi-adsp-repair-20261209/overnight/reboot-20261210-021446/late-usb-device.log) · [SSH 复核](../build/dsi-adsp-repair-20261209/overnight/reboot-20261210-021446/late-ssh-confirmation.log)
+
+接续排查在 USB 网卡上收到了来自手机链路本地 IPv6 地址的 ICMP 应答，同一地址的 SSH 连接仍失败。Windows 记录的最后一次 USB 枚举仍为 02:15:15。本机尝试更新 USB 网卡的 DHCP 租约，等待应答超时。先前未绑定接口的 Wi-Fi 探测走的是主机的 TUN 路由，无法验证手机上的端口。重新从实体局域网接口访问重启前记录的 Wi-Fi 地址也超时。主机监听到 08:00。若能用已配对的 SSH 主机密钥重新登录，先保存异常轮次的日志，再恢复每轮空闲检查，并从恢复连接起至少等待一小时才允许下一次定时重启。[恢复监听](../build/recovery-20261210/recovery-events.log)
+
+补充的诊断工具通过 USB 监听，使用独立配对密钥和每次连接的随机挑战，按开机 ID 抓取 `/dev/kmsg`。ARM64 QEMU 在隔离的 Ubuntu 根文件系统上验收了错误密钥被拒绝、启动早期记录可回放、SSH 停止后仍收到了模拟的基带停止事件、未匹配的应用日志被过滤。模拟使用虚拟网卡，真机的 USB NCM 采集待验证。手机上尚未安装这项诊断。[采集验证](../build/recovery-20261210/verify-relay-qemu.log) · [抓取样本](../build/recovery-20261210/relay-qemu-capture.log)
+
+07:54 机主手动重启后，电脑通过固定主机密钥重新登录，经开机 ID 核对取回连续三轮日志。02:14 发起的软件重启确实到达 `reboot.target`，持久日志记录到同步文件系统和 journald 停止。随后异常轮已经挂载 `/dev/sda14` 并启动 Ubuntu 服务，约第 18.59 秒完成 USB NCM 启动。第 38.62 秒，内屏控制器 MDSS 的依赖延迟探测超时，`msm-mdss` 返回 `-110`。第 39.72 秒后无持久记录，该轮未留下 SSH 启动记录或 pstore 转储。配套内核源码中的平台探测和电源域路径把 `dispcc` 提供的 `MDSS_GDSC` 列为下一项核对点。该轮没有现场调用栈，整机停顿的底层原因待验证。[关机尾段](../build/recovery-20261210/last-known-boot-timeline.log) · [异常启动](../build/recovery-20261210/previous-boot-timeline.log)
+
+手动重启的开机后 120 秒日志无 DSI `Atomic commit failed` 或 DSP SPF 查询超时。DSP 在第 44.09 秒回应就绪，SSH 在第 55.78 秒启动。第 57.55 秒另有一次 SoundWire 退出时钟停止状态超时，00:14 和 01:14 的正常轮也各有一次同类告警。恢复连接时内屏报告 `DPMS On`，第 131 秒已报告 `DPMS Off` 且 MDSS 为 `active`，未采到阻塞线程。主机的接续监控最初因手机尚无 Wi-Fi 地址而退出，修正空地址输出后于 07:55:50 恢复。[前两分钟日志](../build/recovery-20261210/manual-reboot/first-120s.log) · [后续状态](../build/recovery-20261210/manual-reboot/state.log) · [监控记录](../build/dsi-adsp-repair-20261209/overnight/events.jsonl)
+
+#### 12 月 10 日提前加载内屏时钟驱动
+
+在 PHB110 上回读了 A 槽 Ubuntu 启动镜像、COS15 831 的 `vendor_boot_a` 和 `dtbo_a`，摘要均与留档一致。运行内核为 `7.3.5-salami-phosh-adsp`。实际 `dispcc-sm8550` 为模块，向 MDSS 提供时钟和 `MDSS_GDSC` 电源域。安装 `/etc/modules-load.d/64-salami-dispcc.conf`，在系统初始化阶段显式加载模块。标准 Phosh 构建安装同一配置。ARM64 QEMU 使用隔离根确认该模块可由 `systemd-modules-load` 成功加载，虚拟机正常关机。[真机预检](../build/mdss-boot-repair-20261210/firmware-preflight.sh.log) · [配置](../config/salami-display-clock.conf) · [QEMU 验证](../build/mdss-boot-repair-20261210/verify-qemu.log)
+
+08:08 在确认空闲、无通话且无阻塞线程后发出一次正常重启，约 4.5 秒到达 `reboot.target`。新一轮在开机第 6.49 秒加载显示时钟模块，第 53.22 秒进入图形目标，第 54.89 秒恢复已配对的 USB SSH。监控到开机第 120.03 秒，MDSS 探测超时、DSI 提交失败和 DSP SPF 等待超时均为零。DSP 约第 40.29 秒就绪，仍有一次 SoundWire 时钟恢复告警。随后复查 MDSS 驱动已绑定、运行时电源状态为 `active`，DSI 连接且无阻塞线程。间歇性故障的复现率仍需多轮真机对照。现场撤销时移除该模块加载配置，下一次开机恢复按需加载。[关机日志](../build/mdss-boot-repair-20261210/shutdown-tail.log) · [开机前两分钟](../build/mdss-boot-repair-20261210/startup-first120s.log) · [真机回读](../build/mdss-boot-repair-20261210/verify-display-clock.sh.log)
+
+#### 12 月 10 日重启卡死路径复核
+
+- 02:14 异常轮的 MDSS 探测超时没有在启用显示时钟早载后的 08:08、09:08 两轮重现。四份启动日志（异常轮、07:54 手动重启、两轮早载对照）均记录十条 `15000000.iommu` 的 MDSS `SID 0x1c00` 地址转换故障。09:08 的十条发生在内核第 0.205 秒附近。将已有只读 RAM 试验所用的 SM8550 MDSS 交接补丁纳入标准 Phosh 构建。ARM64 夹具使用新构建的驱动源码，确认只有新增的 SM8550 MDSS 匹配项改变默认域。物理屏出图和此改动对卡死复现率的影响仍待本构建实机验证。[09:08 内核日志](../build/mdss-boot-repair-20261210/noon-monitor/reboot-20261210-090804/startup-kernel.log) · [域选择回归](../build/reboot-freeze-review-20261210/domain-test.log) · [此前同机试验](../build/rpmh-field-20261207/session-ram-field-marker.txt)
+- 运行中唤醒曾捕获到 MDSS 在 RPMh 请求中等待，并拖住 UFS 和 GPU 的互连请求。基带停机另有一次在 `rmtfs` 的 GSI 清表完成等待中卡住。本次用标准构建所用的固定内核源码重跑两个独立 ARM64 夹具。RPMh 补丁在持续取槽冲突时十秒返回并保留在途请求。IPA 补丁在两种交错中都保住完成中断。两条路径的真实硬件停顿仍需用各自的候选和对应触发条件复测。[唤醒线程栈](../build/freeze-20261208/stockrescue-driver-193837.log) · [基带关机记录](#12-月-7-日完成中断读回补丁真机试验) · [RPMh 回归](../build/reboot-freeze-review-20261210/rpmh-test.log) · [IPA 回归](../build/reboot-freeze-review-20261210/ipa-test.log)
+
+## 12 月 7 日窗口预览候选构建与复测
+
+- 通过已校验主机密钥的 USB SSH 接入 PHB110。运行内核仍为 `7.3.5-salami-phosh-adsp`，根为 `/dev/sda14` ext4，沿用 `phb110-ubuntu-userdata-20261205T050700Z` 部署和 ColorOS `PHB110_15.0.0.831(CN01)` 的 A 槽记录。Phosh、Phoc 均为 `0.54.0-1`，手机停在 Phrog 登录界面。本次运行未暴露槽位或解锁属性。
+- 这次开机 `salami-prepare-gpu.service` 返回 1。内核在开机约 11.25 秒记录 GPU SMMU 初次探测 `-110`，约 52.58 秒记录 Adreno 加载失败，随后才记录 SMMU 绑定。复查时 `3da0000.iommu` 已绑定 `arm-smmu`，`3d00000.gpu` 仍无驱动，只有 DPU 的 `card0`，缺少 Adreno 渲染节点。现有服务支持重新探测，需在有管理员授权时执行，再以出现 `/dev/dri/by-path/platform-3d00000.gpu-render` 和桌面实际使用 Adreno 为准。[真机启动日志](../build/phosh-preview-20261206/gpu-preflight-20261207.log)
+- 从 Ubuntu 签名源恢复 `0.54.0-1` 源码和编译依赖。Phoc 候选的 ARM64 可执行文件已链接，并在 QEMU 用户态以无屏 `pixman` 后端启动。Wayland 客户端收到 `wl_output`、`xdg_wm_base` 和 `zwlr_screencopy_manager_v1`。此检查验证候选启动及软件渲染入口，分离 DRM 节点的完整预览仍需在 Adreno 可用的真机复测。[Phoc QEMU 启动日志](../build/phosh-preview-20261206/phoc-qemu-start.log)
+- Phoc 上游测试在 QEMU 的 Xvfb 环境并行运行时有 16/20 项通过。串行复跑通过 `layer-shell`，`xdg-shell`、`xx-cutouts` 和 `xwayland` 仍触发测试夹具超时。用相同构建对象和 Ubuntu 原版 `render.c` 链接对照库，三个超时均可复现。[候选并行测试](../build/phosh-preview-20261206/phoc-qemu-meson-tests.log) · [候选串行复跑](../build/phosh-preview-20261206/phoc-qemu-meson-serial.log) · [原版串行对照](../build/phosh-preview-20261206/phoc-qemu-serial-baseline.log)
+- 将 ARM64 候选 `phoc 0.54.0-1+salami.preview1` 上传到同一真机的用户运行目录，回读 SHA-256 后解包。独立 Phoc 进程以无屏 `pixman` 启动，真机客户端收到窗口和截屏协议，测试后清理临时目录。12 月 7 日这次检查覆盖手机上的 ARM64 用户空间和软件渲染路径。[真机无屏检查](../build/phosh-preview-20261206/phoc-phone-headless-20261207.log) · [Phoc 包校验](../build/phosh-preview-20261206/packages/PHOC-SHA256SUMS)
+- 从同版 Ubuntu 源码打出 Phosh、Phoc 候选包 `0.54.0-1+salami.preview1`，保留两个 Ubuntu 原版主包。Phosh 构建使用 `nocheck` 和 `nodoc`，另有 Windows 工作区保存的 ARM64 启动跟踪对照。两个补丁的副本已放入仓库 `patches/`，候选包供隔离复测。[Phosh 补丁](../patches/phosh-keep-window-preview.patch) · [Phoc 补丁](../patches/phoc-thumbnail-render-node.patch) · [Phosh 打包日志](../build/phosh-preview-20261206/phosh-runtime-build.log) · [软件包 SHA-256](../build/phosh-preview-20261206/packages/SHA256SUMS)
+- 在 ARM64 QEMU 用户态解包两组候选，生成 Phosh 设置索引，以独立 D-Bus 和无屏 `pixman` 启动桌面。打开 GTK 测试窗口，模拟上划，用 Phosh 截图接口保存抽屉。33 秒后 Wayland 仍报告同一测试窗口在后台，截图可见该窗口的彩色缩略图。该轮覆盖打包后的软件渲染和窗口总览，真机的 Adreno 硬件渲染及「无暇」与 Firefox 冷启动待复测。[QEMU 桌面回归](../build/phosh-preview-20261206/desktop-pair-qemu-20261207.log) · [33 秒后的抽屉截图](../build/phosh-preview-20261206/smoke-evidence/overview-after.png)
+- 经机主授权重启现有 GPU 准备服务，服务返回 `Result=success`，真机出现 `renderD128`。随后尝试登录时，Phrog 会话中的发行版 Phoc 在 `drm_mode_atomic_ioctl → mdss_runtime_resume → icc_set_bw → rpmh_rsc_send_data+0x1c0/0x244` 进入不可中断等待，Greetd 登录助手在 `ext4_lookup → __bio_queue_enter` 等待根盘 I/O。USB SSH 起初仍能执行部分只读命令，后续 SSH 连接被关闭，电脑仍枚举到 Linux NCM `1d6b:0104`。Phoc 的等待位置与此前同版内核的 [RPMh 冻结记录](#重启停顿时区分-linux-usb-和-qualcomm-9008) 一致，现场无法完成图形登录和 Adreno 预览回归。
+
+## 12 月 6 日 Phosh 窗口预览
+
+真机是国行 PHB110（项目 `22811`），沿用 ColorOS 15 `PHB110_15.0.0.831(CN01)` 和 A 槽安装记录。通过固定主机密钥的 USB SSH 操作内置 Ubuntu 构建 `phb110-ubuntu-userdata-20261205T050700Z`，内核 `7.3.5-salami-phosh-adsp`，Phosh、Phoc 均为 `0.54.0-1`，Gapless（「无暇」）为 `4.6-3`。本轮从运行中的 Ubuntu 测试，底包、解锁和槽位沿用既有验收记录。
+
+- 22:52:50 冷启动「无暇」，随后从底部上划返回抽屉。窗口卡片转圈，Phoc 同期报告缓冲区分配失败，Phosh 报告 `screencopy failed`。22:53:20，Phosh 记录启动跟踪超时并隐藏卡片。同一个 `g4music` 进程及 Wayland 顶层窗口在 33 秒检查和稍后的只读复查中仍存在。[转圈截图](../build/phosh-preview-20261206/gapless-spinner.png) · [超时后截图](../build/phosh-preview-20261206/gapless-card-removed.png)
+- 23:11 从 Firefox 返回抽屉时，Phosh 请求最大 `627×1344` 的缩略图，Phoc 实际返回 `627×1285` 的缓冲区规格。GBM 分配失败后，抽屉仍显示此前成功抓取的 Firefox 预览。手机上的线性 ARGB8888 独立对照中，DPU 显示节点接受 `627×1344`，拒绝 `628×1346`（`EINVAL`），Adreno 渲染节点两种尺寸均可分配。用手机原版 wlroots 为 Adreno 创建独立分配器后，`628×1346` 可分配并提交 GLES2 渲染。[Firefox 实测日志](../build/phosh-preview-20261206/firefox-live-trace.log) · [Firefox 旧预览截图](../build/phosh-preview-20261206/firefox-cached-preview.png)
+- Phosh 0.54 的启动跟踪在有应用 ID 时提前返回，跳过了匹配窗口后的取消超时操作。候选回移上游修复，同时按真实窗口是否存在决定是否清理卡片。ARM64 QEMU 用户态夹具用同版源码比对了匹配和不匹配的应用 ID、空 ID，以及有窗口但无缩略图的卡片。Phoc 0.54 候选在显示与渲染 DRM 节点分离时优先从渲染节点分配离屏缩略图缓冲区。[Phosh 候选补丁](../build/phosh-preview-20261206/phosh-keep-window-preview.patch) · [Phoc 候选补丁](../build/phosh-preview-20261206/phoc-thumbnail-render-node.patch) · [QEMU 对照](../build/phosh-preview-20261206/phosh-window-tracking-qemu.log) · [Phosh 上游修复记录](https://whatsnew.fyi/product/phosh/releases/v0.59.0)
+- 本轮收尾取消了候选包构建队列，允许已开始的 `dpkg` 在独立 WSL 构建根里完成当前依赖事务。候选包尚未编出或装上手机，USB SSH 后续连接中断。接续时先完成 ARM64 包构建和隔离桌面回归，再在恢复连接的真机上分别冷启动「无暇」和 Firefox，上划返回抽屉并等待超过 30 秒，核验两张缩略图和窗口卡片。[依赖接续脚本](../build/phosh-preview-20261206/resume-preview-dependencies.sh) · [构建与证据目录](../build/phosh-preview-20261206/)
+
+## 12 月 6 日 Phosh 截屏组合键
+
+- 通过固定主机密钥的 USB SSH 只读核对 OnePlus 11 (`salami`) 的内置 Ubuntu `phb110-ubuntu-userdata-20261205T050700Z`。运行内核 `7.3.5-salami-phosh-adsp` 未启用 `CONFIG_INPUT_UINPUT`，Phosh 截屏绑定读回 `['<Shift>Print']`。ColorOS 底包和槽位沿用此前 PHB110 `PHB110_15.0.0.831(CN01)` 的 A 槽安装记录，运行中的 Ubuntu 本轮未提供 Bootloader 字段。实体组合键待上机验收。
+- 按键逻辑本地检查覆盖两种按下顺序、分开按键、超过 150 毫秒的两键间隔，以及按住组合或重新按下其中一键时只触发一次。新 Phosh 配置启用 `CONFIG_INPUT_UINPUT=y`，组合键复用发行版 Phosh 的 `Shift` + `PrtSc` 绑定。[本地检查](../build/screenshot-shortcut-20261206/state-machine.log)
+- 在现有 Ubuntu ARM64 外置根的隔离副本中加入候选服务和 `uinput` 测试模块。首轮在系统启动阶段超时。后续轮次切换到 USB 根，但测试入口以状态 1 退出，截屏服务的日志为空，尚未产生可验收的截图。加了逐步诊断的重跑在来得及执行用例前停止。[启动超时](../build/screenshot-shortcut-20261206/qemu-shortcut-stage-first-timeout.log) · [用例退出](../build/screenshot-shortcut-20261206/qemu-shortcut-fixture-first.log) · [诊断入口](../build/screenshot-shortcut-20261206/verify-qemu.sh)
+- 收尾时停止了本轮 QEMU 和标准 Phosh 构建。标准构建使用 `/opt/salami-build/phosh-screenshot-20261206T145346Z`，已合并 `CONFIG_INPUT_UINPUT=y`，在 ARM64 内核编译阶段停止，尚无交付镜像。接续时先重跑带诊断的 QEMU 用例，核对两个设备别名、服务启动及实际 PNG，再通过正常入口用新目录构建和复验。实机试启动前重新核对底包、解锁状态和槽位。[构建日志](../build/screenshot-shortcut-20261206/build-20261206-stopped.log) · [候选配置](../config/salami-screenshot-keys.service)
+
+### 12 月 7 日复验
+
+- ARM64 QEMU 中，udev 为模拟的 `pmic_pwrkey` 和 `gpio-keys` 创建两个别名，自动启动了截屏服务并注册虚拟输入设备。首次图形会话因 Bubblewrap 拒绝继承的能力而退出。改用项目已有的普通用户会话权限后，Phosh 0.54.0 启动并取得 `org.gnome.Shell.Screenshot`。后续用这个 D-Bus 名称确认截屏管理器就绪，并在虚拟机内设置 logind 忽略模拟电源键的关机动作。[会话启动故障](../build/screenshot-shortcut-20261206/qemu-shortcut-session-caps.log) · [设备和截屏管理器日志](../build/screenshot-shortcut-20261206/qemu-shortcut-idle.log)
+- 从模拟板载设备先按电源键再按音量下键，虚拟输入只发出一组 `Shift` + `PrtSc`，Phosh 保存了一张 `480×960` PNG 并更新剪贴板。随后反序按键也发出同一组事件，但首次截屏仍在收尾，Phosh 拒绝并行截屏。重跑给通知和画面资源释放留出时间。[首张 PNG 和 Phosh 忙碌日志](../build/screenshot-shortcut-20261206/qemu-shortcut-completion.log)
+- 重跑从 ARM64 隔离 USB 根启动发行版 Phosh 0.54.0。两种按键顺序各生成一张 `480×960` PNG 并更新剪贴板。组合按住和回按其中一键期间均无重复截屏，组合测试结束后 Phosh 未记录单键电源动作。音量下单按的按下和释放事件均转发，Phosh 分别识别了电源键单独长按和短按。用例通过后虚拟机正常关机。本轮用匹配的 `uinput` 测试模块验证，成品镜像将使用内建 `uinput`。[QEMU 截屏与单键日志](../build/screenshot-shortcut-20261206/qemu-shortcut-recovery.log)
+- 标准 `scripts/build.sh phosh` 构建为 `phosh-adsp-f0dde104-20261207T002527Z`，产物在 `/opt/salami-build/phosh-screenshot-20261207T002448Z/artifacts/`。`boot-phosh-usb.img`、配套内核包、内核配置、源码记录、ARM64 软件包清单、ADSP 清单和 `rootfs.tar.xz` 均通过该批的 SHA-256 校验。[构建日志](../build/screenshot-shortcut-20261206/build.log) · [SHA-256 清单](../build/screenshot-shortcut-20261206/candidate-SHA256SUMS.txt)
+- 从成品 `rootfs.tar.xz` 解包独立 QEMU 测试盘，配合同次构建的内核和内建 `uinput`。回读 Phosh / Phoc `0.54.0-1` 和 `python3-evdev` `1.9.3-1build1`。两种顺序各保存一张 `480×960` PNG，音量下单按的事件转发及 Phosh 电源键长短按再次通过。`scripts/verify-phosh.sh` 同轮验证了成品内核包与 ADSP 清单，跳过同名非 USB 根，拒绝缺少发布标记的 USB 根，再从正确 USB 根启动至串口登录。PHB110 尚待用外置盘临时启动并实测按键。[成品截屏回归](../build/screenshot-shortcut-20261206/qemu-shortcut.log) · [成品外置根回归](../build/screenshot-shortcut-20261206/standard-qemu/qemu-systemd.txt)
+
 ## 12 月 5 日 Phosh 日常应用
 
 - 真机为 PHB110，内置 Ubuntu 构建 `phb110-ubuntu-userdata-20261205T050700Z`。用固定主机密钥的 USB SSH 复核 `/dev/sda14` ext4 根、A 槽启动镜像和只读 `modem_a`。基带有效数据的 SHA-256 与已验签的 ColorOS `PHB110_15.0.0.831(CN01)` OTA 一致。
@@ -1133,6 +1219,329 @@ Windows 侧可在正常运行时启动 `scripts/watch-salami-usb.ps1 -Seconds 30
 PHB110 的 `apps_rsc` 配置了三个活动槽。`rpmh_rsc_send_data()` 原先先设置软件占用位、释放锁，再写命令地址和 `CMD_ENABLE`。并发请求通过相同的锁检查硬件寄存器，在这段间隔里可能漏掉尚未编程的同地址请求。候选将命令寄存器的写入和读回放到锁内，保持在锁外触发请求。等待超过一秒时，每个控制器在本次开机记录一次槽位、地址、命令状态、RSC 完成中断及 GIC pending 状态。记录是一组瞬时读数，硬件可在采样期间完成事务。[内核补丁](../patches/salami-rpmh-tcs.patch)
 
 ARM64 QEMU 用户态夹具运行从基线和候选驱动提取的实际 C 函数，模拟第二个提交者在释放锁时申请同地址或不同地址的槽。基线在活动槽和借用的唤醒槽两种路径都允许第二个同地址请求先占用另一个槽。候选在这两条路径都将同地址请求留待重试，不同地址仍能占用空闲槽。模拟两次长等待时，候选输出一次诊断，两笔均在模拟硬件完成后继续。该结果确认了代码竞争，尚需实机复现才能把此前的冻结归因到这处竞争。互连 BCM 调用本身还有串行锁，实机若仍卡住，应按记录的地址和中断状态继续定位。[ARM64 夹具日志](../build/rpmh-trial-20261206T143209Z/qemu-tcs-model.log)
+
+另用现机的 `7.3.5-salami-phosh-adsp` 配置重编该补丁，内核配置、`Module.symvers` 和 Salami DTB 均与基线一致。RAM 启动包 `rpmh-ram-20261206T145107Z` 的 SHA-256 为 `d0cab2df5dbd23aa1834b35d570209e407a582a51ad273f36b64042ccef5b120`。ARM64 QEMU 验证了六个只读盘、以 `ro,noload` 挂载已知 userdata、写入留在 RAM 上层及配套模块可见。系统标记错误时拒绝切根。两次测试前后分别比较六盘的逻辑内容摘要，全部一致。首次运行在宿主模拟超时后复跑，内容复核按非零逻辑块及偏移计算，以适应稀疏文件的分配变化。[AVB 校验](../build/rpmh-trial-20261206T143209Z/stock-compare/ram/avb.txt) · [正常启动](../build/rpmh-trial-20261206T143209Z/stock-compare/logical-check/ram-positive-qemu.txt) · [拒绝错误标记](../build/rpmh-trial-20261206T143209Z/stock-compare/logical-check/ram-negative-qemu.txt)
+
+23:15，重新核对同一台 PHB110、40 个 ColorOS `PHB110_15.0.0.831(CN01)` 基带固件文件、已解锁和可启动的 A 槽后，用 `fastboot boot` 临时加载这份镜像。Linux USB 网卡出现，SSH 握手超时。机主照片显示 `greetd` 无权切换工作目录，随后在会话工作进程里退出。直接从该镜像解出 RAM 上层归档，归档根、`etc`、`usr` 和 `usr/lib` 均为 `0700`。旧 QEMU 只使用 root 测试切根，漏掉普通用户的目录访问。修正打包脚本中的目录和单元文件权限。23:19 经固定主机密钥的 SSH 确认手机已回到内置 Ubuntu，根为 `/dev/sda14` ext4，`greetd` 活动。这轮未能进入图形会话复测 RPMh 假死。[实机加载](../build/rpmh-trial-20261206T143209Z/stock-compare/field-fastboot-boot.txt) · [镜像目录权限](../build/rpmh-trial-20261206T143209Z/stock-compare/field-image-directory-modes.txt)
+
+新增的普通用户回归继续检出 `depmod` 生成的模块索引为 `0600`，单独以 `umask 022` 生成索引。最终 RAM 试机包 `rpmh-ram-20261206T153139Z` 使用配套的 `7.3.5-salami-phosh-adsp-rpmh-trial` 内核包，AVB 校验通过，Windows 回读 SHA-256 为 `5f5a3ca5354d72b8efbcce0b5713ac5d9ed574ca7dc37141398b9e07a578201b`。ARM64 QEMU 按模拟的 greeter 和普通用户 UID 分别切换到各自的工作目录，验证可执行文件、单元文件和模块索引可访问。正确标记的系统切入 RAM 上层，错误标记触发拒绝，两轮各自通过六盘逻辑内容比较。修正版待 PHB110 实际登录和假死复测。[RAM 打包脚本](../scripts/build-rpmh-ram-trial.sh) · [最终镜像](../build/rpmh-trial-20261206T143209Z/ram-nonroot-artifacts/boot-rpmh-ram.img) · [普通用户回归](../build/rpmh-trial-20261206T143209Z/ram-nonroot-qemu/ram-positive-qemu.txt) · [保护回归](../build/rpmh-trial-20261206T143209Z/ram-nonroot-qemu/ram-negative-qemu.txt)
+
+同一补丁的完整外置 Phosh 构建 `phosh-adsp-rpmh-trial-f0dde104-20261206T143246Z` 已打包，配套启动镜像通过 AVB 校验。`scripts/verify-phosh.sh` 在 ARM64 QEMU 拒绝了同名非 USB 根和缺少标记的 USB 根，随后从有效 USB 根启动至 `salami-phosh login:`，模拟内置盘的 SHA-256 前后一致。该测试覆盖外置根筛选和系统启动，PHB110 内屏登录、RPMh 硬件行为和通话仍待在修正版上实测。[构建摘要](../build/rpmh-trial-20261206T143209Z/SHA256SUMS) · [QEMU 回归](../build/rpmh-trial-20261206T143209Z/qemu/verify.log)
+
+### 12 月 7 日内置 Ubuntu 假死与 IMS 复核
+
+按单调时钟和联网后的时间同步记录计算，PHB110 约 08:19:32 从内置 Ubuntu 开机。固定主机密钥的 USB SSH 回读构建 `phb110-ubuntu-userdata-20261205T050700Z`、内核 `7.3.5-salami-phosh-adsp` 和 `/dev/sda14` ext4，40 个基带固件文件匹配 ColorOS `PHB110_15.0.0.831(CN01)`。本次启动完成了 ext4 日志恢复，未见 pstore 文件或当前启动的内核阻塞报告。昨晚 23:14 已停止 ModemManager 和 greetd，随后 `session-18.scope` 等待约 90 秒后终止 `gnome-session-i`，23:15:33 到达重启目标。昨晚两次正常到达图形目标后分别出现 ModemManager `SIGSEGV`，当前系统无对应转储。21:03 那次的持久日志停在用户运行时目录退出附近，未记录到达重启目标。[开机、固件及 IMS](../build/rpmh-field-20261207/stock-boot-and-ims.txt) · [时间同步与转储检查](../build/rpmh-field-20261207/dump-and-shutdown.txt)
+
+本次系统可持续通过 SSH 响应，3GPP 为 `home`、数据已连接，但 `81voltd` 未启动，IMS 未注册。08:28:58 临时启动 `81voltd`，08:29:03 基带回报 IMS 已注册、语音及短信服务可用。期间未重启，ModemManager 重启次数为零，蜂窝保持连接。记录后停止 `81voltd`，恢复此前服务状态。08:30:53 再次回读时，手机仍可通过 USB SSH 登录，IMS 已退出注册，语音不可用。完整 Phosh 构建已在 `ModemManager.service.wants` 下接入该服务，并由就绪标记限制启动。此次未发起呼叫，确认的是一条可独立于全机卡顿出现的 IMS 注册故障。RPMh 修正版仍需上机验证当次能否登录、熄屏唤醒及正常回退。[同次开机 IMS 前后对照](../build/rpmh-field-20261207/ims-runtime-comparison.txt) · [完整构建复验](../build/rpmh-trial-20261206T143209Z/qemu/verify.log)
+
+#### 12 月 7 日上午假死的日志回读
+
+19:15 经固定主机密钥的 USB SSH 重新接入。以网络校时和单调时钟换算，这一轮约于 19:06:17 启动，沿用 `phb110-ubuntu-userdata-20261205T050700Z` 和 `7.3.5-salami-phosh-adsp`。当前启动已绑定 Adreno 和 SMMU，存在渲染节点，SSH 可执行命令，采样未见 D 状态线程。上一轮持久日志截至 09:09:49，无正常关机或重启记录。当前启动记录 `sda14` 完成 ext4 日志恢复，两处 pstore 未找到崩溃记录。[前后两轮日志](../build/rpmh-field-20261207/evening-previous-boots.txt) · [当前启动回读](../build/rpmh-field-20261207/evening-live-readback.txt)
+
+上一轮 09:08:14 执行 Adreno 重新探测时，`__iommu_probe_device` 记录晚绑定告警。GPU 随后绑定并加载 GMU 固件，09:09:32 USB SSH 仍能完成会话。对照「排查应用抽屉预览图转圈」当时实时抓到的 `/proc` 调用栈，图形登录的 Phoc 在 `mdss_runtime_resume → icc_set_bw → rpmh_rsc_send_data+0x1c0/0x244` 等待，登录助手同时在 `ext4 → __bio_queue_enter` 等待 I/O。这与 12 月 6 日音频测试期间的两个阻塞位置相符。09:44 电脑仍枚举到 NCM，IPv6 回应约 1 毫秒，SSH 等待服务端握手超时。GPU 告警及重新绑定是复现前的时间线记录，仍缺在途 RPMh 事务和完成中断的实机读数。[早期线程调用栈](../build/rpmh-field-20261207/morning-freeze-task-stacks.txt) · [GPU 与会话时间线](../build/rpmh-field-20261207/morning-failure-kernel-and-journal.txt) · [USB 现场](../build/rpmh-field-20261207/morning-ncm-check.txt)
+
+经机主要求，本轮通过 SSH 读取日志，未重启手机或复跑图形登录。后续临时试机可用同一安装的图形登录作为复现入口，观察修正版是否仍出现相同槽位等待，并同步从电脑采集 RPMh 诊断记录。[修正版及回退验证](#12-月-6-日-rpmh-命令槽并发试验)
+
+#### 12 月 7 日晚间临时试机的重启入口
+
+机主同意现场配合后，经固定主机密钥的 USB SSH 核对同一台 PHB110 运行原内置构建和 `7.3.5-salami-phosh-adsp`，40 个基带固件文件符合 COS15 `.831`，也重新核对了临时镜像 SHA-256。`systemctl --no-block --reboot-argument=bootloader reboot` 返回成功。19:30:11，Windows 仍看到 Linux NCM，IPv6 邻居应答，SSH 端口立即拒绝，Fastboot 为空。卡点出现在退出原系统到进入 Bootloader 之间，电脑尚未加载候选镜像。两分钟等待后请机主协助通过机身按键进入 Bootloader。[关机阶段连接记录](../build/rpmh-field-20261207/evening-trial-linux-shutdown.txt)
+
+手动重启后，电脑重新通过 USB SSH 接入原内置 Ubuntu。上一轮日志在 19:25:21.950 记录 `System is rebooting`，约 40 毫秒后最后的用户管理器日志止于进入 `exit.target`。单独读取上一轮的 `.journal~` 分段，也没有后续系统关机目标、存储同步或内核阻塞记录。目前开机时 ext4 完成日志恢复，未见 `sda14` 或 UFS 错误，也未找到 pstore 崩溃记录。由此确认原系统接到了重启请求并未完成退出，尚不能把此轮的具体阻塞归到上午已捕获的 RPMh 等待点。[重启后只读检查](../build/rpmh-field-20261207/evening-after-manual-restart.txt) · [单独回读日志分段](../build/rpmh-field-20261207/evening-journal-segments.txt)
+
+19:43:39 从恢复后的内置 Ubuntu 再次请求进 Bootloader，实时日志只保留到重启被接受和 SSH 断开。约 100 秒后电脑枚举到此前已确认身份的一加 11，回读为 `kalama`、非 userspace Fastboot、已解锁且当前 A 槽可启动。19:46:50，修正版 `rpmh-ram-20261206T153139Z` 临时加载完成。USB SSH 读到候选内核、RAM overlay、六个只读 UFS 盘，Phrog greeter 运行，Adreno 渲染节点存在。采样内有短暂的 DPU 中断、DMA fence 或互连等待，随后消失，未见持续的 RPMh 槽位等待。此次未观察到通过 Phrog 启动的普通用户桌面会话。[重试 USB 记录](../build/rpmh-field-20261207/second-bootloader-usb.txt) · [临时镜像加载](../build/rpmh-field-20261207/second-ram-trial-fastboot.txt) · [候选实时日志](../build/rpmh-field-20261207/second-ram-trial-live.txt)
+
+候选在 19:49:49、开机第 177 秒仍可通过 SSH 采样。19:49:51 的回退计时附近 SSH 关闭。两分钟后电脑仍可通过 USB IPv6 到达 Linux，SSH 端口拒绝连接。机主确认后来由机身按键恢复，19:56 电脑回读原 `7.3.5-salami-phosh-adsp` 和 `/dev/sda14` ext4。候选已通过本次图形登录界面启动，自动退出到原系统仍复现停顿。[会话状态](../build/rpmh-field-20261207/second-ram-trial-login-readback.txt) · [内置系统恢复](../build/rpmh-field-20261207/second-ram-trial-return.txt)
+
+现机设备树为 ramoops 控制台预留 2 MiB，本次运行的旧候选缺少 `CONFIG_PSTORE_CONSOLE`。正常构建入口为 RPMh 试验启用该选项。用已经验证的 RPMh 源码在独立构建目录重编，配置对照只改变这一项，Salami DTB 一致，重新配套打包模块。新版 RAM 镜像 `rpmh-ram-20261207T115531Z` 通过 AVB 校验，Windows 回读 SHA-256 为 `bd3549bf66cfc21a8427490633e092a9c1ab7a7238b1ca1eb6114bd75d2fe2ec`。ARM64 QEMU 验证普通用户访问、正确根切换和错误根拒绝，六个模拟磁盘前后内容一致。带 ramoops 的模拟器可在温重启后读出上一轮内核控制台信息。另在两个 QEMU 进程间保留同一块模拟 RAM，新版写入后，关闭 `PSTORE_CONSOLE` 的旧 RPMh 内核仍能从 `/sys/fs/pstore` 读回。真机按键恢复是否保留这块 RAM，以及新日志能否捕获阻塞点，仍需确认。[镜像](../build/rpmh-field-20261207/pstore-artifacts/boot-rpmh-ram.img) · [同版温重启](../build/rpmh-field-20261207/pstore-qemu/ram-positive-qemu.txt) · [旧内核回读](../build/rpmh-field-20261207/pstore-old-reader-qemu/ram-positive-qemu.txt) · [错误根验证](../build/rpmh-field-20261207/pstore-qemu/ram-negative-qemu.txt) · [Linux 内核 pstore 说明](https://cdn.kernel.org/doc/html/latest/power/shutdown-debugging.html)
+
+20:22 通过 USB SSH 复查内置系统的重启看门狗。systemd 报告 `RebootWatchdogUSec=10min`，`WatchdogDevice` 为空，`/sys/class/watchdog` 没有已注册的设备。本次启动因此无法依赖该超时在关机卡住时自动复位。机主此前通过机身按键恢复后，电脑重新连到内置 Ubuntu。20:27 用管理员权限分别只读回查 `/sys/fs/pstore` 和 systemd 的归档目录，两处都无上一轮的控制台或内核转储。[看门狗回读](../build/rpmh-field-20261207/stock-reboot-watchdog.txt) · [日志回读](../build/rpmh-field-20261207/stock-pstore-collector-baseline.txt)
+
+#### 12 月 7 日带宽命令数据库和显示交接复核
+
+经已配对 USB SSH 从内置 Ubuntu 读取本机 cmd-db，共 175 条资源条目，可在下一次出现 `TCS wait` 时把硬件地址对应到 ARC、BCM 或 VRM。现机 `apps_rsc` 的 Linux IRQ 为 14，GIC 硬件 IRQ 为 37，设备树有三个活动槽。`0x50030`、`0x50000` 分别是 `MM0` 和 `MC0`，源码显示它们对应高频多媒体内存路径和 EBI。下一轮以实际记录的在途命令、状态和中断为准。[本机命令数据库与中断](../build/rpmh-field-20261207/stock-rpmh-command-database.txt)
+
+同一启动的 `15000000.iommu` 报告了十条 SID `0x1c00` 的转换故障，首末时间为内核开机后约 0.168 和 0.171 秒。设备树把该 SID 分给 MDSS。稳定运行时，两轮采样的该上下文故障计数均为 8,779，而 RPMh 和 UFS 中断都继续增加。上游在同款 OnePlus 11 数据中记录了匹配的开机故障，并实测在 MDSS 客户端表中加入 `qcom,sm8550-mdss` 后正常交接。仓库回移这行补丁供独立对照。它让显示控制器启动时用恒等映射，正常 DRM 接管仍建立自己的分页域。ARM64 用户态夹具提取了新旧驱动实际匹配函数，确认只有 SM8550 MDSS 条目改变。该结果覆盖早期开机黑屏线索，先前运行和关机时的 RPMh 阻塞仍需实机验证。[真机故障采样](../build/rpmh-field-20261207/stock-smmu-live.txt) · [回移补丁](../patches/sm8550-mdss-smmu-handoff.patch) · [上游同型号试机](https://lkml.indiana.edu/2611.2/18843.html)
+
+显示交接候选 `rpmh-ram-20261207T121411Z` 以 `rpmh-ram-20261207T115531Z` 为对照，两者内核配置、Salami DTB 与模块符号版本一致。候选启动镜像通过 AVB 校验，Windows 回读 SHA-256 为 `e00c24d517e29869215067944b31c91919819aa8867720f82177a0e58359f61a`。ARM64 QEMU 完成普通用户访问、正确及错误系统标记、温重启回读和六个模拟盘内容比较。通用 QEMU 的设备树没有 Salami MDSS，显示故障消除及用户桌面回归仍须同机按相同入口对照。[显示候选镜像](../build/rpmh-field-20261207/mdss-handoff-artifacts/boot-rpmh-ram.img) · [匹配函数验证](../build/rpmh-field-20261207/mdss-handoff-domain-test.txt) · [QEMU 启动](../build/rpmh-field-20261207/mdss-handoff-qemu/ram-positive-qemu.txt) · [保护回归](../build/rpmh-field-20261207/mdss-handoff-qemu/ram-negative-qemu.txt)
+
+#### 12 月 7 日关机阻塞栈取证候选
+
+按同一 RPMh 源码重新配套构建内核和模块，设置线程连续阻塞约 20 秒后报告调用栈，关闭该报告触发内核 panic 的选项。RAM 版让 systemd 关机进度进入内核日志。ARM64 QEMU 加载单独的测试模块模拟 D 状态线程，确认温重启后 ramoops 中可读到原调用栈。测试模块只装入模拟根。测试前后六个模拟盘内容一致。[模拟阻塞调用栈](../build/rpmh-field-20261207/hung-task-qemu/ram-positive-qemu.txt) · [只读校验](../build/rpmh-field-20261207/hung-task-qemu-summary.log)
+
+真机上的 Ubuntu 软件包在启动后通过 `55-console-messages.conf` 把控制台日志级别设为 4。内核的 ramoops 控制台也受此阈值过滤，可能丢弃阻塞报告和 systemd 关机进度。RAM 版把该阈值设为 7。镜像 `rpmh-ram-20261207T123156Z` 复用同一个编译产物，内核配置、DTB 和 UFS 布局不变，Windows 回读 SHA-256 为 `9aa390f2321fb5796dfd5d76a0a538da541978de9a19a878190dedf007a8ff9f`。QEMU 用相同的初始控制台阈值复测，温重启后同时读回 INFO 级别标记和阻塞调用栈，DEBUG 标记被过滤。正确及错误根的六个模拟盘均通过内容校验。真机关机和按键恢复后能否保留记录，仍待验证。[真机日志阈值](../build/rpmh-field-20261207/stock-console-loglevel.txt) · [临时镜像](../build/rpmh-field-20261207/hung-task-console-artifacts/boot-rpmh-ram.img) · [QEMU 日志回读](../build/rpmh-field-20261207/hung-task-console-qemu/ram-positive-qemu.txt) · [镜像与只读校验](../build/rpmh-field-20261207/hung-task-console-qemu-summary.log)
+
+20:37，机主报告再次通过按键强制重启。Windows 在 20:37:30 重新枚举出 NCM，IPv6 SSH 随后读到原内置 `/dev/sda14`、`7.3.5-salami-phosh-adsp`，40 个基带固件文件仍匹配 COS15 `.831`。上一轮日志截至 20:35:49，最后一组记录属于一次 SSH 用户会话的退出，未见系统管理器进入重启目标。新启动记录 ext4 日志恢复及清理两个孤儿 inode，两处 pstore 都无上一轮记录。[USB 切换](../build/rpmh-field-20261207/latest-forced-restart-usb.txt) · [重启前后日志](../build/rpmh-field-20261207/latest-forced-restart-journals.txt) · [恢复后系统和底包核对](../build/rpmh-field-20261207/latest-forced-restart-identity.txt)
+
+旧调用栈里的 `__bio_queue_enter+0x184` 对应同一内置构建中 `schedule()` 的返回地址。该处等待队列解除冻结或完成运行时电源恢复，单凭这帧无法区分两者。Qualcomm UFS 的控制器恢复会在开时钟前通过 `icc_set_bw` 请求带宽，和 MDSS 共享 RPMh 路径，因此下一次假死同时观察 UFS、MDSS 的运行时状态、中断和等待线程。[旧调用栈](../build/rpmh-field-20261207/morning-freeze-task-stacks.txt)
+
+恢复后的内置 Ubuntu 通过 USB IPv6 SSH 完成 45 次只读采样，覆盖约 90 秒。UFS 控制器和根盘设备出现过活跃及挂起状态，RPMh 与 UFS 中断持续增加。四次采样中 CPU 调频线程短暂在 `rpmh_write_batch` 等待，下一次对应采样均未继续等待。未复现之前的显示或 ext4 阻塞。[重启后同步采样](../build/rpmh-field-20261207/stock-pm-waits-samples.txt)
+
+显示交接补丁已接入 `SALAMI_RPMH_TRIAL=1` 构建入口，并在试验构建的来源清单中记录补丁摘要。合并候选 `rpmh-ram-20261207T124932Z` 在取证版上加入 SM8550 MDSS 的启动交接修复。两版的内核配置、模块符号版本、设备树、UFS 布局及 1,442 个驱动模块逐项一致。Windows 回读新镜像 SHA-256 为 `8599656075fa02195e7de7e738a6dcc126c07df455718be85f9e29fa1034d224`。ARM64 QEMU 通过普通用户启动、错误系统标记拒绝、六盘内容校验、温重启回读 INFO 和阻塞栈。QEMU 使用通用虚拟设备，真机仍需核对 `0x1c00` 转换故障、桌面登录和关机恢复。[试验构建入口](../scripts/build.sh) · [合并候选](../build/rpmh-field-20261207/hung-task-mdss-artifacts/boot-rpmh-ram.img) · [QEMU 回归](../build/rpmh-field-20261207/hung-task-mdss-qemu-summary.log)
+
+#### 12 月 7 日 GNOME 会话退出等待复现
+
+上一次有明确 90 秒倒计时的 12 月 6 日关机中，23:14:00.512 停止 `session-18.scope`，23:14:00.559 起 GNOME 会话监视进程已退出，23:14:01.515 图形预备目标已停止。23:15:30.544，系统管理器向仍在会话范围内的 `gnome-session-init-worker` 发送 SIGKILL。约 3 秒后，到达 `reboot.target` 并开始同步文件系统。此次日志明确记录了用户会话退出等待，另几次需要按键恢复的晚期卡住尚缺现场调用栈。[原始时序](../build/rpmh-field-20261207/gnome-session-shutdown-comparison.txt)
+
+真机 `gnome-session-bin` 为 `50.1-0ubuntu0.1`，会话程序 SHA-256 与构建根中的发行版文件一致。上游进程在监视 FIFO 结束后读取 `graphical-session-pre.target` 状态并等候变更，未向 systemd 注册订阅。systemd 只在 API 总线上有订阅者时广播相应变化。用原版 ARM64 程序、真实私有 D-Bus 和模拟 systemd API 复现。若读取时状态仍为活跃且没有订阅者，随后目标停止，进程仍在等待。有其他订阅者或首次读取时目标已停止时，进程正常退出。[原版 ARM64 回归](../build/rpmh-field-20261207/gnome-session-logout-arm64.log) · [GNOME 会话源码](https://github.com/GNOME/gnome-session/blob/50.1/gnome-session/leader-systemd.c) · [systemd 广播条件](https://github.com/systemd/systemd/blob/v259.9/src/core/dbus.c#L1092-L1118)
+
+修正版在首次读取目标状态前，从监听变更的同一 D-Bus 连接调用 systemd `Subscribe`。应用到 Ubuntu 同版源码后，以 `/usr`、`/usr/libexec` 和 Debian 安全编译参数重建 ARM64 进程。修正版在没有其他订阅者的复现中收到目标停止通知并退出，目标在首次读取前已停止的路径也通过。此次只构建并测试该进程，尚未在真机替换。已复现的用户会话退出缺陷可以解释倒计时，晚期重启卡住和运行中假死仍需真机确认。[会话退出补丁](../patches/gnome-session-subscribe-shutdown.patch) · [修正版与原版对照](../build/rpmh-field-20261207/gnome-session-logout-fixed-arm64.log) · [修正版摘要](../build/rpmh-field-20261207/gnome-session-artifacts/SHA256SUMS)
+
+23:08 在 ARM64 QEMU 启动真实 Ubuntu 26.04.1 的 `systemd 259.9-0ubuntu0.1`、logind、D-Bus 和 `user@1000.service`。使用发行版的 `graphical-session-pre.target`，在无显示器的试验镜像内移除依赖图形环境的应用，将其中一个服务的退出延迟设为 5 秒。会话领导进程收到结束信号后，两版都进入等待。原版 worker 在目标已经 `inactive` 后再等 2 秒依然存活，修正版收到状态变更通知并以 0 退出。虚拟机随后正常关机。两份准备好的真机镜像都使用同一份已校验修正版。这项验证覆盖真实 systemd 的用户会话退出路径，仍待手机桌面和整机关机复测。[真实 systemd 串口记录](../build/rpmh-field-20261207/gnome-session-real-systemd-qemu-graph.txt) · [对照结果](../build/rpmh-field-20261207/gnome-session-real-systemd-graph-summary.txt) · [systemd 信号订阅文档](https://freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
+
+临时镜像 `rpmh-ram-20261207T131056Z` 复用显示交接和关机取证版的内核，将修正版会话程序装入 RAM 上层。初始根已写保护并以 `ro,noload` 挂载后，先核对内置构建和原会话程序摘要，再启用上层。真机当前内置系统的两项只读回读与预期匹配。本次 Windows 回读镜像 SHA-256 为 `50046b7b2f3e8d3560646bd3690f600cf449ad6d572d731a1ad5907e206f74a4`。ARM64 QEMU 验证了原程序留在只读下层、修正版可由登录界面和普通用户访问、温重启后读回 INFO 和阻塞栈。错误系统标记和错误程序摘要各触发一次拒绝，三轮六个模拟盘内容校验均通过。真机仍待临时启动、实际退出桌面和重启回测。[镜像](../build/rpmh-field-20261207/hung-task-session-artifacts/boot-rpmh-ram.img) · [真机只读预检](../build/rpmh-field-20261207/session-image-stock-preflight.txt) · [QEMU 校验](../build/rpmh-field-20261207/hung-task-session-qemu-summary.log)
+
+#### 12 月 7 日真机再次复现 RPMh 假死
+
+21:37 核对 PHB110、内置系统、原 GNOME 会话程序摘要、40 项 `.831` 固件和临时镜像摘要。正常重启请求被系统接受，21:38:59 枚举到同一设备的 Bootloader Fastboot，确认已解锁、A 槽可启动。21:39:05 临时镜像加载成功。从 USB SSH 回读到 `rpmh-ram-20261207T131056Z`、RAM 上层、只读且关闭日志恢复的根分区、六个只读 UFS 盘和两版不同的会话程序摘要。新启动的内核日志中，`15000000.iommu` 对 MDSS 流 `0x1c00` 的原有故障签名计数为 0。此轮进入登录界面，未观察到普通用户桌面。[真机预检](../build/rpmh-field-20261207/session-ram-field-preflight.txt) · [Fastboot 记录](../build/rpmh-field-20261207/session-ram-field-fastboot.txt) · [实时采样](../build/rpmh-field-20261207/session-ram-field-live.txt) · [内核日志标记](../build/rpmh-field-20261207/session-ram-field-marker.txt)
+
+开机约 120.71 秒，Phoc 和 Synaptics 中断线程已在等待。apps_rsc 中断计数停在 59,286，UFS 和 MDSS 的计数在这段采样中也没有再增加。第 129.74 秒，RPMh 报告活动槽组 `0x7` 中软件占用 `0x1`，中断使能为 `0x7`，IRQ 控制器未见待处理完成。第 144～165 秒，hung-task 报告多条线程阻塞超过 20～40 秒。机主看到界面像是假死，SSH 在第 176 秒仍能记录 pstore 取证标记。此故障早于 180 秒回退计时，已经复现显示和触控阻塞，当时未进入桌面或通话。到达回退时间后失去持续 SSH，21:47:24 短暂回读仍为候选 RAM 系统，自动回到内置 Ubuntu 未完成。现有记录确认 RPMh 请求没有完成，卡住的具体资源命令尚未读到。[阻塞和中断](../build/rpmh-field-20261207/session-ram-field-live.txt) · [回退监控](../build/rpmh-field-20261207/session-ram-field-return.txt)
+
+机主报告约 21:47 按键恢复，Windows 21:48:08 记录到 USB 切换。随后用已配对的 USB SSH 确认回到内置 Ubuntu，内核 `7.3.5-salami-phosh-adsp`、`/dev/sda14` ext4。`/sys/fs/pstore` 与 systemd 归档目录都没有这一轮保存的内核记录。后续现场采样已补充在首次 TCS 等待时，同时实时回读槽寄存器、资源地址和阻塞线程栈。[USB 切换](../build/rpmh-field-20261207/session-ram-field-recovery-usb.txt) · [恢复后日志检查](../build/rpmh-field-20261207/session-ram-field-pstore.txt) · [后续实时采样脚本](../build/rpmh-field-20261207/observe-session-ram-field.sh)
+
+#### 12 月 7 日 RPMh 槽完成中断竞争复核
+
+实机等待时，三个活动槽只有软件位 `0` 置位，RSC 中断有效状态与 GIC 待处理位均为 0。驱动完成处理先发出清除命令使能和确认旧中断的 MMIO 写入，随后立即将槽交还给提交者。若旧写入仍在传输，后续请求完成后可能被迟到的确认清掉。试验补丁在释放槽软件占用前读取 RSC 中断状态寄存器，使旧清除操作和借用唤醒槽时的中断屏蔽先到达控制器。ARM64 夹具提取实际完成函数，模拟旧 CPU 写入延迟和另一 CPU 复用槽。主动写、主动读与借用唤醒槽三种路径中，旧版丢失下一次完成中断，读回后保留完成中断和其他槽的中断。真机这次丢中断的具体原因仍需对照。[ARM64 模型](../build/rpmh-field-20261207/rpmh-irq-drain-arm64.log) · [试验补丁](../patches/salami-rpmh-irq-drain.patch) · [内核 I/O 排序文档](https://docs.kernel.org/driver-api/io_ordering.html)
+
+`rpmh-ram-20261207T140355Z` 在上次真机镜像上加入完成中断读回。编译产物中，MMIO 读取和读屏障位于清软件占用位前。内核配置、设备树、UFS 布局、GNOME 修正版和 1,442 个驱动模块与上一版一致。镜像通过 AVB 核对，Windows 回读 SHA-256 为 `4a6315533aa4b7522a51c76a3669d6fb6510173d2ea43d04bb68a51026ec71d1`。ARM64 QEMU 三轮通过正向启动、拒绝不匹配系统和拒绝不匹配会话程序，三轮的六盘内容均一致。温重启回读阻塞栈及 INFO 记录通过。通用虚拟机不模拟 SM8550 的 RPMh 控制器，新镜像仍待真机复测。[镜像](../build/rpmh-field-20261207/rpmh-irq-drain-artifacts/boot-rpmh-ram.img) · [指令核对](../build/rpmh-field-20261207/rpmh-irq-drain-objdump.txt) · [模块对照](../build/rpmh-field-20261207/rpmh-irq-drain-module-compare.txt) · [QEMU 回归](../build/rpmh-field-20261207/rpmh-irq-drain-qemu-summary.log)
+
+#### 12 月 7 日完成中断读回补丁真机试验
+
+22:08 核对同一台 PHB110、40 项 `.831` 基带固件、内置 Ubuntu 版本及镜像 SHA-256。正常重启到 Bootloader Fastboot，复读已解锁和可启动的 A 槽。22:10:33 临时启动 `rpmh-ram-20261207T140355Z`。机主确认能看到登录界面，USB IPv6 未建立邻居，USB IPv4 在开机第 131 秒回读到候选构建。第 179 秒确认根为 RAM 上层、六个内置 UFS 盘只读，Phoc 和 Phrog 在正常轮询。到此时完整内核日志未见上次约第 120 秒开始的 TCS 槽等待或 hung-task 报告，本次没有观察到普通用户桌面。[设备预检](../build/rpmh-field-20261207/irq-drain-field-preflight.txt) · [Fastboot 记录](../build/rpmh-field-20261207/irq-drain-field-fastboot.txt) · [真机 IPv4 日志](../build/rpmh-field-20261207/irq-drain-field-ipv4-live.txt)
+
+22:13:36，SSH 在 180 秒自动回退时断开。22:15:43，手机 USB IPv4 仍回应 ping，SSH 持续拒绝连接，Windows 未观察到下一次 Fastboot 或内置 Ubuntu。机主拍到关机控制台。内核开机第 273 秒记录 `rmtfs.service` 的 `stop-sigterm` 超时，第 287 秒与第 308 秒均报 `rmtfs` 线程处于 `D` 状态，分别持续超过 102 秒与 122 秒。调用路径为 `rproc_shutdown` → `ssr_notify_stop` → `ipa_modem_notify` → `ipa_table_reset` → `ipa_filter_reset_table` → `gsi_trans_commit_wait` → `wait_for_completion`。对照配套源码，基带停止通知会同步清理 IPA 的基带过滤表，等待 GSI 事务完成。完成信号为何未返回仍待定位。这条栈与上一轮运行中捕获的 RPMh 槽位等待发生在不同路径，现有证据也未把它与 IMS 拨号失败关联起来。[IPv4 回退监控](../build/rpmh-field-20261207/irq-drain-field-return-ipv4.txt) · [USB 模式记录](../build/rpmh-field-20261207/irq-drain-field-recovery-usb.txt)
+
+机主按键恢复后，22:26 经 USB SSH 确认重新运行内置 `7.3.5-salami-phosh-adsp`，根为 `/dev/sda14` 的 ext4，`greetd`、`rmtfs` 和 ModemManager 均在运行。以内置系统管理员权限检查到 pstore 和归档目录均无本轮记录。另在电脑上用同一内核配置编译 IPA 诊断模块，等待命令完成超过 1 秒时记录通道状态、事件环和中断掩码，随后沿原有路径继续等待。诊断模块尚未打包进启动镜像或用于真机。[内置系统回连](../build/rpmh-field-20261207/irq-drain-field-stock-after-photo.txt) · [pstore 复核](../build/rpmh-field-20261207/irq-drain-field-pstore-after-photo.txt) · [模块构建日志](../build/rpmh-field-20261207/ipa-stall-diagnostic-module-build.txt)
+
+#### 12 月 7 日 IPA 完成中断掩码竞争复现
+
+配套内核的 GSI 通道启停、硬中断和 NAPI 都会读改写同一组软件掩码和设备寄存器。抽取原版与候选的实际函数，在 ARM64 上交错执行两次更新。原版分别出现事件环掩码和中断类型掩码被过时值覆盖，软件仍显示命令通道已启用，模拟寄存器却屏蔽了完成中断。候选用同一把 IRQ 安全的自旋锁保护两组掩码及其写入，在两种交错下均保留命令中断。此结果确认了驱动中的竞争，真机关机时是否遇到了同一竞争仍待复测。[补丁](../patches/salami-ipa-gsi-irq-lock.patch) · [原版与候选的 ARM64 对照](../build/rpmh-field-20261207/ipa-gsi-irq-mask-arm64.log)
+
+临时构建 `rpmh-ram-20261207T143225Z` 的启动镜像 SHA-256 为 `5c55d112d011c64078dd4148e1b185a3849efd14d220a89c939fb444e91a1d1a`。相对上一轮真机镜像，只更换了 1,442 个模块中的 `ipa.ko`，模块包含掩码修复及命令等待诊断，内核配置、DTB、内核符号和 GNOME 会话修补保持一致。ARM64 QEMU 两次成功加载模块，验证暖重启留存内核栈和拒绝不匹配的系统或会话程序，三种用例的六个模拟 UFS 盘内容均一致。QEMU 未模拟 Salami 的 IPA 硬件和实际基带停机。候选尚未上机。[构建日志](../build/rpmh-field-20261207/ipa-gsi-irq-lock-build.log) · [QEMU 回归](../build/rpmh-field-20261207/ipa-gsi-irq-lock-qemu-summary.log) · [产物校验](../build/rpmh-field-20261207/ipa-gsi-irq-lock-artifacts/SHA256SUMS)
+
+#### 12 月 7 日 RPMh 槽等待与迟到完成
+
+第 129.74 秒的 RPMh 快照中，三个活动槽只占用一个，IRQ 使能为 `0x7`。配套驱动先检查新请求和在途命令是否访问同一硬件资源，再搜索空槽，所以即使有空槽，存在资源冲突时也会一直等待。原请求地址未随本轮采样输出，仍无法对应到特定带宽或电源资源。此处调用栈停在 RPMh 提交阶段，关机照片中的 `rmtfs` 则停在 IPA 命令完成阶段。[现场日志](../build/rpmh-field-20261207/session-ram-field-live.txt) · [修订后的取证入口](../build/rpmh-field-20261207/observe-session-ram-field.sh)
+
+本地候选移植了公开 RPMh 请求生命周期补丁，让调用者和控制器分别持有引用。增加 10 秒取槽上限，保留首次等待 1 秒时的诊断快照。等待超时发生在新请求发布之前，原槽和在途命令仍由控制器持有。用本机 Salami 配置交叉编译了 `rpmh.o` 和 `rpmh-rsc.o`，ARM64 模型调用候选函数，验证立即和延迟获取槽、持续冲突到期返回、未修改占用槽，以及调用者和控制器两种完成顺序均只释放一次。该防护限制软件等待，真实 RPMh 硬件未应答的原因和恢复行为仍待验证。[上游补丁](https://lists.openwall.net/linux-kernel/2026/11/02/1189) · [交叉构建](../build/rpmh-field-20261207/rpmh-bounded-claim-build.log) · [ARM64 模型](../build/rpmh-field-20261207/rpmh-bounded-claim-arm64.log)
+
+含上述防护的独立临时镜像 `rpmh-ram-20261207T145241Z` 已完成打包和 ARM64 QEMU 三项回归，启动镜像 SHA-256 为 `a585e9e797fbf8675d95e3d2e81b1e22bcb9aed7f8cc7561d841e74bd4f88a90`。打包在临时源码副本回退取槽改动后校验原 RPMh 补丁仍存在，启动保留配套 IPA 驱动、180 秒返回定时器及六盘只读保护。模拟器验证校验和、暖重启及两种不匹配根拒绝，未模拟实际 RPMh 控制器。IPA 验证镜像 `rpmh-ram-20261207T143225Z` 仍可用于单独排查关机。本轮 USB SSH 只读复核，手机仍运行内置 Ubuntu。[打包记录](../build/rpmh-field-20261207/rpmh-bounded-claim-ram-pack.log) · [QEMU 回归](../build/rpmh-field-20261207/rpmh-bounded-claim-qemu-summary.log) · [真机只读状态](../build/rpmh-field-20261207/rpmh-bounded-stock-state.txt)
+
+#### 12 月 7 日拨号与假死对照
+
+复核聊天「排查并实现成功拨打电话」及对应原始日志。12 月 6 日 15:37，内置 Ubuntu 在手动启动 `81voltd` 后实际拨通并由机主接听。19:33 和 20:11 的外拨也已接通，后续问题是对端收不到麦克风声音。21:03 的另一次复测尚未拨号，在切换控制台并停止服务后读取不到第二次文件系统同步的结果，SSH 随后断开。此前 17:32 的内核栈已在普通音频操作时捕获到 RPMh、互连和根盘 I/O 等待。两类记录能分别解释语音不可用和进入系统前后假死，仍无证据将两者归于一个运行中的故障。[实拨与服务状态](../build/voice-20261206-dci/live-second-20261206/stock-second-call.txt) · [未拨号时的重启准备记录](../build/voice-20261206-dci/voice-ram/field-peer-uplink-natural-20261206/console-entry.txt) · [普通音频操作期间的阻塞栈](../build/voice-20261206-dci/mm-call-audio-signals-20261206/stock-audio-d-stacks.txt)
+
+本轮内置 Ubuntu 已运行约 35 分钟，USB SSH 和登录管理器可响应。ModemManager 无重启，蜂窝数据状态为 `connected`，3GPP 为 `home`，但 `81voltd` 未启动，服务依赖也未拉起它，IMS 仍未注册。该读数与上午在同次开机启停 `81voltd` 的注册变化一致。当前轮次仅查询状态。两个候选的启动镜像摘要、当前已授权的 USB 主机密钥、手机型号、内置构建以及 40 个 COS15 基带与 IPA 固件均已只读复核。实机操作前还需在 Fastboot 读取解锁和槽位。[当前 LTE 和 IMS](../build/rpmh-field-20261207/voice-current-readonly.txt) · [同次开机启停对照](../build/rpmh-field-20261207/ims-runtime-comparison.txt) · [IPA 试机预检](../build/rpmh-field-20261207/ipa-current-readiness.txt) · [RPMh 试机预检](../build/rpmh-field-20261207/rpmh-current-readiness.txt)
+
+#### 12 月 7 日关机期间持续读取内核日志
+
+内置 Ubuntu 上的 USB NCM 使用 `usb0`，USB gadget 单元没有 `ExecStop`，历史两次关机卡住后仍能通过 USB 收到 ping 回应。配套内核没有启用 netconsole。临时候选可通过一个保留到关机后段的独立 systemd 服务，从 `/dev/kmsg` 读取与 IPA、RPMh 和关机有关的行。程序核对 RAM 启动标记，只绑定 USB 网卡和 USB 私网地址，只接收此前配对电脑发起的连接。运行最长 330 秒，接收端在电脑上核对本次构建标记并记录日志。[真机 USB 和单元状态](../build/rpmh-field-20261207/ipa-shutdown-usb-units.txt) · [手机端取证程序](../build/rpmh-field-20261207/stream-salami-shutdown-kmsg.py) · [电脑接收入口](../build/rpmh-field-20261207/receive-salami-shutdown-kmsg.ps1)
+
+在 ARM64 QEMU 的 Ubuntu systemd 中启动相同取证程序，使用模拟 SSH 和 rmtfs 停止单元。电脑端在模拟 SSH 单元已停止后，收到写入 `/dev/kmsg` 的基带停止事件、GSI 命令等待和中断状态。无关消息被过滤，虚拟机随后正常关机。QEMU 使用虚拟以太网，手机 USB NCM 在整个实际关机阶段能否持续传送仍待复测。本轮没有启动手机端取证服务或重启手机。[电脑收到的日志](../build/rpmh-field-20261207/shutdown-stream-qemu-received.txt) · [关停次序和关机结果](../build/rpmh-field-20261207/shutdown-stream-qemu-console.txt)
+
+#### 12 月 7 日 IPA 候选真机自动重启与 RPMh 寄存器回读
+
+23:22:50 在已核对 COS15 固件及无活动通话的内置 Ubuntu 上请求正常重启到 Bootloader。约 99 秒后，电脑枚举到已配对的 PHB110，复读 `kalama`、解锁状态和可启动的 A 槽。23:24:34 临时启动 `rpmh-ram-20261207T143225Z`。第 55 秒确认六个 UFS 盘只读、RAM 根和修正版会话进程，独立日志流已连通。机主看到登录界面，SSH 采样到第 180.74 秒仍为 Wayland 登录界面，RPMh 中断计数持续增加。本轮未观察到普通用户桌面。[试机预检](../build/rpmh-field-20261207/ipa-live-preflight-20261207.txt) · [Fastboot](../build/rpmh-field-20261207/ipa-live-fastboot-20261207.txt) · [登录界面采样](../build/rpmh-field-20261207/ipa-live-session-20261207.txt)
+
+180 秒自动重启时 SSH 关闭，USB 日志流继续传送。第 192.275 秒，RPMh `TCS 0` 仍忙，三个活动槽的中断均已使能，RSC 和 GIC 都未报待处理完成中断。比对本机命令数据库和 Qualcomm 公布的寄存器位定义，`0x50030` 对应多媒体高频内存路径 `MM0`。命令 ID `0x10108` 要求应答，状态 `0x101` 表示已触发并送往 AOSS，尚未收到完成应答。后续请求包含仍在活动槽中的 `SH1` 地址 `0x50008`，与驱动的资源冲突等待相符。`SH1` 命令 ID `0x10008` 不要求应答。机主确认这轮仍卡住，USB 日志未出现上轮 `rmtfs` 等待 IPA 的调用路径，尚无法用这轮结果确认 IPA 修补在真机是否有效。已备好的 RPMh 超时候选未在本轮启动。[实际 USB 内核日志](../build/rpmh-field-20261207/ipa-live-shutdown-kmsg-20261207.txt) · [返回监控](../build/rpmh-field-20261207/ipa-live-return-20261207.txt) · [本机命令数据库](../build/rpmh-field-20261207/stock-rpmh-command-database.txt) · [Qualcomm 寄存器定义](https://lists.openwall.net/linux-kernel/2026/10/05/508)
+
+#### 12 月 8 日内置 journal 与基带开启时的假死
+
+内置 Ubuntu 可通过配对的 USB SSH 访问。核对了 Salami 型号、构建 `phb110-ubuntu-userdata-20261205T050700Z`、ext4 根和该机 COS15 831 的 40 个基带及 IPA 固件。以管理员权限从持久 journal 提取了 40 次开机的相关事件，下载后核对 SHA-256。12 月 5 日首次接入时有 `rf_nr5g_instance.c:510` 断言，与当时缺少 `modem_pr` 的记录相符。其后的 37 次开机在所查系统日志中均未检出基带 fatal 签名。13 次开机出现会话停止超时。最近两份记录中，`session-1.scope` 超时后才开始停基带，约 2 秒后内核确认基带离线。两处 pstore 目录均无 ramoops 记录。临时 RAM 启动的日志另外由电脑接收。对时间发生校准的开机，事件间隔以同次开机的单调时钟计算。[筛选后的历史 journal](../build/freeze-20261208/journal-history.txt) · [基带接入记录](#12-月-5-日内刷-ubuntu-蜂窝数据复验)
+
+07:54 从已解锁的 Bootloader A 槽临时启动 `rpmh-ram-20261207T145241Z`，SHA-256 为 `a585e9e797fbf8675d95e3d2e81b1e22bcb9aed7f8cc7561d841e74bd4f88a90`。实机六个 UFS LUN 均只读，根位于 RAM overlay。基带在第 48.07 秒启动。第 140.58 秒 `phoc` 在 `rpmh_write_batch` 发生完成等待超时，随后第 141.61 秒的寄存器快照再次指向 `MM0` 已送往 AOSS、尚无应答。采样栈可见 `mdss_runtime_resume`、互连投票和 RPMh 等待。第 150.83 秒首次记录发送错误 `-110`。此后访问 `MC0`、`SH1` 的请求约每 10 秒超时，直到第 386 秒的 USB 采集结束。第 345 秒仍可短暂连通 SSH，`systemd`、UFS 工作线程和触控中断线程都处于不可中断等待。机主看到屏幕黑但仍亮，180 秒定时回退没有按时完成。这一轮证实了单次请求的超时生效，以及同一个 MM0 故障能在关机开始前发生。[上机预检](../build/freeze-20261208/preflight.txt) · [Fastboot 回读](../build/freeze-20261208/bounded-fastboot.txt) · [USB 内核日志](../build/freeze-20261208/bounded-kmsg.txt) · [图形与触控调用栈](../build/freeze-20261208/trial-075500.log) · [超时后的系统状态](../build/freeze-20261208/trial-late-state.txt)
+
+#### 12 月 8 日同一内核关闭基带的实机对照
+
+机主按键恢复，08:04 已从内置 Ubuntu 新建 USB SSH 会话。再次核对型号、固件清单、A 槽与解锁状态后，08:08 临时启动 `rpmh-ram-20261207T235602Z`。镜像 SHA-256 为 `97a40f0c0a0a8ca9db98f6708a4b6b3dc05733859b2d47b00a88ece4679277a4`。与上一轮比较，RAM 覆盖层只增加了指向 `/dev/null` 的 `rmtfs.service` 链接。已从实际打包镜像比较 1,442 个模块、普通文件摘要、链接、权限及所有者。两轮的 DTB、内核配置和 UFS 布局逐字节相同。QEMU 完成暖重启，读回服务屏蔽链接，并验证模拟盘内容。实机复读六盘只读，根的下层为 `ro,norecovery`，`rmtfs` 为 `masked/inactive`，基带 remoteproc 持续报告 `offline`。[原系统恢复](../build/freeze-20261208/bounded-recovery.txt) · [产物对照](../build/freeze-20261208/payload-comparison.txt) · [QEMU 结果](../build/freeze-20261208/qemu-modem-off/ram-positive-qemu.txt) · [试机与 SHA-256](../build/freeze-20261208/off-080607-preflight.txt)
+
+登录界面的显示电源属性从 0 设为 3，两秒后请求唤醒并读回 0。第 91.10 秒 `phoc` 发生 RPMh 完成等待超时，第 92.13 秒快照中 `MM0` 命令仍为 `msgid=0x10108 status=0x101`，RSC 和 GIC 均无完成中断。随后的栈仍经过 `mdss_runtime_resume → icc_set_bw → rpmh_write_batch`。这一轮在基带始终离线时复现了相同的黑屏等待路径。基带启用对发生频率的影响仍缺少重复计数，关机时 `rmtfs` 等待 IPA 的另一条路径也需独立验证。[基带与显示状态](../build/freeze-20261208/trial-off-080901.log) · [内核快照](../build/freeze-20261208/off-080607-kmsg.txt)
+
+本轮第 203.92 秒 systemd 已处理重启请求，第 296.02 秒仍收到 RPMh 发送超时。调试程序在核对 RAM 根和六盘只读后设置了第 300 秒的强制返回。08:14:11 已通过 SSH 读回内置内核和 ext4 根，USB 日志没有捕获最终的复位指令，因此这次返回未计入正常关机通过。构建此对照使用 `SALAMI_RPMH_TRIAL=bounded` 对应的内核和配套模块，运行 `scripts/build-rpmh-ram-trial.sh` 打包时指定 `SALAMI_TRIAL_MODEM=off`。打包后可在 `trial-modem.txt` 复核选择。[返回监控](../build/freeze-20261208/off-080607-return.txt) · [只读回退校验](../build/freeze-20261208/return-off-081122.log)
+
+#### 12 月 8 日 MM0 最低投票试验
+
+Salami 配套内核中 `MM0` 关联多媒体高频内存节点。SC8180X 曾报告相同的 MM0 未应答状态，并提出在空闲时保留最低带宽投票。本仓库的 `SALAMI_RPMH_TRIAL=mm0` 在 SM8550 试验内核中设置该投票，使用原有 BCM 驱动的 active/wake 最低值。临时构建 `rpmh-ram-20261208T000026Z` 的 1,898 个覆盖层条目与基带开启的对照镜像相同。ARM64 QEMU 通过正常启动、暖重启、错误根和不匹配会话程序回归。跨芯片报告仅作为构造对照的依据。[SC8180X 报告](https://lists.openwall.net/linux-kernel/2026/11/16/2115) · [SM8550 驱动节点](https://code.googlesource.com/linux/torvalds/linux/%2B/8abc1c8badc11c859bb4ba43211611347e59c55c/drivers/interconnect/qcom/sm8550.c) · [试验补丁](../patches/salami-mm0-keepalive.patch) · [QEMU 启动](../build/freeze-20261208/verify-mm0-positive.txt)
+
+08:16 从 A 槽 Bootloader 临时启动上述构建，镜像 SHA-256 为 `d6b7d54c481cf8bff1c127d075134e97a872d99e5a3cae2bc57ae02858698266`。USB SSH 读到了该构建的 RAM 标记、六个只读 UFS LUN 和正在运行的基带。机主全程看到 1+ 与 Fastboot 启动画面，系统未提供可用的图形电源控制接口，普通用户登录及可见唤醒均未通过。第 180.95 秒定时返回服务结束，基带在第 186.66 至 189.00 秒完成停机，08:21:00 已通过 USB 重新确认内置 ext4 根。此轮无人按键，也没有设置强制回退。机主随后在内置 Ubuntu 观察到一次正常唤醒。[试机记录](../build/freeze-20261208/mm0-081443-fastboot.txt) · [系统状态](../build/freeze-20261208/trial-mm0-081837.log) · [关机日志](../build/freeze-20261208/mm0-081443-kmsg.txt) · [返回内置系统](../build/freeze-20261208/mm0-081443-return.txt)
+
+#### 12 月 8 日显示控制器运行时电源管理对照
+
+08:24 从解锁的 A 槽再次临时启动 `rpmh-ram-20261207T145241Z`，镜像与基带开启时第 140 秒发生假死的那一轮完全相同。第 52 秒确认六个 UFS LUN 只读、基带运行、Phrog 登录会话活动。在显示子系统 `ae00000.display-subsystem` 活动时，把它的 `power/control` 从 `auto` 临时设为 `on`。该设置只限制父显示控制器的运行时挂起，Phoc 仍能关闭面板。第 78、125、150 秒各请求一次熄屏，两秒后唤醒，三次均读回电源模式 0。背光驱动记录到关、开转换，父控制器保持 `active`，累计挂起时间保持 586 毫秒。第 178 秒仍可读取系统状态，内核日志流截至基带正常离线时均未见 RPMh 超时。第 180.57 秒触发正常返回，基带约 2.05 秒完成停机。08:28:08 已从内置 Ubuntu 读回 54 秒的开机时长，早于第 300 秒的强制返回条件。机主当时没有在场，无法确认三次点亮时内屏的实际画面；本轮记录到的会话为登录界面。[Fastboot 和槽位](../build/freeze-20261208/hold-082327-fastboot.txt) · [电源与背光采样](../build/freeze-20261208/trial-hold-082456.log) · [内核流](../build/freeze-20261208/hold-082327-kmsg.txt) · [返回监控](../build/freeze-20261208/hold-082327-return.txt)
+
+随后回到内置 `7.3.5-salami-phosh-adsp`，重新核对了 40 个 COS15 固件。第 206 秒显示控制器已处于 `suspended`，累计挂起约 94 秒。此时写入 `power/control=on` 触发了一次同步恢复，写入调用一直没有返回。第 573 秒用 USB IPv6 从内核内存读到 `runtime_status=resuming`、背光 `bl_power=4`。写入线程仍在 `pm_runtime_forbid → mdss_runtime_resume → icc_set_bw → rpmh_write_batch → rpmh_rsc_send_data`，UFS 时钟线程同时卡在 `ufs_qcom_icc_set_bw`，磁盘请求等待 `ufshcd_hold`。这直接在日常使用的内置 Ubuntu 内核上复现了显示与存储阻塞。机主当时看到全黑；第 660 秒请求正常重启，systemd 随后返回超时。读到 `active` 和写入之间仍可能发生挂起。现场辅助脚本将手动 `on` 限于 RAM 试验的 overlay 根，同时要求父设备为 `active`。在可写内置根上仍可读取状态。[操作前状态](../build/freeze-20261208/stockhold-hold-083038.log) · [内置内核调用栈](../build/freeze-20261208/stockrescue-hold-083646.log) · [正常重启结果](../build/freeze-20261208/orderly-hold-083814.log) · [临时设置脚本](../scripts/set-mdss-runtime-pm.sh) · [写入条件回归](../build/freeze-mdss-20261208/pm-helper-guard.txt)
+
+在同一次内置系统黑屏后，USB 的响应逐步减少。开机后第 573 秒还能通过 IPv6 SSH 读到内核调用栈，第 660 秒提交的正常重启已超时。电脑在 08:51:40 仍能通过 USB IPv6 建立 TCP 连接，等待 SSH 握手时超时。到 08:57:53，连 TCP 建连也开始超时。11:40 复查时 USB 的 IPv4、IPv6 均无法登录，也没有枚举到 Fastboot。这些最后的观测只能说明远程入口不可用，手机是否仍在执行内核代码无法确定。[内核栈](../build/freeze-20261208/stockrescue-hold-083646.log) · [正常重启请求](../build/freeze-20261208/orderly-hold-083814.log) · [USB 连接阶段](../build/freeze-20261208/stock-early-watch-084925.txt) · [后续枚举](../build/freeze-mdss-20261208/usb-recheck.txt)
+
+#### 12 月 8 日 Salami 显示驱动候选与模拟回归
+
+`SALAMI_RPMH_TRIAL=mdss` 在同一组 RPMh 调试修补上加入板级显示改动。驱动仅在根设备树含 `oneplus,salami` 且父显示设备为 `qcom,sm8550-mdss` 时，在启用运行时电源管理前获取一个使用引用。`pm_runtime_get_noresume()` 仅增加引用计数，第一次启用硬件仍由显示客户端发起。此后父设备持有该引用，面板和背光沿用原有驱动。探测失败清理和解绑时释放引用。整机睡眠沿用原有回调，熄屏待机功耗和整机睡眠唤醒都需实测。[驱动补丁](../patches/salami-mdss-runtime-hold.patch) · [内核运行时电源管理接口](https://docs.kernel.org/power/runtime_pm.html)
+
+用于 PHB110 的只读 RAM 候选为 `rpmh-ram-20261208T015006Z`，启动镜像 SHA-256 为 `c1d592219119a41c960a07289a6e750f1f5d507afc267a5c7dad8e1208d90810`。AVB 工具复核了镜像散列。另从 Android v4 启动镜像核对了实际内核载荷和拼接的 DTB。与基带开启、发生过黑屏的 `rpmh-ram-20261207T145241Z` 对照，两者 RAM 覆盖层的 1,898 项中仅 `msm.ko` 内容不同，其余 1,441 个模块、DTB、内核配置、UFS 布局及会话程序均匹配。实际 RAM 镜像在 ARM64 QEMU 完成暖重启并保留阻塞任务记录，分别拒绝系统标记错误及会话程序不匹配的根。三轮均复核六盘逻辑内容。[启动镜像](../build/freeze-mdss-20261208/artifacts/boot-rpmh-ram.img) · [AVB](../build/freeze-mdss-20261208/artifacts/avb.txt) · [逐项比对](../build/freeze-mdss-20261208/payload-comparison.txt) · [暖重启](../build/freeze-mdss-20261208/verify-positive.txt) · [系统标记不匹配](../build/freeze-mdss-20261208/verify-negative.txt) · [会话程序不匹配](../build/freeze-mdss-20261208/verify-incompatible.txt)
+
+另在无磁盘 ARM64 QEMU 中加载与 RAM 镜像 SHA-256 相同的 `msm.ko`。Salami、SM8550 两项兼容条件同时满足时，绑定后引用计数为 1，首次请求前设备仍为 `suspended`。模拟显示客户端首次启用后，六轮运行时电源切换都保持父设备活动，两轮解绑都将计数归零，重新绑定后恢复为 1。改用另一块板或另一型号控制器时，空闲后均恢复到计数 0 和 `suspended`。模拟设备使用内存寄存器。内屏出图、RPMh 硬件应答及整机功耗仍需在 PHB110 上测量。[Salami 驱动回归](../build/freeze-mdss-20261208/sim-salami.txt) · [另一机型对照](../build/freeze-mdss-20261208/sim-other.txt) · [模块校验](../build/freeze-mdss-20261208/simulator-msm.sha256)
+
+现场复验入口已通过主机校验。恢复日常 Ubuntu 后，先复核机型、831 固件及 Fastboot 解锁 A 槽，再临时引导上述 RAM 镜像。基带应保持运行，父显示控制器应输出驱动标记，`power/control` 保持 `auto`。在登录界面完成三次熄屏和点亮，逐次由现场确认内屏显示内容并触摸操作，同时记录背光、父设备挂起累计时间、UFS 和 RPMh。记录正常返回内置根的时间。此前只用软件读回的三轮和本次驱动模拟分别保留。此次离线排查期间未启动新候选。[现场入口校验](../build/freeze-mdss-20261208/field-host-check.txt)
+
+从正常 Phosh 构建入口完整重编内核，包版本为 `1+salami20261208T015829Z`。与现场 RAM 候选比较，MDSS 编译单元的机器码和全部代码重定位项相同。两个打包的 `msm.ko` 整体摘要不同，在装入内存的 ELF 段中仅 GNU build ID 有差异。[正式构建与 RAM 驱动比较](../build/freeze-mdss-20261208/standard-driver.txt)
+
+该次完整外置 Phosh 构建为 `phosh-adsp-rpmh-trial-f0dde104-20261208T015829Z`，包含 959 个软件包。交付文件校验通过。仓库标准入口 `verify-phosh.sh` 在 ARM64 QEMU 分别拒绝非 USB 根和缺少发行标记的 USB 根，并成功在正确的 USB ext4 根切换到 systemd、到达串口登录提示。正常启动中模拟内置盘保持只读，其内容摘要复核通过。完整外置镜像用于构建回归，现场与已复现故障成对的仍是保留当前基带的只读 RAM 镜像。[交付摘要与模拟回归](../build/freeze-mdss-20261208/standard-result.txt) · [正常启动串口](../build/freeze-mdss-20261208/standard-qemu/qemu-systemd.txt)
+
+#### 12 月 8 日两次实机唤醒的请求顺序
+
+从基带开启、关闭两轮真机的完整线程栈中，均找到了系统打印超时警告前的三次 Phoc 采样。用两份实际引导镜像中的内核指令、配套模块和设备树逐项核对，显示驱动的返回地址 `+0x50` 对应第一条像素读取内存通道 `mdp0-mem`，`+0x80` 对应随后申请的寄存器通道 `cpu-cfg`。在前一阶段，RPMh 的调用点正在等待已提交批次完成。进入后一阶段后，Phoc 等待送出下一个批次。[镜像与调用点核验](../build/freeze-mdss-20261208/wake-command-timeline.txt)
+
+| 真机试验 | 已在等待像素带宽应答的采样，开机后秒数 | RPMh 首次报超时 | 首次采到寄存器通道等待 |
+| --- | --- | --- | --- |
+| 基带开启 | 131.18、134.31、137.45 | 140.58 秒 | 140.66 秒。[完整线程栈](../build/freeze-20261208/trial-075500.log) |
+| 基带离线 | 83.72、86.90、90.08 | 91.10 秒 | 93.26 秒。[完整线程栈](../build/freeze-20261208/trial-off-080901.log) |
+
+两次唤醒和前一天关机时保存的三个硬件快照中，占用槽的五项命令顺序、应答标志和状态均相同，依次为 `MC0、SH1、SH0、MM0、ACV`。其中需要应答且仍缺少应答的只有 `MM0`。后续请求的资源为 `SH1、CN0、CN1`，与前一批重合的是 `SH1`。两个资源集合分别与实际设备树的像素通道、寄存器通道吻合。两份内核中的 Qualcomm 互连接口在调用投票函数后返回 0，因此这次超时后显示驱动仍继续请求寄存器带宽。现有记录未保存命令的数据值，关机那轮也缺少同样的早期 Phoc 栈。硬件为何不应答仍待确认。[基带开时的快照](../build/freeze-20261208/bounded-kmsg.txt) · [基带关时的快照](../build/freeze-20261208/off-080607-kmsg.txt) · [关机时的快照](../build/rpmh-field-20261207/ipa-live-shutdown-kmsg-20261207.txt) · [本机资源地址表](../build/rpmh-field-20261207/stock-rpmh-command-database.txt)
+
+配套的 RAM 观测脚本已补收显示驱动的等待位置。即使已有十二个其他线程在等待，仍会采集阻塞的 Phoc 栈，并把其中的 MDSS 函数和偏移送到既有的 USB 内核日志。用上述真机栈在本机回放，两个阶段的标记、互连投票错误和原有关机事件均通过日志接收验证。现场验收仍使用构建 `rpmh-ram-20261208T015006Z`。[现场入口校验](../build/freeze-mdss-20261208/field-wait-host.txt) · [保存日志的回放结果](../build/freeze-mdss-20261208/field-wait-replay.txt)
+
+#### 12 月 8 日整机挂起与长熄屏复验
+
+12 月 5 日的内置 Ubuntu 实测可作对照。登录界面和用户会话均关闭了空闲自动挂起。一次空闲 906 秒后电脑仍能通过 Wi-Fi 新建 SSH。另一次重启后的两轮测试都读到背光状态 `bl_power=4`、整机挂起成功次数为 0。12 月 8 日内置内核则在父显示控制器已经运行时挂起后，一请求恢复就堵住了显示和 UFS。下一次现场复验同时读取背光、显示控制器状态和整机挂起计数，以区分两种电源切换。[906 秒空闲记录](../build/userdata-hardware-20261205-fix/screen-off-wifi-15min.txt) · [重启后背光与整机计数](../build/userdata-hardware-20261205-fix/post-reboot-screen-off-wifi.txt) · [12 月 8 日调用栈](../build/freeze-20261208/stockrescue-hold-083646.log)
+
+在两种设备树的 ARM64 QEMU 中加载与临时镜像逐字节相同的 `msm.ko`，各执行四次 Linux `s2idle`。每次均设置五秒的 PL031 闹钟，恢复时已到闹钟时刻，RTC 中断和挂起成功计数各增加一次，失败计数不变。内核未单独报告首个唤醒 IRQ。在 Salami 配置上，首次激活后的显示控制器空闲时仍持有一个运行时电源引用，整机挂起时其测试时钟关闭一次，醒来时开启一次。换用另一机型的设备树后，空闲控制器的时钟在两次睡眠中均未切换。候选仍保留整机恢复时的 `mdss_runtime_resume` 调用。真机在这条路径上的 RPMh 应答和耗电待测。[Salami 挂起记录](../build/freeze-mdss-20261208/sleep-salami-summary.txt) · [另一机型对照](../build/freeze-mdss-20261208/sleep-other-summary.txt) · [驱动摘要](../build/freeze-mdss-20261208/sleep-simulator-msm.sha256)
+
+现场入口 `field-case.ps1 -Variant driver -LongIdle` 使用同一个只读 RAM 候选 `rpmh-ram-20261208T015006Z`。基带运行、登录界面可控且背光已亮时才开始。计时从背光确认关闭开始，目标 120 秒，登录稍晚时至少保留 100 秒，给第 180 秒的正常返回留出唤醒观察时间。期间检查基带、父显示控制器和整机挂起计数，结束后核对背光和图形会话。现场需同时确认内屏上的实际内容和触摸响应。主机测试覆盖 120 秒和 105 秒两种完成情况，以及提前亮屏、整机挂起、基带掉线、背光未恢复等情况，共 13 项。此轮未在手机上启动候选。[主机入口校验](../build/freeze-mdss-20261208/field-long-host.txt) · [长熄屏观测脚本](../build/freeze-mdss-20261208/field-long-blank.sh) · [13 项离线结果](../build/freeze-mdss-20261208/long-blank-fixture.txt)
+
+另用相同的 Salami SM8550 模拟硬件和同一份 ARM64 内核，分别装入复现假死的 RAM 对照驱动和修复候选驱动。两份模块都与对应的真机启动镜像内文件逐字节匹配。测试只对模拟显示子设备请求空闲和恢复，父显示控制器全程保持 `power/control=auto`。对照组空闲 120.63 秒后再次激活子设备，父控制器重新开启时钟，向 `mdp0-mem` 和 `cpu-cfg` 各发一次非零带宽请求。修复组空闲 120.51 秒后也恢复了子设备，父控制器的挂起时间增量为零，两条通道的非零请求增量也都是零。两个客体均正常关机。这轮测到了先前两次真机等待位置对应的 Linux 请求，模拟互连会正常应答，PHB110 上的实际 RPMh 应答、内屏和触控仍需现场核对。[两分钟对照与计数](../build/freeze-mdss-20261208/long-idle-run-Ad86Fq/summary.txt) · [启动镜像内模块核验](../build/freeze-mdss-20261208/long-idle-run-Ad86Fq/payload.txt)
+
+#### 12 月 8 日中午重启后的实机状态
+
+13:33 通过配对的 USB IPv4 和 IPv6 重新登录 PHB110。按主机时间和手机运行时长推算，约 12:09 已重新开机。手机从内置 `/dev/sda14` ext4 启动，构建为 `phb110-ubuntu-userdata-20261205T050700Z`，内核为 `7.3.5-salami-phosh-adsp`。运行中显示模块的 ELF build ID 匹配磁盘文件，文件 SHA-256 与原内置驱动一致。40 个 COS15 831 基带与 IPA 文件通过校验。上一轮持久 journal 最后记录到开机后 128.51 秒，未留下正常关机结尾。本轮 ext4 启动时执行了恢复，与现场报告的强制重启相符。[重新连通](../build/freeze-mdss-20261208/friend-recovery-133331.txt) · [运行驱动核对](../build/freeze-mdss-20261208/friend-module-133717.txt) · [固件和内置根](../build/freeze-mdss-20261208/friend-preflight-133721.txt)
+
+13:36 与 13:40 两次采样均处于 Wayland 登录界面，六个 UFS LUN 报告 `running`，未采到不可中断等待线程。UFS 中断从 11,320 增至 12,236，RPMh 控制器中断从 80,044 增至 85,685。期间背光状态为 4，父显示设备维持运行时挂起，累计活动时间保持 70,467 毫秒，整机挂起成功次数为 0。13:39 通过手机当前 Wi-Fi 地址和固定主机密钥另建 SSH，会话返回同一启动标识。这一轮验证了熄屏状态下的系统响应，亮屏后的内屏出图和触控仍待现场确认。[首轮采样](../build/freeze-mdss-20261208/friend-state-133619.txt) · [熄屏 Wi-Fi](../build/freeze-mdss-20261208/friend-current-wifi-133950.txt) · [末轮采样](../build/freeze-mdss-20261208/friend-repeat-134048.txt)
+
+以管理员权限核对从本次开机至约 90 分钟的系统日志，包含 925 条可见内核记录。未检出此前的 RPMh 超时、内核长时间阻塞、UFS 超时或基带 fatal 签名。开机后 3,606 秒，用户态 ModemManager 因 `SIGSEGV` 退出，systemd 自动重启了一次。复查时已在本地网络注册并连接 LTE。两处 pstore 均无 ramoops 文件。[当前与上一次开机日志](../build/freeze-mdss-20261208/friend-system-journal-133923.txt) · [基带状态](../build/freeze-mdss-20261208/friend-module-133717.txt)
+
+#### 12 月 8 日只读试机的八分钟自动复位
+
+对象为国行 PHB110、COS15 `PHB110_15.0.0.831(CN01)`、A 槽内置 Ubuntu。现有实机日志显示黑屏后正常重启也会超时，内核当时未注册硬件看门狗。为 MDSS 修复候选打包只读 RAM 镜像 `rpmh-ram-20261208T061403Z`，SHA-256 为 `283a75f9dd2e8bd18a894cd6e8ecad139dbac7013356539cd784c8bd98adfc1f`。早期 `/init` 在探测 UFS 前加载配套计时模块，以 `CLOCK_BOOTTIME` 的第 480 秒为绝对期限。到点后从内核定时器中断调用 `emergency_restart()`，跳过普通关机、服务停止和文件同步。试验写入位于 RAM 上层。A 槽现用启动包中没有该模块。[实机看门狗回读](../build/rpmh-field-20261207/stock-reboot-watchdog.txt) · [模块实现](../scripts/initramfs/salami-trial-reset.c) · [启动包逐项核对](../build/trial-reset-8min-20261208/inspect-images.txt) · [Linux 紧急复位入口](https://github.com/torvalds/linux/blob/master/kernel/reboot.c)
+
+ARM64 QEMU 使用启动包中提取的内核，按真实时间完成两轮对照。健康时，Ubuntu systemd 报告正常返回定时器设在开机第 180 秒，进入关机流程并成功重启。故障轮冻结额外的 ext4 测试盘，让 PID 1 写盘。开机第 22.47 和 204.58 秒均读到它处于不可中断等待。按同轮 `/proc/uptime` 换算，紧急复位发生在开机约 479.98 秒。虚拟机第二次启动时从 ramoops 读回了上一轮的阻塞标记。QEMU 暖重启会再次加载指定的测试内核。另行核对 A 槽镜像和默认打包产物，均未携带八分钟复位模块。正常、阻塞、常规暖重启及两种根校验拒绝用例的六盘内容摘要各自一致。[五项回归汇总](../build/trial-reset-8min-20261208/verification.txt) · [正常返回串口](../build/trial-reset-8min-20261208/qemu/ram-orderly-qemu.txt) · [故障与重启串口](../build/trial-reset-8min-20261208/qemu/ram-stalled-qemu.txt) · [默认打包复核](../build/trial-reset-8min-20261208/default-package.log)
+
+本轮仅在电脑上构建和模拟。首次现场试机要确认日志出现 `salami-trial-reset: armed`，复位后能新建 USB SSH，启动标识已改变，根为 `/dev/sda14` 上的 ext4，并核对内屏。这个软件计时器需要 CPU 能处理中断、平台能执行复位。卡在加载模块之前、所有 CPU 停止处理中断时仍可能需要按键。深度睡眠跨过第 480 秒时，要到 CPU 唤醒后才能执行回调。[试机镜像与清单](../build/trial-reset-8min-20261208/artifacts/SHA256SUMS)
+
+#### 12 月 8 日显示等待与 UFS 阻塞对照
+
+国行 PHB110 内置 Ubuntu 黑屏时，在开机第 573.07 秒通过 USB 读到了同一时刻的三个内核调用栈。核对当前 A 槽启动镜像内 `icc_set_bw` 的实际指令，显示线程停在 `+0x88`，已取得全局带宽锁 `icc_bw_lock`，正在等 RPMh 硬件。UFS 的时钟管理线程停在 `+0x4c`，正在取同一把锁，还没能提交自己的带宽请求。第三个线程为块设备请求等待 `ufshcd_hold`。这解释了那一次黑屏为什么会连带阻塞根盘读写，以及为什么还能读出内核状态，启动需要读盘的新程序却会卡住。[同次真机调用栈](../build/freeze-20261208/stockrescue-hold-083646.log) · [内置启动镜像指令核对](../build/mdss-icc-wait-20261208/stock-lock.txt)
+
+从曾在真机复现的只读试验包和带八分钟复位的修复候选分别取出 `msm.ko`，在同一 ARM64 QEMU 环境中加载。模拟的显示和存储客户各用独立的互连节点和提供方，共用 Linux 内核的带宽锁。试验暂扣显示应答，检查独立的存储带宽请求能否先完成，再放行显示。表中记录放行前的结果。[镜像与模块摘要](../build/mdss-icc-wait-20261208/build.log) · [六组对照结果](../build/mdss-icc-wait-20261208/comparison.txt)
+
+| 延迟显示应答的时机与通道 | 旧驱动的存储请求 | 修复候选的存储请求 |
+| --- | --- | --- |
+| 首次启用显示，像素内存通道 | 等待 | 等待 |
+| 熄屏后唤醒，像素内存通道 | 等待 | 已完成 |
+| 熄屏后唤醒，寄存器通道 | 等待 | 已完成 |
+
+候选让显示父控制器在熄屏时保持活动，两次唤醒都避开了再次申请带宽。首次启用仍要向硬件申请带宽。模拟可复现锁的连带阻塞，真机最初缺少 `MM0` 应答的原因、候选的首次点亮及长熄屏后内屏与触控仍待实测。[旧驱动串口记录](../build/mdss-icc-wait-20261208/control-qemu.log) · [候选串口记录](../build/mdss-icc-wait-20261208/candidate-qemu.log)
+
+这次离线运行了 `field-case.ps1 -Variant driver -Reset8Min -LongIdle -CheckOnly`。该入口核对试机包摘要与构建编号。上机时它会在熄屏操作前检查复位模块和六个只读逻辑盘，把熄屏请求、唤醒请求及显示和 UFS 的阻塞栈写入带开机时间的日志。主机收集内核日志 570 秒，最多观察返回 11 分钟，并用内核、根盘和变化的开机标识核对是否回到内置 Ubuntu。若只看到内置系统重新开机，会单独记录这一结果，试机是否进入用户空间以及复位原因均留待核实。采集规则已经用上述真机旧日志回放。[试机入口](../build/freeze-20261208/field-case.ps1) · [主机离线校验](../build/mdss-icc-wait-20261208/field-check.txt) · [日志回放](../build/mdss-icc-wait-20261208/field-replay.txt)
+
+#### 12 月 8 日晚带回退镜像的内屏现场对照
+
+在国行 PHB110 上重新核对 Salami 型号、内置 Ubuntu 和 40 个 COS15 831 基带及 IPA 固件文件。Bootloader 回读 `kalama`、已解锁、A 槽可启动。19:16:23 通过 `fastboot boot` 临时加载带八分钟复位的 `rpmh-ram-20261208T061403Z`。在场机主看到一加 Fastboot 标志，随后黑屏。这一次没有确认见到 Ubuntu 登录画面。[准备与固件复核](../build/freeze-20261208/driver-long-191343-preflight.txt) · [槽位与临时启动](../build/freeze-20261208/driver-long-191343-fastboot.txt)
+
+试验内核第 1.72 秒装好复位定时器，第 43 秒初始化面板并发送点亮命令，第 53 秒从 USB 进入只读试验系统。可读取 Phrog 图形登录会话、运行中的基带和六个只读逻辑盘。第 54.69 秒脚本请求熄屏，第 55.78 秒确认背光关闭，计划到第 169 秒唤醒。背光约在第 111 秒提前开启，观察脚本记录 `LONG_BLANK_FAIL` 并发出唤醒请求，随后背光为 0（亮）、父显示设备仍为 `active`。本轮既未达到长熄屏目标，也未确认可见画面或触控。机主随后手动强制重启。19:19:37 已用新开机标识确认返回 A 槽内置 ext4。此次返回早于开机第 180 秒，八分钟自动复位仍待真机验证。[内核时间线](../build/freeze-20261208/driver-long-191343-kmsg.txt) · [图形、电源与存储采样](../build/freeze-20261208/trial-driver-191717.log) · [回到内置 Ubuntu](../build/freeze-20261208/driver-long-191343-return.txt)
+
+日常 Ubuntu 返回后，当前内核记录了面板 WQHD120 初始化及点亮命令。在开机第 217 秒的熄屏采样，DSI 连接为 `connected`，输出为 `disabled`、`DPMS Off`，两条 CRTC 都为 `active=0`。内核和 systemd 的 pstore 目录均未读到上轮的 ramoops 文件。[日常内核回读](../build/freeze-20261208/panelbase-driver-192213.log)
+
+第二次仍用同一临时镜像，采集脚本取消了主动熄屏，准备在 SSH 可用时采集 DSI、DRM 扫描计数和登录界面截图。19:27:45 Bootloader 接受临时启动。19:30:00 主机未枚举到手机 USB 网卡或 Fastboot，IPv4 也未收到回应。这次没有读到临时系统标识或截图。机主没有观察中间过程，到手机旁时屏幕已灭，并手动强制重启。19:32:12 通过 SSH 读到新启动的内置 Ubuntu，运行时长 55 秒。第二轮故障发生的确切阶段及这轮复位定时器是否已就绪均未知。[第二次临时启动](../build/freeze-20261208/driver-panel-192509-fastboot.txt) · [USB 枚举](../build/freeze-20261208/driver-panel-192509-link.txt) · [回退监控](../build/freeze-20261208/driver-panel-192509-return.txt)
+
+核对内置启动包和后续只读候选实际配发的设备树，两份各有 272 条 `compatible` 属性，均未匹配当前 `qcom-wdt` 驱动支持的六个名称。内核配置包含该模块，已安装系统的实测也没有注册看门狗。当前八分钟回退的保障来自运行在试验内核上的定时器。[两个启动包的设备树核对](../build/mdss-probe-20261208/watchdog-dtb.txt) · [日常系统的看门狗状态](../build/rpmh-field-20261207/stock-reboot-watchdog.txt)
+
+#### 12 月 8 日日常系统短按电源键后的黑屏
+
+19:32 返回内置 Ubuntu 后，第 186.82 至 285.44 秒内屏输出为 `disabled`、`DPMS Off`，显示父设备 MDSS 为 `suspended`。机主随后短按电源键并滑动，屏幕仍黑。第 360.49 秒通过 USB 读到电源键中断累计 2 次、触控中断从 0 变为 1。MDSS 转为 `resuming`，内屏和背光仍关闭，显示控制器和 DSI 的中断计数停在 11262 和 3664。按键没有落在逐事件记录窗口内，这些计数无法给出短按的精确时刻。整轮采集仅读取状态，未通过软件请求关屏或强制恢复 MDSS。[熄屏基线](../build/freeze-20261208/panellive-driver-193422.log) · [按键后的读取](../build/freeze-20261208/stock-key-after-1937.txt)
+
+第 440.43 秒仍为 `resuming`。从同次开机新建的 USB IPv6 SSH 会话读到 Phoc 正在提交一帧，显示驱动持有全局带宽锁，在寄存器通道等待 RPMh。UFS 恢复和 GPU 降频都在等同一把锁，ext4 写回卡在块设备队列入口。第 513.40 秒请求正常重启，systemd 回报超时。机主强制重启后，19:46:40 确认内置内核和 `/dev/sda14` ext4 已重新启动，运行 52.39 秒，MDSS 为 `active`，内屏输出 `enabled`、背光开启。机主未观察此次开机画面。这个样本证实日常系统的熄屏再唤醒也能触发此前诊断中观察到的阻塞。[显示、存储、GPU 调用栈](../build/freeze-20261208/stockrescue-driver-193837.log) · [正常重启的结果](../build/freeze-20261208/orderly-driver-193950.log) · [强制重启后的系统回读](../build/freeze-20261208/stock-after-button-return.txt)
+
+第 467.78 秒复核新开机，Phoc、Phrog 和 greetd 均可采样，内屏已自动熄灭。该轮启动的面板在第 44.06 秒完成 WQHD120 初始化并发送点亮命令。内核及 systemd 的 pstore 目录没有此次强制重启的留存文件，上一轮阻塞的调用栈保存在电脑端。20:05:29 又从同一次开机新建 USB SSH，会话立即返回，运行时长 1180.93 秒，MDSS 为 `suspended`，内屏关闭。[重启后面板与 pstore](../build/freeze-20261208/panelbase-driver-195334.log) · [自然熄屏时的 USB 回读](../build/freeze-20261208/stock-passive-after-recovery.txt)
+
+#### 12 月 8 日首次点亮时的带宽错误处理
+
+按固定版本 Salami 内核核对，`qcom_icc_bcm_voter_commit` 会返回 RPMh 超时，但 `qcom_icc_set` 会将返回值置零。MDSS 再申请寄存器通道并开启时钟，也没有检查两次带宽请求的结果。独立试验构建 `SALAMI_RPMH_TRIAL=mdss-icc` 沿用熄屏时保持显示父设备活动的补丁，在 Salami 上把 Qualcomm 互连投票错误传给调用者。MDSS 的带宽申请失败后，内核互连层尝试恢复该通道原先的投票，显示驱动释放此前已成功申请的通道并停止开启时钟。硬件恢复后，下次正常电源管理请求可以重试。该配置也会向 Salami 上的其他 Qualcomm 互连用户报告错误。[试验补丁](../patches/salami-mdss-icc-errors.patch) · [Linux 运行时电源回调](https://docs.kernel.org/power/runtime_pm.html)
+
+只读 RAM 试验包为 `rpmh-ram-20261208T111301Z`，SHA-256 为 `c3f0f5ef12c2d2217751d8e133784576167e1cbe1cabecc031d7c52a982b5be1`。从新旧启动包提取两个实际的 `msm.ko`，分别在 ARM64 QEMU 中运行。模拟器使用配套的 Qualcomm 互连和 BCM 投票代码，仅在虚拟投票设备上替代物理 RPMh 的应答。像素或寄存器带宽返回超时时，旧包都继续开启显示时钟，新包均报告 `-ETIMEDOUT` 并保持时钟关闭。寄存器通道失败时，此前的像素投票也恢复为零。显示时钟本身拒绝开启时，新包同样释放两条带宽。持续的模拟错误重复触发仍能返回，另一条存储带宽请求可以完成。清除模拟故障后，下次请求在三种情形下都能开启时钟并恢复带宽。另一机型的设备树保留了原有行为。此试验检验错误处理，无法解释真实 `MM0` 硬件为何偶尔不应答。[打包与摘要](../build/mdss-cold-vote-20261208/package.log) · [七组驱动对照](../build/mdss-cold-vote-20261208/comparison.txt) · [通道与启动回归](../build/mdss-cold-vote-20261208/qemu/positive.log)
+
+上述试验包也通过了真实 180 秒定时正常重启以及冻结模拟 ext4 后的超时回退。冻结试验从串口看到第 485.24 秒进入紧急重启，下次启动读到上轮 ramoops，六个模拟盘的摘要均相同。该镜像在电脑上验证。复核真机调用栈上的 `dpu_kms_enable_commit()`，其 `pm_runtime_get_sync()` 的返回值会被忽略，随后 DRM 继续提交显示状态。前述虚拟设备只验证了父控制器的返回值，没有覆盖这个子设备入口。[正常回退](../build/mdss-cold-vote-20261208/qemu/orderly.log) · [冻结后的回退](../build/mdss-cold-vote-20261208/qemu/ram-stalled-qemu.txt) · [真机提交调用栈](../build/freeze-20261208/stockrescue-driver-193837.log)
+
+后续试验包 `rpmh-ram-20261208T114828Z` 在 Salami 显示父设备开始接收电源管理请求后、枚举 DPU 和 DSI 等子设备前先检查首次上电。首次上电失败会清理父设备、返回错误，后续重新绑定可以重试。这避免了 DPU 提交阶段忽略父设备恢复错误后继续访问硬件。镜像 SHA-256 为 `51404a50a91f13c107e43577ba6394b52b467b04ae8d3635571cb63f28b6c129`。[驱动改动](../patches/salami-mdss-probe-resume.patch) · [镜像清单](../build/mdss-probe-20261208/artifacts/SHA256SUMS)
+
+从前后两份试验包提取实际显示模块，在无磁盘 ARM64 虚拟机上用同一个独立存储客户对照。给像素、寄存器或时钟任一环节注入故障，旧包都已经注册显示子设备。新包在每种故障连续出现两次时均未注册子设备，时钟和显示投票均为零，存储请求仍能完成。清除故障并重新绑定后，三组均成功创建子设备，正确申请两条带宽，也通过了子设备熄屏再唤醒以及父设备解绑再绑定。另两组验证正常首次点亮路径以及其他机型原有的初始化顺序。模拟覆盖注册和电源状态；内屏是否实际出画面由现场另行验证。[八组驱动模拟](../build/mdss-probe-20261208/results.log) · [两份成品模块的摘要](../build/mdss-probe-20261208/modules.sha256)
+
+同一试验镜像在 ARM64 QEMU 完成暖重启、识别并拒绝两个不匹配的根系统、按 180 秒定时正常重启。将虚拟根盘 ext4 写回冻结后，第 489.39 秒读到紧急复位日志，第二次启动从 ramoops 读回上次阻塞。五次试验各自核对了六个模拟盘前后的摘要。[临时启动与暖重启](../build/mdss-probe-20261208/qemu/positive.log) · [正常返回](../build/mdss-probe-20261208/qemu/orderly.log) · [根盘停止写回时的复位](../build/mdss-probe-20261208/qemu/ram-stalled-qemu.txt)
+
+另外从该镜像提取显示模块，在无盘 QEMU 中分别让显示子设备空闲、活动、再次空闲，执行三轮 `s2idle` 和 RTC 唤醒。每轮 RTC 中断和内核挂起成功计数各增一次，显示时钟均关闭再开启一次。三轮后父设备保留一个运行时电源引用，像素、寄存器带宽恢复到 400000 和 57000 kB/s。该记录没有测量手机实际耗电。[三轮整机休眠和恢复](../build/mdss-probe-20261208/system-sleep.log)
+
+20:11:51 在同一台 PHB110 上临时启动该镜像，复核了 COS15 831 的 40 个固件、已解锁且可启动的 A 槽和镜像摘要。机主一直看着屏幕，看到一加 Fastboot 标志长时间停留，随后黑屏，始终没有看到 Ubuntu 登录页。同期 USB 确认已经进入此构建的 RAM 覆盖根，六个内置逻辑盘均只读，基带已运行。试验在第 1.49 秒装好八分钟复位定时器，第 46.44 秒面板驱动报告 WQHD120 初始化完成并发送点亮命令。[固件与摘要](../build/freeze-20261208/driver-icc-panel-195806-preflight.txt) · [临时启动](../build/freeze-20261208/driver-icc-panel-195806-fastboot.txt) · [USB 模式变化](../build/mdss-probe-20261208/field-boot-usb.txt)
+
+第 57 至 160 秒前后，Phrog 登录会话和 Phoc 可以响应采样。多次读到 DSI 输出开启、1440×3216 模式，CRTC 扫描计数持续变化，MDSS 处于 `active`，累计运行时挂起为 0 毫秒。背光驱动显示的亮度 80 是软件记录，这个面板驱动只实现 `update_status`，没有从面板读取亮度的 `get_brightness`。本轮没有拿到登录页截图，也没有在可见界面完成触控验证。主机的截图采集任务将开关误传为字符串，已修正。试机第 180.35 秒正常回退服务结束，第 184.19 秒基带完成停机。20:15:58 用新的开机标识及内置 ext4 确认回到日常 Ubuntu。此次完成了三分钟正常回退，未触发八分钟紧急复位。现场结果表明，保持显示控制器活动后，仍会出现控制器报告刷新而内屏保留旧画面的故障。[图形与扫描采样](../build/freeze-20261208/trial-driver-201249.log) · [回退内核时间线](../build/freeze-20261208/driver-icc-panel-195806-kmsg.txt) · [回到日常系统](../build/freeze-20261208/driver-icc-panel-195806-return.txt)
+
+#### 12 月 8 日原厂面板型号与初始化命令对照
+
+为解释现场看到的一加标志，在电脑上对照 PHB110 公开的 COS15 831 OTA 和 Linux 成品。已核验 OTA 载荷元数据签名、用于还原的操作数据和 `dtbo`、`vendor_boot` 的目标分区摘要。在其中共解析 9 个 DTBO 条目、5 份 vendor boot 设备树。六种相关面板配置均指定在 DSI 低功耗模式发送 `0x0a`，读一个字节，列出的状态值为 `0x9f` 和 `0x9d`。这些是原厂配置的预期值，尚待本机回读。[原厂配置与分区摘要](../build/panel-readback-20261208/factory-panels.txt)
+
+REA 解析了试验镜像中的设备树和原厂 DTBO 的第 1 号条目。Linux 的主 DSI 控制器绑定 `samsung,amb670yf07-cs`。原厂同时提供 YF07、YF08 的主屏配置。用 REA 保存的属性偏移从已核验的设备树取出完整命令，和无盘 ARM64 QEMU 中从成品镜像提取的面板模块逐包对照。在 WQHD 120 Hz 初始化时，Linux 发出的包类型、虚拟通道、顺序和全部载荷与 YF07 的 78 条一致，之后发送点亮 `0x29` 和亮度 `0x51`。YF08 的原厂表有 95 条，其中 77 条能按序对应，还包含额外的写屏命令和等待。两者的 CS 和 FS 在本次选定模式下各自使用相同的初始化表。命令记录来自虚拟 DSI 主机。本机的物理面板型号、实际 DSI 传输和出图情况仍要实测。[REA 属性与证据编号](../build/panel-readback-20261208/rea-panel-properties.json) · [命令逐项差异](../build/panel-readback-20261208/command-comparison.txt) · [模拟总线原始记录](../build/panel-readback-20261208/mock-panel.log)
+
+状态回读镜像 `rpmh-ram-20261208T122534Z` 在控制器和面板均已启用时提供只读接口。其成品面板模块在 QEMU 分别返回模拟的 `0x9f`、`0x9d`、`0x00`、超时和空应答。熄屏及只准备而未点亮时没有发送回读指令。完整镜像通过暖重启、两个不兼容根的拒绝、三分钟正常返回和八分钟紧急回退，每轮六个虚拟盘的内容均一致。[试验镜像摘要](../build/panel-readback-20261208/artifacts/SHA256SUMS) · [整包验证](../build/panel-readback-20261208/verify-all.log)
+
+从 12 月 3 日首份 Phosh、同日 ADSP 版、12 月 4 日两份内核及 12 月 8 日型号回读候选的已校验内核包，提取实际发行的面板模块。解析 ARM64 ELF 的命令表及指针重定位。五个版本在 60、90、120 Hz 的包类型、等待时长和全部载荷分别一致。五份 WQHD120 表的 78 条内容和等待也都与公开 COS15 YF07 一致。因此早于蜂窝适配的构建已经使用同一份面板初始化数据。这个对照没有测量基带对显示或存储阻塞发生频率的影响。[五份成品的逐模式摘要](../build/panel-id-20261208/historical-tables.txt)
+
+本地从已验签 831 OTA 的 UEFI 固件卷解出两份以面板型号命名的 XML。两份文件的名称均含 1440 和 3216，但内部活动画面都配置为 1080×2412。其 DSC 压缩参数中的分片为 540×36，列窗口止于 1079，行窗口止于 2411。REA 在原厂 Android 设备树定位到同几何尺寸的 FHD 配置和 1440×3216 的 WQHD 配置。QEMU 中 Linux 成品驱动实际发送的 DSC 参数为 1440×3216、分片 720×24，同时发送全宽列窗口 0 至 1439 和行窗口 0 至 3215。开机阶段和 Linux 图像格式之间存在一次可单独对照的切换。设备树和 XML 均不能证明这一次实机的面板接受了新窗口。[UEFI 显示资源来源](../build/panel-id-20261208/firmware-display.txt) · [原厂 YF07 开机配置](../build/panel-id-20261208/panel_samsung_amb670yf07_1440_3216_dsc_cmd.xml) · [原厂 YF08 开机配置](../build/panel-id-20261208/panel_samsung_amb670yf08_1440_3216_dsc_cmd.xml) · [压缩参数与地址窗口逐项比较](../build/panel-id-20261208/handover.txt)
+
+型号回读候选为 `rpmh-ram-20261208T125011Z`，启动镜像 SHA-256 为 `d5c6fcc2bb1273486e313f0dab0609b3d25ae3ccedbde4106db9e2e330dac0ce`。现场脚本先检查对应的临时启动标记、六个只读盘和回退计时器，等屏幕输出开启后只读一次 `0x0a`。收到原厂列出的状态值，才在同一设备上分别读取型号寄存器 `0xda/0xdb/0xdc` 各一个字节。任何一个出错都保留其错误并停止。本地参考实现记录了一个 YF07 实测样本 `a7 07 01`，YF08 的实测编号留空，其他应答需留作待核对数据。本轮没有在实机采集这四个寄存器。[面板型号读取](../patches/salami-panel-model-id.patch) · [参考型号样本](../references/salami-mainline/patches/0002-panel-amb670yf0x.patch) · [候选镜像清单](../build/panel-id-20261208/artifacts/SHA256SUMS)
+
+取出与该成品启动镜像相同摘要的面板模块，在 ARM64 QEMU 模拟已知、任意及全零型号、第二个寄存器超时、空回包和长度错误。错误均原样返回，程序未拼接部分型号，熄屏时总线读取次数为零。现场采集程序也在电脑上回放了七种结果，包括状态读失败、型号读失败、已尝试和一直熄屏。整包另通过五项 QEMU 验证。在模拟根盘写回冻结后，第 487.93 秒记录紧急复位，第二次启动读到了上轮阻塞记录。五轮前后各自六个虚拟盘的摘要一致。本轮仅进行了离线验证；最近一次真机回退仍是 20:15:58 的三分钟正常回退。[配套驱动验证](../build/panel-id-20261208/verify-panel.log) · [采集程序回放](../build/panel-id-20261208/field-replay.txt) · [完整镜像回归](../build/panel-id-20261208/verify-all.log) · [现场入口检查](../build/panel-id-20261208/field-check.txt)
+
+#### 12 月 8 日核对像素传输与帧完成信号
+
+复查 20:11:51 开始且机主持续看到一加标志的真机试验。启动后 57.59 至 159.55 秒的 15 次采样中，主平面交替引用帧缓冲 106 和 108，DRM 刷新序号从 471 增至 2483。64.85 和 79.49 秒开始的两个采样区间均抓到了等待 `PP_DONE` 的调用栈。实测镜像和下一份型号回读镜像内的 `msm.ko` 逐字节相同。该驱动通过 TE 读指针中断更新 DRM 刷新计数，另由 `pp_tx_done` 中断通知一帧传输完成并唤醒等待提交的线程。此前两次栈采样的等待时长和当时的帧完成计数仍未知。[真机原始日志](../build/freeze-20261208/trial-driver-201249.log) · [逐次采样复核](../build/panel-link-20261208/link-comparison.txt) · [成品模块与回调](../build/panel-link-20261208/runtime-source.txt)
+
+REA 复核了 COS15 831 的 YF07、YF08 在 FHD120 和 WQHD120 下的四个原厂时序节点。两种屏在 WQHD 下均配置每包两片、每片 720×24 像素、每分量 10 位、压缩后每像素 8 位。另在无盘 ARM64 QEMU 中加载与回读启动镜像相同的面板模块，用同版 Linux DRM 函数将它交给主机的配置打包为 128 字节，与模拟 DSI 总线上记录的 `0x9e` 命令逐字节对照。发出的 89 个参数字节完全一致，其余 39 个主机参数字节全为零。主机选择四条数据线，配置速率为每线 1,363,200,000 bit/s。同版主机代码据此得到每行一个包、1440 字节压缩数据和 1441 字节 DCS 字数。实际设备上的 DSI 信号、面板型号与画面仍待同步观察。[REA 时序与位置](../build/panel-link-20261208/rea-pixel-modes.json) · [QEMU 主机参数和实际发包](../build/panel-link-20261208/mock-panel.log) · [逐字节对照](../build/panel-link-20261208/link-comparison.txt)
+
+型号回读试验的现场入口现会独立采集帧启动、帧传输完成、TE 读指针和数据欠载四种中断。采集器读取内核已有的软件计数，记录每个 IRQ 的累计值与相邻采样差值。回调停止、通道改变、计数复位后重新建立基线。采集器的 13 项离线回放通过。增加采集后，现场脚本编码长达 33,372 字符，超过原 Windows 传参方式的上限。现通过 SSH 标准输入分行传送脚本和认证输入，远端启动命令为 319 字符。在 Windows 通过模拟 SSH 运行了实际调用入口，完整还原了 25,029 字节。Linux 下另通过需要密码和已有授权两种状态的回放，两个临时镜像的本机预检均通过。本轮在电脑完成，真机最近一次确认仍为 20:15:58 返回内置 Ubuntu。[帧中断采集器](../scripts/report-salami-display-irqs.py) · [计数器与日志回放](../build/panel-link-20261208/irq-replay.txt) · [Windows 调用入口](../build/panel-link-20261208/windows-pipe.txt) · [Linux 输入回放](../build/panel-link-20261208/transport-replay.txt) · [现场脚本预检](../build/panel-link-20261208/host-checks.txt)
+
+#### 12 月 8 日原厂 FHD 显示模式对照镜像
+
+为单独检验一加标志切到 Linux 时的分辨率变化，构建了 YF07 的 FHD 临时镜像 `rpmh-ram-20261208T133839Z`，启动镜像 SHA-256 为 `54964a1030dc186676af59c7879b29e490cd91e120265670f960e54900b7dc7d`。与 WQHD 型号回读镜像 `rpmh-ram-20261208T125011Z` 比较，两个成品 RAM 覆盖层各有 1,898 个条目，其中 1,442 个是模块。唯一内容差异是面板模块。两份设备树、内核配置、六个 UFS 逻辑盘布局、登录组件校验值、基带开启和八分钟紧急回退设置一致。标准构建入口可用 `SALAMI_RPMH_TRIAL=mdss-panel-fhd` 选择这套补丁。[镜像与清单](../build/panel-fhd-20261208/artifacts/SHA256SUMS) · [覆盖层逐项核对](../build/panel-fhd-20261208/image-differences.txt) · [试验补丁](../patches/salami-panel-fhd-trial.patch)
+
+REA 定位了同版公开 COS15 831 中 YF07 的三种 FHD 时序。面板在 1080×2412 时还需要缩放器系数、540×36 的 DSC 分片和每线 825,600,000 bit/s 的链路速率。无盘 ARM64 QEMU 使用从成品镜像取出的面板模块，经 DRM 入口枚举出 60、90 和默认 120 Hz。对应的 86、82、87 条初始化命令和等待逐项匹配原厂，三组运行中切换的 55、51、55 条命令也分别匹配。120 Hz 的原厂初始化表和后续点亮阶段各包含一次 `0x29`，在模拟总线上均已观察到。复查项目内另一套 `salami-mainline` 驱动，其 YF07 FHD120 初始化的 87 条载荷和顺序相同，但第 68 条 `b1 05` 使用短写类型 `0x15`。本候选按 831 的长写 `0x39` 发送。该差异的实体面板影响待测。[REA 原厂时序](../build/panel-fhd-20261208/rea-fhd-modes.json) · [成品模式与发包验证](../build/panel-fhd-20261208/compare-qemu.txt) · [参考项目对照](../build/panel-fhd-20261208/reference-comparison.txt)
+
+完整镜像在 QEMU 通过暖重启、两种不兼容根的拒绝、正常重启和根盘写回冻结后的紧急复位。第一次正常重启试验的精简 Ubuntu 启用了 udev 服务却缺少可执行程序，最后触发紧急复位。补齐同一 Ubuntu 根中的 `udevadm` 及守护进程入口后，复测同一镜像，系统在第 192.96 秒完成三分钟计时器触发的正常重启。独立的冻结写回试验在第 493.01 秒触发内核紧急复位，后续启动读回了阻塞记录。五项最终试验各自的六个虚拟盘摘要均一致。现场脚本预检通过。本轮为离线构建和模拟验证。真机对照顺序为先在 WQHD 镜像同步记录面板应答、帧完成中断和屏幕画面，型号与 YF07 已知样本相符后再试 FHD。[首次模拟记录](../build/panel-fhd-20261208/first-orderly/ram-orderly-qemu.txt) · [恢复验证](../build/panel-fhd-20261208/verify-all.log) · [现场入口预检](../build/panel-fhd-20261208/field-check.txt)
+
+#### 12 月 8 日现场黑屏时的 USB 应答
+
+21:58，现场短按电源后仍无反应。Windows 的 USB NCM 接口 13 仍在线，手机的链路本地 IPv6 连续两次在 1 毫秒内回包。将 TCP 连接绑定在这条 USB 链路上，手机的 22 端口完成了握手，但 10 秒内没有送出 SSH 版本行。另一次 OpenSSH 连接等了 15 秒也超时。当时电脑的 USB 网卡没有取得预期的 IPv4 地址，发往 `192.168.77.2` 的连接走了另一张网卡，因此只采用 USB IPv6 的结果。该时段能确认网络栈仍有应答，未取得卡住线程的调用栈。[USB 上的 TCP 与 SSH 记录](../build/freeze-20261208/onsite-usb6-215851.txt)
+
+机主手动强制重启后，22:02:22 通过配对的 SSH 读到开机 53.92 秒、日常内核 `7.3.5-salami-phosh-adsp`、根 `/dev/sda14 ext4`。约四分钟时再次核对了 OnePlus 11 设备树型号、安装构建 `phb110-ubuntu-userdata-20261205T050700Z` 和 COS15 831 的 40 个固件文件，Wayland 登录会话与 ModemManager 服务均在运行。[重启后的 USB 读数](../build/freeze-20261208/onsite-stock-after-2200.txt) · [当次设备和固件核验](../build/freeze-20261208/driver-readback-panel-220158-preflight.txt)
+
+#### 12 月 8 日真机面板状态和帧传输完成中断
+
+22:07:04，Bootloader Fastboot 核对 `kalama`、已解锁、A 槽可启动且已标记成功，临时加载 WQHD 构建 `rpmh-ram-20261208T125011Z`。USB 确认根为 overlay，六个 UFS 逻辑盘均为只读，基带已启动。开机第 58.51 至 82.52 秒，显示控制器的帧启动计数从 340 增至 1791，帧完成从 339 增至 1790，两者均增加 1451；同一段 TE 也增加 1451，欠载始终为零。第 60.00 秒输出为 `On`，从面板读取 DCS `0x0a` 得到 `ENODATA`，因此没有读取 `0xda/0xdb/0xdc` 型号寄存器。该结果与收到有效的单字节 `0x00` 不同，后者在 QEMU 能正常报告。开机初期 Phrog 截图为黑底转圈，第 112.85 秒输出仍为 `On`，到第 120.16 秒已为 `Off`。[Fastboot 检查](../build/freeze-20261208/driver-readback-panel-220158-fastboot.txt) · [回读与中断时间线](../build/freeze-20261208/driver-readback-panel-220158-kmsg.txt) · [显示状态](../build/freeze-20261208/trial-driver-220800.log) · [登录会话首张截图](../build/freeze-20261208/gui-220801-greeter.png)
+
+本轮在第 180.93 秒运行完正常回退服务，第 185.40 秒基带已停机。22:11:06，配对 SSH 核对到一次新的日常 Ubuntu 开机，根为 `/dev/sda14 ext4`。机主错过了 22:07 的开机画面，本轮内屏当时显示的内容未知。[回退记录](../build/freeze-20261208/driver-readback-panel-220158-return.txt)
+
+22:16:10，日常系统接受了正常重启至 Bootloader 的请求。五分钟后电脑仍未枚举到 Fastboot，机主看到黑屏，这期间未发送临时镜像。USB IPv6 仍以 1 毫秒应答，22 端口已拒绝连接。机主随后按键强制重启。22:23:03 读到日常系统开机 54.78 秒。再次试机前用管理员权限查询了上次日常启动的关机和阻塞日志，指定模式没有匹配，当时的 `/sys/fs/pstore` 有 0 个常规文件。这次关机卡住的线程没有得到确认。[等待 Fastboot 的记录](../build/freeze-20261208/onsite-shutdown-221610.txt) · [强制重启后确认](../build/freeze-20261208/onsite-stock-after-2221.txt) · [上次启动的日志查询](../build/freeze-20261208/prepare-driver-222344.log)
+
+22:25:28，Fastboot 再次接受同一 WQHD 镜像。机主看到 Fastboot 标志后黑屏，稍后屏幕重新亮起，似为一加标志。主机没有采到这次临时系统的面板回读、内核转发日志或截图。22:28:35.089，Windows 内核即插即用事件 1010 记录 Linux USB 设备从总线移除。22:31:40.758，独立的配对 SSH 读到日常内核、内置 ext4 和运行时间 181.09 秒，倒推日常系统约在 22:28:39 启动。本轮在机主观察期间自行重启，时间与三分钟回退相符，具体复位来源缺少临时系统日志。回到日常系统后机主报告疑似又卡住，同次读取显示 MDSS `resuming`、内屏输出 `disabled`、`bl_power=4`。本次未取得阻塞线程栈。[临时启动](../build/freeze-20261208/driver-readback-panel-222317-fastboot.txt) · [USB 总线移除](../build/freeze-20261208/onsite-wqhd-2225-pnp.txt) · [日常系统读数](../build/freeze-20261208/onsite-stock-after-2225.txt) · [实机排查交接](phb110-freeze-handoff-2026-12-08.md)
+
+#### 12 月 8 日项目内一加 11 刷机包对照
+
+从已核对 SHA-256 的安装根 `phb110-ubuntu-userdata-20261205T050700Z` 取出实际配发的 `msm.ko`。内置系统卡住时，`mdss_runtime_resume+0x80/0x2dc` 是调用返回地址。前一条指令 `+0x7c` 调用 `icc_set_bw`，参数来自 `reg_bus_path`，对应显示寄存器访问通道 `cpu-cfg`。更早的调用申请显示像素通道 `mdp0-mem` 的带宽。实际设备树及 SM8550 驱动表将 `MM0` 映射到这条像素通道，`cpu-cfg` 则经过 `SH1`、`CN0` 和 `CN1`。内置系统只抓到后一阶段。两轮 RAM 试验保存了两个阶段的线程栈和硬件快照，先后顺序见同日的唤醒记录。[内置系统调用栈](../build/freeze-20261208/stockrescue-hold-083646.log) · [部署模块指令](../build/freeze-mdss-20261208/stock-resume-instruction.txt) · [显示与 UFS 互连拓扑](../build/freeze-mdss-20261208/icc-topology.txt) · [实机唤醒顺序](#12-月-8-日两次实机唤醒的请求顺序)
+
+| 对照对象 | 实际差异与适用范围 |
+| --- | --- |
+| qingzhou `v0.68-7.3.5`、内置 Ubuntu、已复现的 RAM 对照、新 RAM 候选 | 四份实际启动包均通过各自 AVB 描述符的内容哈希核验。上游和内置的 DTB 完全相同，两份 RAM 的 DTB 也完全相同。两组间的 1,122 个节点仅闪光灯的 `function-enumerator` 属性不同。显示、Iris7、RPMh、UFS 和基带节点均一致。上游 RAM 维护环境在本机已启动，其完整桌面需要 `linux_root`。该次维护启动没有加载显示模块。[四份实物逐项比较](../build/freeze-mdss-20261208/reference-boot.txt) · [上游实机记录](../build/cos16-upstream-compat-20261203T082725Z/driver-state.txt) · [上游启动布局](../references/oneplus11-mainline-linux/INSTALL.md) |
+| Ynkcc `salami-mainline`，本地源码 `ffcc6079` | 固定命令行要求 `/dev/sda14` 使用 Btrfs 的 `@` 子卷，现机该分区为 ext4。参考面板表采用 1080×2412，现机实测 1440×3216。参考设备树请求合并的 `.mbn`，现机设备树请求拆分固件的 `.mdt`。直接换启动包会同时改变根、显示与固件三个条件。[根挂载参数](../references/salami-mainline/patches/0004-defconfig.patch) · [面板时序](../references/salami-mainline/patches/0002-panel-amb670yf0x.patch) · [固件名](../references/salami-mainline/patches/0003-dts-salami.patch) |
+| degdag `ubuntu-oneplus-salami`，本地 A15 固件包 `d52d8c6c` | 参考包的基带配置自报 `20250710.100623`，本机 831 为 `20250609.103311`，另存的原厂 COS16 1301 为 `20260817.201900`。30 个同名 MPSS 文件中 23 个不同，445 个同名 `modem_pr` 配置中 437 个不同。解析 ELF 后，IPA 的 3 个有效载荷段和基带设备树的 1 个载荷段均与 831 一致。安装脚本另要求 `win` 分区，固件包声明替换 `linux-firmware`。这台手机此前已从只读 `modem_a` 核验 40 个固件并部署 445 个 831 配置。[固件比对](../build/freeze-mdss-20261208/reference-radio.txt) · [分区约定](../references/ubuntu-oneplus-salami/README.md) · [软件包元数据](../references/ubuntu-oneplus-salami/firmware-oneplus-salami-a15/DEBIAN/control) · [真机核验](../build/userdata-cos15-mobile-20261205/stage-mobile.txt) · [配套配置](../build/userdata-cos15-mobile-20261205/stage-mobile-tftp.txt) |
+| 原厂 COS15 831 A/B 启动分区 | 原厂归档中 A 槽五项与已验签 831 完整 OTA 的镜像范围逐字节匹配，B 槽五项均不同。安装后 `boot_a` 的回读吻合 Ubuntu 镜像，`vendor_boot_a`、`dtbo_a` 仍匹配原厂。上游 Linux 打包脚本硬编码了 `2026-04-01` 的安全补丁元数据，原厂 A 槽为 `2025-06-01`。判断底包应依验签记录和内容校验。复现与候选均使用 A 槽。[原厂分区比对](../build/cos15-recovery-and-ufs-20261205/full-ota-verified.txt) · [内置引导回读](../build/userdata-install-20261205/boot-a-readback.txt) · [原厂配套分区回读](../build/hardware-peripherals-20261205/stock-and-seat.log) · [上游封装](../references/oneplus11-mainline-linux/tools/package-kernel.sh) |
+| 原厂 COS15 831 与 COS16 1301 | 用本机 OTA 公钥分别复验了两份有效载荷元数据的签名。两份均为 47 个完整目标分区。除 `modem` 外，`aop`、`aop_config`、`cpucp`、`devcfg` 的整分区摘要也不同，`dsp` 分区的长度和摘要相同。这使 COS16 参考项目的电源环境也成为变量。签名清单只能确定目标镜像内容有差异，无法指出本机未应答的原因。[原厂电源及基带分区比对](../build/freeze-mdss-20261208/reference-ota-platform.txt) |
+
+qingzhou 的 GNOME 桌面由专用服务接管电源键，logind 忽略短按和长按。短按熄屏时服务向 Mutter 请求 `PowerSaveMode=3`，触控驱动提供相应接口时同步触控策略，默认使用手势模式。唤醒时请求触控恢复、发送虚拟 `KEY_WAKEUP` 并设置 `PowerSaveMode=0`。现机 Phosh 内核和 RAM 候选均未启用 `CONFIG_INPUT_UINPUT`，直接复用该程序会缺少虚拟按键这条路径。上游后续修复的面板关闭与背光并发访问，已经进入本项目固定的内核补丁序列。内置系统直接恢复 MDSS 也能触发此次阻塞。[上游按键归属](../references/oneplus11-mainline-linux/rootfs/salami-device/usr/lib/systemd/logind.conf.d/50-salami-power-key.conf) · [上游唤醒顺序](../references/oneplus11-mainline-linux/rootfs/salami-device/usr/lib/salami/power-key) · [已采用的面板修复](../references/oneplus11-mainline-linux/tools/apply-kernel-patches.sh) · [内置内核配置](../build/phosh-adsp-numeric-ssh-20261204T145126Z/artifacts/kernel.config)
 
 ### 12 月 6 日原厂远程存储 OEM 路径复核
 

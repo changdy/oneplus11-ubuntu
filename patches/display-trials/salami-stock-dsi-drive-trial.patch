@@ -1,0 +1,67 @@
+Subject: [TRIAL] drm/msm/dsi: test the PHB110 stock TX drive settings
+
+The signed PHB110 COS15 831 YF07 and YF08 panel nodes set
+oplus,enhance_mipi_strength. The OnePlus D-PHY v5.0 implementation
+selects calibration 0x01 and HS TX strength 0xff for that property.
+Test those two values on Salami DSI0 only. Leave voltage and PHY
+timing unchanged.
+
+Also capture the hardware receive count and all receive data words
+for a one-byte Salami status read with DRM driver debugging enabled.
+This shows whether an empty decoded response came from a zero
+hardware count, an error, or a nonzero word elsewhere in the window.
+
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -8,9 +8,15 @@
+ #include <linux/clk.h>
+ #include <linux/clk-provider.h>
+ #include <linux/iopoll.h>
++#include <linux/moduleparam.h>
++#include <linux/of.h>
+ 
+ #include "dsi_phy.h"
+ #include "dsi.xml.h"
+ #include "dsi_phy_7nm.xml.h"
+ 
++static bool salami_stock_phy_drive = true;
++module_param_named(salami_stock_phy_drive, salami_stock_phy_drive, bool, 0644);
++MODULE_PARM_DESC(salami_stock_phy_drive, "Use PHB110 stock MIPI TX drive on the next DSI0 PHY enable");
++
+ /*
+@@ -840,4 +846,13 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
+ 		glbl_rescode_bot_ctrl = 0x3c;
+ 	}
+ 
++	if (READ_ONCE(salami_stock_phy_drive) && phy->id == 0 &&
++	    !phy->cphy_mode && (phy->cfg->quirks & DSI_PHY_7NM_QUIRK_V5_2) &&
++	    of_machine_is_compatible("oneplus,salami")) {
++		/* COS15 enables oplus,enhance_mipi_strength for both panel variants. */
++		glbl_str_swi_cal_sel_ctrl = 0x01;
++		glbl_hstx_str_ctrl_0 = 0xff;
++		pr_info("Salami DSI0: using stock TX drive calibration=0x01 strength=0xff\n");
++	}
++
+ 	spin_lock_irqsave(&pll->pll_enable_lock, flags);
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -2338,6 +2338,19 @@ int msm_dsi_host_cmd_rx(struct mipi_dsi_host *host,
+ 		 * after that dcs header lost during shift into registers
+ 		 */
+ 		dlen = dsi_cmd_dma_rx(msm_host, buf, rx_byte, pkt_size);
++		if (rlen == 1 && short_response && msm_host->id == 0 &&
++		    drm_debug_enabled(DRM_UT_DRIVER) &&
++		    of_machine_is_compatible("oneplus,salami")) {
++			DBG("Salami DSI0 RX count=%u data=%08x/%08x/%08x/%08x ack=%08x phy=%08x timeout=%08x",
++			    dsi_read(msm_host, REG_DSI_RDBK_DATA_CTRL) >> 16,
++			    dsi_read(msm_host, REG_DSI_RDBK_DATA(0)),
++			    dsi_read(msm_host, REG_DSI_RDBK_DATA(1)),
++			    dsi_read(msm_host, REG_DSI_RDBK_DATA(2)),
++			    dsi_read(msm_host, REG_DSI_RDBK_DATA(3)),
++			    dsi_read(msm_host, REG_DSI_ACK_ERR_STATUS),
++			    dsi_read(msm_host, REG_DSI_DLN0_PHY_ERR),
++			    dsi_read(msm_host, REG_DSI_TIMEOUT_STATUS));
++		}
+ 
+ 		if (dlen <= 0)
+ 			return 0;

@@ -1,0 +1,26 @@
+diff --git a/src/toplevel-manager.c b/src/toplevel-manager.c
+--- a/src/toplevel-manager.c
++++ b/src/toplevel-manager.c
+@@ -123,7 +123,7 @@
+   const char *app_id;
+ 
+   app_id = phosh_toplevel_get_app_id (toplevel);
+-  if (app_id)
++  if (!app_id)
+     return;
+ 
+   needle = G_APP_INFO (phosh_get_desktop_app_info_for_app_id (app_id));
+diff --git a/src/overview.c b/src/overview.c
+--- a/src/overview.c
++++ b/src/overview.c
+@@ -656,8 +656,8 @@
+   if (!activity)
+     return;
+ 
+-  /* Activity is not a splash screen, so keep it */
+-  if (phosh_activity_get_has_thumbnail (activity))
++  /* Keep real windows even if capturing their thumbnail failed. */
++  if (get_toplevel_from_activity (activity))
+     return;
+ 
+   g_warning ("App %s didn't present a toplevel, hiding splash", g_app_info_get_id (info));

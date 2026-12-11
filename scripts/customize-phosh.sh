@@ -38,6 +38,19 @@ project=$(cd -- "$(dirname -- "$0")/.." && pwd)
 rm -f -- "$root/etc/resolv.conf"
 install -m 644 -- /etc/resolv.conf "$root/etc/resolv.conf"
 bash "$project/scripts/install-phosh-apps.sh" "$root"
+if grep -Fxq 'ExecStart=/usr/bin/gnome-calls --daemon' \
+    "$root/usr/lib/systemd/user/calls-daemon.service" &&
+    grep -Fxq 'Exec=/usr/bin/gnome-calls --gapplication-service' \
+    "$root/usr/share/dbus-1/services/org.gnome.Calls.service"; then
+    install -D -m 644 "$project/config/salami-calls-session.conf" \
+        "$root/etc/systemd/user/calls-daemon.service.d/65-salami.conf"
+fi
+if [[ -f $root/usr/lib/systemd/user/mobi.phosh.OSK.service ]]; then
+    install -D -m 644 "$project/config/salami-stevia-session.conf" \
+        "$root/etc/systemd/user/mobi.phosh.OSK.service.d/65-salami.conf"
+fi
+install -D -m 644 "$project/config/salami-network-shutdown.conf" \
+    "$root/etc/systemd/system/NetworkManager.service.d/65-salami-modem-order.conf"
 install -D -m 644 "$project/config/salami-81voltd.conf" \
     "$root/etc/systemd/system/81voltd.service.d/65-salami.conf"
 install -D -m 755 "$project/scripts/check-salami-ims.py" "$root/usr/lib/salami/check-ims"
@@ -45,8 +58,24 @@ install -D -m 644 "$project/config/70-salami-feedbackd.rules" \
     "$root/usr/lib/udev/rules.d/70-salami-feedbackd.rules"
 install -D -m 644 "$project/config/70-salami-camera.rules" \
     "$root/usr/lib/udev/rules.d/70-salami-camera.rules"
+install -D -m 644 "$project/config/70-salami-screenshot-keys.rules" \
+    "$root/usr/lib/udev/rules.d/70-salami-screenshot-keys.rules"
+install -D -m 644 "$project/config/salami-screenshot-keys.service" \
+    "$root/usr/lib/systemd/system/salami-screenshot-keys.service"
+install -D -m 755 "$project/scripts/salami-screenshot-keys.py" \
+    "$root/usr/lib/salami/screenshot-keys"
+install -D -m 644 "$project/config/salami-kernel-relay.service" \
+    "$root/usr/lib/systemd/system/salami-kernel-relay.service"
+install -D -m 755 "$project/scripts/salami-kernel-relay.py" \
+    "$root/usr/lib/salami/kernel-relay"
 install -d "$root/usr/lib/modules-load.d"
 printf 'system_heap\n' > "$root/usr/lib/modules-load.d/salami-camera.conf"
+install -m 644 "$project/config/salami-early-bus.conf" \
+    "$root/usr/lib/modules-load.d/63-salami-early-bus.conf"
+install -m 644 "$project/config/salami-display-clock.conf" \
+    "$root/usr/lib/modules-load.d/64-salami-dispcc.conf"
+install -m 644 "$project/config/salami-gpu-clock.conf" \
+    "$root/usr/lib/modules-load.d/65-salami-gpucc.conf"
 systemctl --root="$root" disable 81voltd.service
 systemctl --root="$root" add-wants ModemManager.service 81voltd.service
 
@@ -67,6 +96,7 @@ ConditionPathIsSymbolicLink=!/etc/ssh
 EOF
 # Package installation creates staging host keys. Generate fresh keys on the device.
 rm -f -- "$root"/etc/ssh/ssh_host_*_key{,.pub}
+install -D -m 644 "$project/config/salami-early-ssh.service" "$root/etc/systemd/system/ssh.service"
 systemctl --root="$root" disable ssh.socket ssh.service
 if [[ -n ${SALAMI_SSH_AUTHORIZED_KEYS_FILE:-} ]]; then
     chroot "$root" install -d -o salami -g salami -m 700 /home/salami/.ssh
@@ -124,6 +154,9 @@ fi
 
 install -D -m 755 "$(dirname -- "$0")/reprobe-salami-gpu.sh" "$root/usr/lib/salami/reprobe-gpu"
 install -D -m 755 "$(dirname -- "$0")/with-salami-render-node.sh" "$root/usr/lib/salami/with-render-node"
+aarch64-linux-gnu-gcc -O2 -fPIC -shared -Wall -Wextra -Werror -Wl,-z,relro,-z,now \
+    -o "$root/usr/lib/salami/dsi-flip-retry.so" "$project/scripts/salami-dsi-flip-retry.c" -ldl
+chmod 644 "$root/usr/lib/salami/dsi-flip-retry.so"
 sed -i 's|^command = "/usr/libexec/phrog-greetd-session"$|command = "/usr/lib/salami/with-render-node /usr/libexec/phrog-greetd-session"|' \
     "$root/etc/greetd/phrog.toml"
 sed -i 's|^Exec=phosh-session$|Exec=/usr/lib/salami/with-render-node phosh-session|' \
@@ -149,6 +182,6 @@ Wants=salami-import-gpu-firmware.service salami-prepare-gpu.service
 After=salami-import-gpu-firmware.service salami-prepare-gpu.service
 EOF
 systemctl --root="$root" enable greetd.service NetworkManager.service systemd-resolved.service \
-    bluetooth.service salami-import-gpu-firmware.service
+    bluetooth.service salami-import-gpu-firmware.service salami-kernel-relay.service
 systemctl --root="$root" set-default graphical.target
 systemctl --root="$root" mask systemd-firstboot.service

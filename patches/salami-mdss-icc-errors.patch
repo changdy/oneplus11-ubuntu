@@ -1,0 +1,78 @@
+Subject: interconnect: qcom: report failed bandwidth votes to the Salami display trial
+
+On PHB110 the pixel path can time out with MM0 outstanding. A second
+register vote then competes with the unfinished batch while UFS waits for
+the interconnect lock. In this trial propagate voter failures on Salami.
+Let the ICC core restore the failed consumer vote. If MDSS cannot obtain
+a required path, release only its earlier votes and leave the clocks off.
+The next runtime resume can request the bandwidth again.
+
+--- a/drivers/interconnect/qcom/icc-rpmh.c
++++ b/drivers/interconnect/qcom/icc-rpmh.c
+@@ -122,6 +122,7 @@
+ {
+ 	struct qcom_icc_provider *qp;
+ 	struct icc_node *node;
++	int ret;
+ 
+ 	if (!src)
+ 		node = dst;
+@@ -130,7 +131,9 @@
+ 
+ 	qp = to_qcom_provider(node->provider);
+ 
+-	qcom_icc_bcm_voter_commit(qp->voter);
++	ret = qcom_icc_bcm_voter_commit(qp->voter);
++	if (ret && of_machine_is_compatible("oneplus,salami"))
++		return ret;
+ 
+ 	return 0;
+ }
+--- a/drivers/gpu/drm/msm/msm_mdss.c
++++ b/drivers/gpu/drm/msm/msm_mdss.c
+@@ -239,11 +239,15 @@
+ 	 * the interconnect is enabled (non-zero bandwidth). Let's make sure
+ 	 * that the interconnects are at least at a minimum amount.
+ 	 */
+-	for (i = 0; i < msm_mdss->num_mdp_paths; i++)
+-		icc_set_bw(msm_mdss->mdp_path[i], 0, Bps_to_icc(MIN_IB_BW));
+-
+-	icc_set_bw(msm_mdss->reg_bus_path, 0,
+-		   msm_mdss->reg_bus_bw);
++	for (i = 0; i < msm_mdss->num_mdp_paths; i++) {
++		ret = icc_set_bw(msm_mdss->mdp_path[i], 0, Bps_to_icc(MIN_IB_BW));
++		if (ret && msm_mdss->runtime_pm_held)
++			goto put_mdp_paths;
++	}
++
++	ret = icc_set_bw(msm_mdss->reg_bus_path, 0, msm_mdss->reg_bus_bw);
++	if (ret && msm_mdss->runtime_pm_held)
++		goto put_mdp_paths;
+ 
+ 	/*
+ 	 * TODO:
+@@ -256,7 +260,10 @@
+ 	ret = clk_bulk_prepare_enable(msm_mdss->num_clocks, msm_mdss->clocks);
+ 	if (ret) {
+ 		dev_err(msm_mdss->dev, "clock enable failed, ret:%d\n", ret);
+-		return ret;
++		if (!msm_mdss->runtime_pm_held)
++			return ret;
++		icc_set_bw(msm_mdss->reg_bus_path, 0, 0);
++		goto put_mdp_paths;
+ 	}
+ 
+ 	/*
+@@ -276,6 +283,12 @@
+ 		msm_mdss_4x_setup_ubwc(msm_mdss);
+ 	/* else UBWC 1.0 or none, no params to program */
+ 
++	return ret;
++
++put_mdp_paths:
++	/* The ICC core restores the failed path. Release our earlier votes. */
++	while (i > 0)
++		icc_set_bw(msm_mdss->mdp_path[--i], 0, 0);
+ 	return ret;
+ }
+ 

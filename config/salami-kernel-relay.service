@@ -1,0 +1,22 @@
+[Unit]
+Description=Salami USB kernel milestone relay
+DefaultDependencies=no
+After=local-fs.target
+Wants=salami-usb-gadget.service
+Before=ssh.service
+ConditionPathExists=/etc/salami-kernel-relay.key
+ConditionPathExists=/etc/salami-userdata-build
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/lib/salami/kernel-relay serve --build auto --key /etc/salami-kernel-relay.key --seconds 0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+CapabilityBoundingSet=CAP_SYSLOG CAP_NET_RAW CAP_IPC_LOCK CAP_SYS_PTRACE CAP_SYS_ADMIN
+OOMScoreAdjust=-900
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

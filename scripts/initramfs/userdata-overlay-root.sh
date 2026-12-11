@@ -17,6 +17,10 @@ mkdir -p "$trial/lower" "$trial/upper" "$trial/work" /newroot
 mount -t ext4 -o ro,noload "$root" "$trial/lower" || diagnostics "REJECT userdata ext4"
 cmp /etc/userdata-base-build "$trial/lower/etc/salami-userdata-build" &&
     [ -x "$trial/lower/sbin/init" ] || diagnostics "REJECT installed Ubuntu build"
+if [ -e /overlay-payload/BASE-WORKER-SHA256 ]; then
+    (cd "$trial/lower" && sha256sum -c /overlay-payload/BASE-WORKER-SHA256) ||
+        diagnostics "REJECT installed GNOME session worker"
+fi
 (cd /overlay-payload && sha256sum -c SHA256SUMS) || diagnostics "REJECT overlay payload checksum"
 tar -xf /overlay-payload/upper.tar -C "$trial/upper" || diagnostics "REJECT overlay payload extraction"
 insmod /bin/overlay.ko || diagnostics "REJECT overlay module"

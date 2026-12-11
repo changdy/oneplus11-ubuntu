@@ -1,0 +1,119 @@
+diff --git a/src/render.c b/src/render.c
+--- a/src/render.c
++++ b/src/render.c
+@@ -26,7 +26,9 @@
+ #include "utils.h"
+ #include "xwayland-surface.h"
+ 
++#include <wayland-server-core.h>
+ #include <wlr/backend.h>
++#include <wlr/backend/headless.h>
+ #include <wlr/config.h>
+ #include <wlr/render/drm_format_set.h>
+ #include <wlr/render/wlr_renderer.h>
+@@ -47,6 +49,7 @@
+ #include <fcntl.h>
+ #include <stdbool.h>
+ #include <stdlib.h>
++#include <sys/stat.h>
+ #include <time.h>
+ 
+ #define COLOR_BLACK                ((struct wlr_render_color){0.0f, 0.0f, 0.0f, 1.0f})
+@@ -77,6 +80,7 @@
+   struct wlr_backend   *wlr_backend;
+   struct wlr_renderer  *wlr_renderer;
+   struct wlr_allocator *wlr_allocator;
++  struct wlr_allocator *thumbnail_allocator;
+ };
+ 
+ static void phoc_renderer_initable_iface_init (GInitableIface *iface);
+@@ -395,15 +399,20 @@
+   wlr_drm_format_set_add (&fmt_set, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR);
+   fmt = wlr_drm_format_set_get (&fmt_set, DRM_FORMAT_ARGB8888);
+ 
+-  buffer = wlr_allocator_create_buffer (self->wlr_allocator, width, height, fmt);
++  buffer = NULL;
++  if (self->thumbnail_allocator)
++    buffer = wlr_allocator_create_buffer (self->thumbnail_allocator, width, height, fmt);
++  if (!buffer)
++    buffer = wlr_allocator_create_buffer (self->wlr_allocator, width, height, fmt);
+   if (!buffer) {
+     wlr_drm_format_set_finish (&fmt_set);
+-    g_warning ("Failed to allocate buffer");
++    g_warning ("Failed to allocate %dx%d thumbnail buffer", width, height);
+     return false;
+   }
+ 
+   render_pass = wlr_renderer_begin_buffer_pass (self->wlr_renderer, buffer, NULL);
+   if (!render_pass) {
++    wlr_buffer_drop (buffer);
+     wlr_drm_format_set_finish (&fmt_set);
+     g_warning ("Failed to start render pass");
+     return false;
+@@ -426,6 +435,8 @@
+   if (!wlr_buffer_begin_data_ptr_access (shm_buffer,
+                                          WLR_BUFFER_DATA_PTR_ACCESS_WRITE,
+                                          &data, &format, &stride)) {
++    wlr_buffer_drop (buffer);
++    wlr_drm_format_set_finish (&fmt_set);
+     return false;
+   }
+ 
+@@ -572,6 +583,41 @@
+ }
+ 
+ 
++static struct wlr_allocator *
++create_thumbnail_allocator (PhocRenderer *self)
++{
++  struct stat display_node, render_node;
++  struct wlr_allocator *allocator = NULL;
++  struct wl_event_loop *loop;
++  struct wlr_backend *headless;
++  int display_fd = wlr_backend_get_drm_fd (self->wlr_backend);
++  int render_fd = wlr_renderer_get_drm_fd (self->wlr_renderer);
++
++  if (display_fd < 0 || render_fd < 0 ||
++      fstat (display_fd, &display_node) < 0 ||
++      fstat (render_fd, &render_node) < 0 ||
++      display_node.st_rdev == render_node.st_rdev)
++    return NULL;
++
++  /* With no scanout device, wlroots allocates on the renderer's DRM node. */
++  loop = wl_event_loop_create ();
++  if (!loop)
++    return NULL;
++
++  headless = wlr_headless_backend_create (loop);
++  if (headless) {
++    allocator = wlr_allocator_autocreate (headless, self->wlr_renderer);
++    wlr_backend_destroy (headless);
++  }
++
++  wl_event_loop_destroy (loop);
++  if (allocator)
++    g_info ("Using renderer DRM node for offscreen thumbnails");
++
++  return allocator;
++}
++
++
+ static gboolean
+ phoc_renderer_initable_init (GInitable    *initable,
+                              GCancellable *cancellable,
+@@ -596,6 +642,7 @@
+     return FALSE;
+   }
+ 
++  self->thumbnail_allocator = create_thumbnail_allocator (self);
+   return TRUE;
+ }
+ 
+@@ -605,6 +652,7 @@
+ {
+   PhocRenderer *self = PHOC_RENDERER (object);
+ 
++  g_clear_pointer (&self->thumbnail_allocator, wlr_allocator_destroy);
+   g_clear_pointer (&self->wlr_allocator, wlr_allocator_destroy);
+   g_clear_pointer (&self->wlr_renderer, wlr_renderer_destroy);
+ 

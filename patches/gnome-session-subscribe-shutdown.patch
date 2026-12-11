@@ -1,0 +1,44 @@
+Subject: leader: subscribe to systemd before waiting for session shutdown
+
+On the session bus, systemd can suppress unit property changes when no
+client has subscribed. If graphical-session-pre.target is still active
+when the monitor disconnects, the session leader can miss the transition
+to inactive and remain in the login scope until its stop timeout.
+
+Subscribe on the same connection before getting the state. systemd drops
+the subscription when the connection closes.
+
+diff --git a/gnome-session/leader-systemd.c b/gnome-session/leader-systemd.c
+--- a/gnome-session/leader-systemd.c
++++ b/gnome-session/leader-systemd.c
+@@ -175,6 +175,7 @@ monitor_hangup_cb (int          fd,
+                    gpointer     user_data)
+ {
+         Leader *ctx = user_data;
++        g_autoptr (GVariant) subscription = NULL;
+         g_autoptr (GVariant) unit = NULL;
+         const char *unit_path = NULL;
+         g_autoptr (GDBusProxy) proxy = NULL;
+@@ -182,8 +183,22 @@ monitor_hangup_cb (int          fd,
+         g_autoptr (GError) error = NULL;
+ 
+         g_debug ("Services have begun stopping, waiting for them to finish stopping");
+ 
++        subscription = g_dbus_connection_call_sync (ctx->session_bus,
++                                                     "org.freedesktop.systemd1",
++                                                     "/org/freedesktop/systemd1",
++                                                     "org.freedesktop.systemd1.Manager",
++                                                     "Subscribe",
++                                                     NULL,
++                                                     G_VARIANT_TYPE_UNIT,
++                                                     G_DBUS_CALL_FLAGS_NO_AUTO_START,
++                                                     2000, NULL, &error);
++        if (!subscription) {
++                g_warning ("Could not subscribe to systemd unit changes: %s", error->message);
++                g_clear_error (&error);
++        }
++
+         unit = g_dbus_connection_call_sync (ctx->session_bus,
+                                             "org.freedesktop.systemd1",
+                                             "/org/freedesktop/systemd1",
+                                             "org.freedesktop.systemd1.Manager",

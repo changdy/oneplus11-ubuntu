@@ -1,0 +1,13 @@
+[Unit]
+Description=Salami power and volume-down screenshot shortcut
+BindsTo=dev-input-salami\x2dpower.device dev-input-salami\x2dvolume\x2ddown.device
+After=dev-input-salami\x2dpower.device dev-input-salami\x2dvolume\x2ddown.device
+ConditionPathExists=/dev/uinput
+
+[Service]
+ExecStart=/usr/lib/salami/screenshot-keys
+Restart=on-failure
+RestartSec=1s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes

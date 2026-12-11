@@ -1,0 +1,30 @@
+Subject: drm/msm: check initial MDSS resume before publishing Salami display children
+
+In the Salami runtime-hold trial the DPU commit tail ignores the result of
+pm_runtime_get_sync(). If the first parent bandwidth request fails, those
+children could still reach their hardware with MDSS clocks off.
+
+After installing drvdata, resume the held SM8550 MDSS device before adding
+children. The existing hold supplies the PM reference. On failure unwind
+the parent probe, preserving the original error and permitting a fresh bind.
+Other platforms keep their existing first-resume ordering.
+
+--- a/drivers/gpu/drm/msm/msm_mdss.c
++++ b/drivers/gpu/drm/msm/msm_mdss.c
+@@ -538,6 +538,16 @@ static int mdss_probe(struct platform_device *pdev)
+ 
+ 	platform_set_drvdata(pdev, mdss);
+ 
++	/* Some display children access registers without checking parent PM. */
++	if (mdss->runtime_pm_held) {
++		ret = pm_runtime_resume(dev);
++		if (ret < 0) {
++			msm_mdss_destroy(mdss);
++			return dev_err_probe(dev, ret,
++					     "failed to power display before adding children\n");
++		}
++	}
++
+ 	/*
+ 	 * MDP5/DPU based devices don't have a flat hierarchy. There is a top
+ 	 * level parent: MDSS, and children: MDP5/DPU, DSI, HDMI, eDP etc.

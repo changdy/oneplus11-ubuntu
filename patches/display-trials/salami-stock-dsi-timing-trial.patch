@@ -1,0 +1,47 @@
+Subject: [TRIAL] drm/msm/dsi: use the signed PHB110 FHD D-PHY timing
+
+Apply the COS15 831 timing at its matching 825.6 Mbps link rate.
+Preserve the TX drive and status probe from the prior image.
+
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -14,6 +14,10 @@
+ #include "dsi_phy.h"
+ #include "dsi.xml.h"
+ #include "dsi_phy_7nm.xml.h"
++
++static bool salami_stock_phy_timing = true;
++module_param_named(salami_stock_phy_timing, salami_stock_phy_timing, bool, 0644);
++MODULE_PARM_DESC(salami_stock_phy_timing, "Use PHB110 stock FHD D-PHY timing on the next DSI0 PHY enable");
+ 
+ static bool salami_stock_phy_drive = true;
+ module_param_named(salami_stock_phy_drive, salami_stock_phy_drive, bool, 0644);
+@@ -991,6 +995,28 @@
+ 		DRM_DEV_ERROR(&phy->pdev->dev,
+ 			      "%s: PHY timing calculation failed\n", __func__);
+ 		return -EINVAL;
++	}
++
++	if (READ_ONCE(salami_stock_phy_timing) && phy->id == 0 &&
++	    !phy->cphy_mode && (phy->cfg->quirks & DSI_PHY_7NM_QUIRK_V5_2) &&
++	    clk_req->bitclk_rate == 825600000 &&
++	    of_machine_is_compatible("oneplus,salami")) {
++		/* COS15 831 FHD timing registers 1 through 8 and 12 through 13. */
++		pr_info("Salami DSI0: calculated timings at %lu Hz: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x; using COS15 FHD timings\n",
++			clk_req->bitclk_rate, timing->clk_zero, timing->clk_prepare,
++			timing->clk_trail, timing->hs_exit, timing->hs_zero,
++			timing->hs_prepare, timing->hs_trail, timing->hs_rqst,
++			timing->shared_timings.clk_pre, timing->shared_timings.clk_post);
++		timing->clk_zero = 0x1c;
++		timing->clk_prepare = 0x07;
++		timing->clk_trail = 0x07;
++		timing->hs_exit = 0x17;
++		timing->hs_zero = 0x22;
++		timing->hs_prepare = 0x07;
++		timing->hs_trail = 0x07;
++		timing->hs_rqst = 0x08;
++		timing->shared_timings.clk_pre = 0x18;
++		timing->shared_timings.clk_post = 0x0c;
+ 	}
+ 
+ 	if (dsi_phy_hw_v4_0_is_pll_on(phy))

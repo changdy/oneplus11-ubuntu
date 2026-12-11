@@ -1,0 +1,51 @@
+Subject: drm/msm: hold the MDSS runtime PM reference for the Salami display trial
+
+On the COS15 PHB110, resuming MDSS after screen blanking can wait for an
+MM0 RPMh acknowledgement indefinitely. UFS then waits on the same fabric.
+In a RAM trial, keeping the parent active allowed three display power
+cycles and an orderly reboot with the modem running.
+
+Take a usage reference without issuing a wake, before enabling runtime PM.
+Drop it before the ordinary teardown suspend, including probe unwind.
+The panel and system-sleep callbacks retain their existing power sequences.
+This patch is selected only in the MDSS trial profile.
+
+diff --git a/drivers/gpu/drm/msm/msm_mdss.c b/drivers/gpu/drm/msm/msm_mdss.c
+--- a/drivers/gpu/drm/msm/msm_mdss.c
++++ b/drivers/gpu/drm/msm/msm_mdss.c
+@@ -35,6 +35,7 @@
+ 	struct clk_bulk_data *clocks;
+ 	size_t num_clocks;
+ 	bool is_mdp5;
++	bool runtime_pm_held;
+ 	struct {
+ 		unsigned long enabled_mask;
+ 		struct irq_domain *domain;
+@@ -298,6 +299,8 @@
+ 	struct platform_device *pdev = to_platform_device(msm_mdss->dev);
+ 	int irq;
+ 
++	if (msm_mdss->runtime_pm_held)
++		pm_runtime_put_noidle(msm_mdss->dev);
+ 	pm_runtime_suspend(msm_mdss->dev);
+ 	pm_runtime_disable(msm_mdss->dev);
+ 	irq_domain_remove(msm_mdss->irq_controller.domain);
+@@ -421,6 +424,18 @@
+ 	irq_set_chained_handler_and_data(irq, msm_mdss_irq,
+ 					 msm_mdss);
+ 
++	/*
++	 * On Salami the first MDSS resume after screen blanking can leave
++	 * an MM0 bandwidth request outstanding and block UFS. Hold a PM
++	 * reference before publishing runtime PM to children. The first
++	 * display client still powers up MDSS in its normal sequence.
++	 */
++	if (of_machine_is_compatible("oneplus,salami") &&
++	    of_device_is_compatible(pdev->dev.of_node, "qcom,sm8550-mdss")) {
++		pm_runtime_get_noresume(&pdev->dev);
++		msm_mdss->runtime_pm_held = true;
++		dev_info(&pdev->dev, "holding MDSS runtime PM across screen blanking on Salami\n");
++	}
+ 	pm_runtime_enable(&pdev->dev);
+ 
+ 	return msm_mdss;

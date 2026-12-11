@@ -12,6 +12,10 @@ ssh -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=bui
 
 同一局域网内也可通过 Wi-Fi SSH。先从 USB SSH 用 `ip -4 -o addr show dev wlp1s0 scope global` 查看手机当前地址，再把连接地址改为该 Wi-Fi 地址，同时加 `-o HostKeyAlias=192.168.77.2` 校验原主机公钥。当前手机的熄屏策略保留背光超时，关闭自动挂起和 Wi-Fi 省电。内置安装上可用 `sudo bash scripts/keep-wifi-on-screen-off.sh wlp1s0` 复现。
 
+在同一台 PHB110 上重刷并恢复 2026 年 12 月 11 日的内置 Ubuntu 时，从[当前恢复基线](docs/reflash-2026-12-11.md)开始。该基线配对了真机回读的 A 槽启动镜像与加密的 Ubuntu 根文件系统。
+
+将手机用作服务器时，可按需安装运维工具、Python 虚拟环境、Docker Engine 和插件。安装方法、真机验证及容器联网限制见[服务器环境](docs/server.md)。
+
 [实机与虚拟机验证](docs/validation.md) · [原厂加密备份](backups/README.md) · [原厂 ADSP 固件](docs/firmware.md) · [COS15 蜂窝数据、通话与短信](docs/cellular.md)
 
 ## 参考工程和取舍
@@ -24,6 +28,8 @@ ssh -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=bui
 | `references/oneplus-negroni-arch-linux` | 参考离线校验、USB 诊断、保留 `super` 等原厂分区的做法。其板级配置面向一加 10 Pro。 |
 
 构建时用 `git archive` 在输出目录中展开固定提交，再应用本项目的启动与设备补丁。固件服务在手机上临时建立只读 `vendor_a` 映射，将匹配的 GPU 固件复制到 Ubuntu。Phosh 构建包含 GPU IOMMU 重试、渲染节点选择、音频 UCM、拓扑和 TFA9873 功放驱动。蜂窝 NV 原件保存在原厂分区，Ubuntu 使用两级副本。
+
+显示唤醒假死的对照使用 `SALAMI_RPMH_TRIAL=mdss` 构建 Phosh 候选。固定基带和面板配置，在显示驱动内保持父控制器的运行时电源引用。项目中三套一加 11 参考方案的根分区、显示和 A15 固件差异，以及四份实际启动镜像的逐项核验，见[刷机包对照](docs/validation.md#12-月-8-日项目内一加-11-刷机包对照)和[候选验证](docs/validation.md#12-月-8-日-salami-显示驱动候选与模拟回归)。
 
 ## 构建
 
@@ -85,6 +91,8 @@ Get-Item build/host/wsl-distro/ext4.vhdx | Select-Object Name, Length
 
 Phosh 构建会同时安装 [日常应用清单](config/phosh-apps.txt) 中的 Ubuntu 软件包、Mozilla 签名源的 ARM64 Firefox，以及校验过发布方 SHA-256 的 LocalSend 1.19.0。已运行 Ubuntu 的 ARM64 手机可从仓库根目录执行 `sudo bash scripts/install-phosh-apps.sh` 安装同一套应用。Firefox 和 LocalSend 也会在 Phosh 的手机适配筛选下显示。GNOME Camera 随镜像安装，摄像头拍照和录像另行验收。[Mozilla 安装说明](https://support.mozilla.org/en-US/kb/install-firefox-linux) · [LocalSend 发布校验值](https://github.com/localsend/localsend/releases/expanded_assets/v1.19.0)
 
+截屏组合键候选配置把同时按下的电源键和音量下键映射到 Phosh 默认的 `Shift` + `PrtSc`。截图保存在用户图片目录的 `Screenshots` 子目录。 [验证进度](docs/validation.md#12-月-6-日-phosh-截屏组合键)
+
 Phosh 包含 OpenSSH。需要开机后远程登录时，在构建命令的 `env` 参数中传入 `SALAMI_SSH_AUTHORIZED_KEYS_FILE`，指向电脑的 SSH 公钥文件。生成的镜像会启用 `ssh.service`，首次启动时生成主机密钥。使用对应私钥运行 `ssh -i <私钥文件> salami@<手机地址>`。本机 Phrog 仍使用构建时设置的密码。
 
 Salami 的 WCN7850 需要本机原厂蓝牙地址完成控制器注册。可在 ColorOS 开启蓝牙后查询 `persist.vendor.service.bdroid.bdaddr`。这台 PHB110 的属性记录为空，已从同一设备校验过的 ColorOS 备份取得 Android 安全设置保存的蓝牙地址，并通过 BlueZ 上电和扫描验证。将地址保存在 Ubuntu 的 `/var/lib/salami/bluetooth-address`，权限设为 `0600`。设备服务在 HCI 出现时读取该文件。
@@ -100,6 +108,10 @@ Salami 的 WCN7850 需要本机原厂蓝牙地址完成控制器注册。可在 
 3. 用 `fastboot -s <序列号> boot boot-phosh-usb.img` 临时启动。Fastboot 传输完毕后，把手机 USB-C 线换成已准备好的 OTG 外置盘。initramfs 等待约 45 秒，只会尝试从 USB 总线上的指定分区启动，并检查镜像标记。测试 Phrog 登录、Phosh 会话、触控、软键盘、GPU 和 Wi-Fi。完成后关机，拔盘，再从原启动槽开机。
 
 本机已验证 OTG 供电、外置根、内屏触控登录和 Wi-Fi SSH。USB-C 主机供电经原厂 ADSP 和 PMIC GLINK 控制，UCSI 负责切换 USB 角色，这些依赖要在挂载根前就绪。实机回退基线是 `phosh-adsp-f0dde104-20261204T145934Z`，启动包 SHA-256 为 `45f2432d952f9431e08e655e77950050ddb495b5c81f1bdbc7b5351097eea900`。保留该启动包及其配套、可登录的 U 盘。[12 月 5 日现场复核](docs/validation.md#12-月-5-日-cos15-内刷前复核)
+
+排查黑屏时，可在运行 `scripts/build-rpmh-ram-trial.sh` 的环境中设置 `SALAMI_TRIAL_RESET=8min`，产物 `trial-reset.txt` 会记录 `8min`。用 `fastboot boot` 临时启动该只读镜像，早期日志出现 `salami-trial-reset: armed` 表示内核定时器已就绪，从本次 Linux 开机计时。正常情况下 systemd 在第 180 秒请求返回。若到第 480 秒仍在运行试验内核，它会直接请求紧急复位。复位后由当前槽启动，这台手机会回到 A 槽的日常 Ubuntu。首次上机需有人能按键恢复，以验证真机在故障时的复位能力。[八分钟复位的验证记录](docs/validation.md#12-月-8-日只读试机的八分钟自动复位)
+
+该组合用于复验长熄屏后显示是否仍会连带阻塞存储。[真机调用栈与驱动对照](docs/validation.md#12-月-8-日显示等待与-ufs-阻塞对照)
 
 ## 外置救援与内置安装
 

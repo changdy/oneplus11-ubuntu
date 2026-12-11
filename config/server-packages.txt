@@ -1,0 +1,20 @@
+# Command-line tools for administering Ubuntu over SSH.
+bind9-dnsutils
+curl
+git
+htop
+jq
+lsof
+rsync
+tmux
+tree
+unzip
+wget
+zip
+
+# Python virtual environments for individual services.
+python3-venv
+
+# CLI plugins for the installed Docker Engine.
+docker-buildx
+docker-compose-v2

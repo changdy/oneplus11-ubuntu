@@ -17,10 +17,29 @@ audio_commit=d6bb205aca5f4b8fa6b2f44cf8b5f6a081cbf037
 voice_reference_commit=d52d8c6c818c28a68c31a22e41fa967e073d089b
 voice_audio=${SALAMI_VOICE_AUDIO:-0}
 rpmh_trial=${SALAMI_RPMH_TRIAL:-0}
+rpmh_hung_task_timeout=20
+rpmh_extra_patches=()
 
 case $rpmh_trial in
     0|1) ;;
-    *) echo 'Set SALAMI_RPMH_TRIAL to 0 or 1.' >&2; exit 2 ;;
+    bounded|mm0|mdss|mdss-icc|mdss-panel|mdss-panel-fhd)
+        rpmh_extra_patches=(salami-rpmh-request-lifetime salami-rpmh-bounded-claim)
+        case $rpmh_trial in
+            mm0) rpmh_extra_patches+=(salami-mm0-keepalive) ;;
+            mdss) rpmh_extra_patches+=(salami-mdss-runtime-hold) ;;
+            mdss-icc|mdss-panel|mdss-panel-fhd)
+                rpmh_extra_patches+=(salami-mdss-runtime-hold salami-mdss-icc-errors salami-mdss-probe-resume)
+                if [[ $rpmh_trial == mdss-panel* ]]; then
+                    rpmh_extra_patches+=(salami-panel-power-readback salami-panel-model-id)
+                fi
+                if [[ $rpmh_trial == mdss-panel-fhd ]]; then
+                    rpmh_extra_patches+=(salami-panel-fhd-trial)
+                fi
+                ;;
+        esac
+        rpmh_trial=1
+        ;;
+    *) echo 'Set SALAMI_RPMH_TRIAL to 0, 1, bounded, mm0, mdss, mdss-icc, mdss-panel or mdss-panel-fhd.' >&2; exit 2 ;;
 esac
 
 if [[ $(uname -s) != Linux ]]; then
@@ -204,6 +223,9 @@ if [[ -n $adsp_source ]]; then
 fi
 if [[ $rpmh_trial == 1 ]]; then
     variant=$variant-rpmh-trial
+    # The Salami DT reserves ramoops memory for the console. Keep the RPMh
+    # evidence there when a storage stall interrupts the journal or SSH.
+    early_config+=(CONFIG_PSTORE=y CONFIG_PSTORE_CONSOLE=y CONFIG_DETECT_HUNG_TASK=y)
 fi
 if [[ $voice_audio == 1 ]]; then
     voice_adsp_sha=$(sha256sum -- "$work/delivery/ADSP-SHA256SUMS" | cut -d ' ' -f 1)
@@ -260,6 +282,18 @@ fi
 if [[ $profile == phosh || -n $adsp_source ]]; then
     early_config+=(CONFIG_EXT4_FS=y)
 fi
+if [[ $profile == phosh ]]; then
+    early_config+=(
+        CONFIG_INPUT_UINPUT=y
+        CONFIG_PSTORE=y
+        CONFIG_PSTORE_RAM=y
+        CONFIG_PSTORE_CONSOLE=y
+        CONFIG_PSTORE_PMSG=y
+        CONFIG_DETECT_HUNG_TASK=y
+        CONFIG_SOFTLOCKUP_DETECTOR=y
+        CONFIG_WQ_WATCHDOG=y
+    )
+fi
 git -c safe.directory="$reference" -C "$reference" archive "$reference_commit" | tar -xf - -C "$stage"
 
 fetch_commit() {
@@ -298,12 +332,29 @@ if [[ $profile == phosh ]]; then
 fi
 sh "$stage/tools/apply-kernel-patches.sh" "$work/kernel"
 git -C "$work/kernel" apply "$project/patches/salami-torch-enable-rollback.patch"
+if [[ $profile == phosh || $rpmh_trial == 1 ]]; then
+    "$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" \
+        --set-val DEFAULT_HUNG_TASK_TIMEOUT "$rpmh_hung_task_timeout" --set-val BOOTPARAM_HUNG_TASK_PANIC 0
+    git -C "$work/kernel" apply "$project/patches/sm8550-mdss-smmu-handoff.patch"
+    git -C "$work/kernel" apply "$project/patches/salami-ipa-gsi-irq-lock.patch"
+fi
+if [[ $profile == phosh && $rpmh_trial == 1 ]]; then
+    # Match the PHB110 startup sequence exercised on the installed system.
+    "$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" \
+        --module SM_DISPCC_8550 --module SM_GPUCC_8550
+fi
 if [[ $rpmh_trial == 1 ]]; then
     git -C "$work/kernel" apply "$project/patches/salami-rpmh-tcs.patch"
+    git -C "$work/kernel" apply "$project/patches/salami-rpmh-irq-drain.patch"
+    for patch in "${rpmh_extra_patches[@]}"; do
+        git -C "$work/kernel" apply "$project/patches/$patch.patch"
+    done
 fi
 if [[ $voice_audio == 1 ]]; then
     git -C "$work/kernel" apply --index "$project/patches/salami-voice-audioreach.patch"
     git -C "$work/kernel" apply --index "$project/patches/salami-voice-tx-logging.patch"
+elif [[ $profile == phosh ]]; then
+    git -C "$work/kernel" apply "$project/patches/salami-q6apm-spf-ready.patch"
 fi
 if [[ -n $adsp_source ]]; then
     # PMIC GLINK selects the AUX HPD bridge, which calls KMS atomic helpers.
@@ -350,6 +401,14 @@ for config in "${early_config[@]}"; do
         exit 1
     fi
 done
+if [[ $profile == phosh || $rpmh_trial == 1 ]]; then
+    grep -Fxq "CONFIG_DEFAULT_HUNG_TASK_TIMEOUT=$rpmh_hung_task_timeout" "$work/kernel-package/kernel.config"
+    grep -Fxq 'CONFIG_BOOTPARAM_HUNG_TASK_PANIC=0' "$work/kernel-package/kernel.config"
+fi
+if [[ $profile == phosh && $rpmh_trial == 1 ]]; then
+    grep -Fxq 'CONFIG_SM_DISPCC_8550=m' "$work/kernel-package/kernel.config"
+    grep -Fxq 'CONFIG_SM_GPUCC_8550=m' "$work/kernel-package/kernel.config"
+fi
 if [[ $profile == probe ]]; then
     [[ $(<"$work/kernel-package/kernel-release.txt") == "$release" ]]
     if grep -q '/etc/root-partlabel' "$work/initramfs/rootfs.list"; then
@@ -389,10 +448,25 @@ printf 'busybox-sha256=%s\n' "$(sha256sum -- "$busybox" | cut -d ' ' -f 1)" >> "
 printf 'torch-enable-rollback-patch-sha256=%s\n' \
     "$(sha256sum -- "$project/patches/salami-torch-enable-rollback.patch" | cut -d ' ' -f 1)" \
     >> "$work/delivery/SOURCES.txt"
-if [[ $rpmh_trial == 1 ]]; then
-    printf 'rpmh-trial-patch-sha256=%s\n' \
-        "$(sha256sum -- "$project/patches/salami-rpmh-tcs.patch" | cut -d ' ' -f 1)" \
+if [[ $profile == phosh || $rpmh_trial == 1 ]]; then
+    printf 'sm8550-mdss-handoff-patch-sha256=%s\n' \
+        "$(sha256sum -- "$project/patches/sm8550-mdss-smmu-handoff.patch" | cut -d ' ' -f 1)" \
         >> "$work/delivery/SOURCES.txt"
+    printf 'ipa-gsi-irq-lock-patch-sha256=%s\n' \
+        "$(sha256sum -- "$project/patches/salami-ipa-gsi-irq-lock.patch" | cut -d ' ' -f 1)" \
+        >> "$work/delivery/SOURCES.txt"
+fi
+if [[ $rpmh_trial == 1 ]]; then
+    {
+        printf 'rpmh-trial-patch-sha256=%s\n' \
+            "$(sha256sum -- "$project/patches/salami-rpmh-tcs.patch" | cut -d ' ' -f 1)"
+        printf 'rpmh-irq-drain-patch-sha256=%s\n' \
+            "$(sha256sum -- "$project/patches/salami-rpmh-irq-drain.patch" | cut -d ' ' -f 1)"
+        for patch in "${rpmh_extra_patches[@]}"; do
+            printf '%s-patch-sha256=%s\n' "$patch" \
+                "$(sha256sum -- "$project/patches/$patch.patch" | cut -d ' ' -f 1)"
+        done
+    } >> "$work/delivery/SOURCES.txt"
 fi
 if [[ -n $adsp_source ]]; then
     adsp_manifest_sha256=$(sha256sum -- "$work/delivery/ADSP-SHA256SUMS" | cut -d ' ' -f 1)
@@ -412,6 +486,9 @@ if [[ $profile == phosh ]]; then
     printf 'phosh-torch-name-patch-sha256=%s\n' \
         "$(sha256sum -- "$project/patches/phosh-torch-name.patch" | cut -d ' ' -f 1)" \
         >> "$work/delivery/SOURCES.txt"
+    printf 'dsi-flip-retry-sha256=%s\n' \
+        "$(sha256sum -- "$work/rootfs/usr/lib/salami/dsi-flip-retry.so" | cut -d ' ' -f 1)" \
+        >> "$work/delivery/SOURCES.txt"
     if [[ $voice_audio == 1 ]]; then
         printf 'voice-firmware-reference=%s\nvoice-audioreach-source=%s\nvoice-audioreach-patch-sha256=%s\nvoice-tx-logging-patch-sha256=%s\nvoice-audio-helper-sha256=%s\n' \
             "$voice_reference_commit" b212094b5676fc959d087a964b5a6807c01af6ff \
@@ -421,6 +498,9 @@ if [[ $profile == phosh ]]; then
             >> "$work/delivery/SOURCES.txt"
     else
         printf 'audioreach-topology=%s\n' "$audio_commit" >> "$work/delivery/SOURCES.txt"
+        printf 'q6apm-spf-ready-patch-sha256=%s\n' \
+            "$(sha256sum -- "$project/patches/salami-q6apm-spf-ready.patch" | cut -d ' ' -f 1)" \
+            >> "$work/delivery/SOURCES.txt"
     fi
     printf 'kernel-package-version=%s\n' "$kernel_package_version" >> "$work/delivery/SOURCES.txt"
 fi
