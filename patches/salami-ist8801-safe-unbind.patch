@@ -1,0 +1,126 @@
+--- a/ist8801-hall.c
++++ b/ist8801-hall.c
+@@ -62,6 +62,7 @@
+ 
+ struct ist8801_hall {
+ 	struct mutex lock;
++	struct mutex lifecycle_lock;
+ 	struct input_dev *input;
+ 	struct ist8801_chip *chips[IST8801_NUM_ROLES];
+ 	int position;
+@@ -74,6 +75,7 @@
+  */
+ static struct ist8801_hall ist8801_hall = {
+ 	.lock = __MUTEX_INITIALIZER(ist8801_hall.lock),
++	.lifecycle_lock = __MUTEX_INITIALIZER(ist8801_hall.lifecycle_lock),
+ 	.position = -1,
+ };
+ 
+@@ -210,12 +212,13 @@
+ static void ist8801_poll(struct input_dev *input)
+ {
+ 	struct ist8801_hall *hall = &ist8801_hall;
+-	struct ist8801_chip *up = hall->chips[IST8801_UP];
+-	struct ist8801_chip *down = hall->chips[IST8801_DOWN];
++	struct ist8801_chip *up, *down;
+ 	s16 up_val, down_val;
+ 	int delta, position;
+ 
+ 	scoped_guard(mutex, &hall->lock) {
++		up = hall->chips[IST8801_UP];
++		down = hall->chips[IST8801_DOWN];
+ 		if (!up || !down || !up->ready || !down->ready)
+ 			return;
+ 
+@@ -263,11 +266,16 @@
+ 		return -ENOMEM;
+ 
+ 	input->name = "Alert slider";
++	input->dev.parent = dev;
+ 	input->id.bustype = BUS_I2C;
+ 	input_set_capability(input, EV_ABS, ABS_SND_PROFILE);
+ 	input_set_abs_params(input, ABS_SND_PROFILE,
+ 			     SND_PROFILE_SILENT, SND_PROFILE_RING, 0, 0);
+-	input_setup_polling(input, ist8801_poll);
++	ret = input_setup_polling(input, ist8801_poll);
++	if (ret) {
++		input_free_device(input);
++		return ret;
++	}
+ 	input_set_poll_interval(input, IST8801_POLL_INTERVAL_MS);
+ 
+ 	ret = input_register_device(input);
+@@ -280,15 +288,6 @@
+ 	dev_info(dev, "alert slider input device registered\n");
+ 
+ 	return 0;
+-}
+-
+-static void ist8801_unregister_input(struct ist8801_hall *hall)
+-{
+-	if (hall->input) {
+-		input_unregister_device(hall->input);
+-		hall->input = NULL;
+-	}
+-	hall->position = -1;
+ }
+ 
+ static int ist8801_probe(struct i2c_client *client)
+@@ -339,15 +338,26 @@
+ 
+ 	i2c_set_clientdata(client, chip);
+ 
+-	ret = 0;
+-	mutex_lock(&hall->lock);
+-	hall->chips[role] = chip;
++	mutex_lock(&hall->lifecycle_lock);
++	scoped_guard(mutex, &hall->lock) {
++		ret = hall->chips[role] ? -EBUSY : 0;
++		if (!ret)
++			hall->chips[role] = chip;
++	}
++	if (ret) {
++		mutex_unlock(&hall->lifecycle_lock);
++		goto err_disable_vio;
++	}
+ 	ret = ist8801_try_register_input(hall, &client->dev);
+-	if (ret)
+-		hall->chips[role] = NULL;
+-	mutex_unlock(&hall->lock);
+-
+-	return ret;
++	if (ret) {
++		scoped_guard(mutex, &hall->lock)
++			hall->chips[role] = NULL;
++	}
++	mutex_unlock(&hall->lifecycle_lock);
++	if (ret)
++		goto err_disable_vio;
++
++	return 0;
+ 
+ err_disable_vio:
+ 	regulator_disable(chip->vio);
+@@ -361,10 +371,18 @@
+ 	struct ist8801_hall *hall = &ist8801_hall;
+ 	struct ist8801_chip *chip = i2c_get_clientdata(client);
+ 
+-	guard(mutex)(&hall->lock);
+-	hall->chips[chip->role] = NULL;
+-	if (!hall->chips[IST8801_UP] && !hall->chips[IST8801_DOWN])
+-		ist8801_unregister_input(hall);
++	guard(mutex)(&hall->lifecycle_lock);
++	scoped_guard(mutex, &hall->lock) {
++		hall->chips[chip->role] = NULL;
++		hall->position = -1;
++	}
++	/* Unregister can wait for a poll callback that needs hall->lock. */
++	if (hall->input) {
++		input_unregister_device(hall->input);
++		hall->input = NULL;
++	}
++	regulator_disable(chip->vio);
++	regulator_disable(chip->vdd);
+ }
+ 
+ static const struct i2c_device_id ist8801_id[] = {

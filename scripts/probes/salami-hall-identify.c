@@ -99,7 +99,15 @@ static int hall_identify_probe(struct platform_device *pdev)
 	vio = devm_regulator_get(dev, "vio");
 	if (IS_ERR(vio))
 		return dev_err_probe(dev, PTR_ERR(vio), "Cannot get Hall VIO\n");
-	bus = of_parse_phandle(dev->of_node, "i2c-bus", 0);
+	if (of_property_present(dev->of_node, "i2c-bus")) {
+		bus = of_parse_phandle(dev->of_node, "i2c-bus", 0);
+	} else {
+		struct device_node *client __free(device_node) =
+			of_parse_phandle(dev->of_node, "hall-clients", 0);
+
+		/* An overlay cannot add a phandle to an existing I2C node. */
+		bus = of_get_parent(client);
+	}
 	if (!bus)
 		return -EINVAL;
 	adapter = of_get_i2c_adapter_by_node(bus);

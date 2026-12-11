@@ -88,18 +88,20 @@ def verify_manifest(work, header_and_manifest, signature_bytes):
     raise ValueError("no signature matches a certificate from this OnePlus")
 
 
-def extract_modem(work, payload, data_start, manifest):
-    partition, = [item for item in manifest.partitions if item.partition_name == "modem"]
+def extract_partition(work, payload, data_start, manifest, partition_name):
+    partition, = [item for item in manifest.partitions if item.partition_name == partition_name]
     if partition.HasField("old_partition_info"):
         raise ValueError("the OTA requires a base partition")
     types = {InstallOperation.Type.Name(op.type) for op in partition.operations}
-    print(f"modem: {partition.new_partition_info.size} bytes, {len(partition.operations)} operations, {sorted(types)}", flush=True)
+    print(f"{partition_name}: {partition.new_partition_info.size} bytes, "
+          f"{len(partition.operations)} operations, {sorted(types)}", flush=True)
     decoders = {
         InstallOperation.REPLACE: bytes,
         InstallOperation.REPLACE_BZ: bz2.decompress,
         InstallOperation.REPLACE_XZ: lzma.decompress,
     }
-    partial = work / "modem.img.partial"
+    image_path = work / f"{partition_name}.img"
+    partial = image_path.with_suffix(".img.partial")
     with partial.open("w+b") as image:
         image.truncate(partition.new_partition_info.size)
         for op in partition.operations:
@@ -124,19 +126,29 @@ def extract_modem(work, payload, data_start, manifest):
         digest = hashlib.file_digest(image, "sha256")
     if digest.digest() != partition.new_partition_info.hash:
         raise ValueError("extracted partition SHA-256 mismatch")
-    partial.replace(work / "modem.img")
-    print(f"modem.img SHA-256 verified: {digest.hexdigest()}", flush=True)
+    partial.replace(image_path)
+    print(f"{image_path.name} SHA-256 verified: {digest.hexdigest()}", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("work", type=Path, help="Directory containing phone-otacerts.zip")
-    work = parser.parse_args().work.resolve(strict=True)
+    parser.add_argument("--ota", type=Path, help="Use a local copy of the signed OTA")
+    parser.add_argument(
+        "--partition", action="append",
+        choices=("modem", "system", "system_ext", "product", "my_product", "my_carrier", "my_region", "vendor"),
+        help="Partition to extract, repeat for multiple partitions (default: modem)",
+    )
+    args = parser.parse_args()
+    work = args.work.resolve(strict=True)
+    partitions = tuple(dict.fromkeys(args.partition or ["modem"]))
     if not (work / "phone-otacerts.zip").is_file():
         parser.error("phone-otacerts.zip is required in the work directory")
-    if (work / "modem.img").exists():
-        parser.error("modem.img already exists")
-    with RemoteZip() as remote, zipfile.ZipFile(remote) as ota:
+    for name in partitions:
+        image = work / f"{name}.img"
+        if image.exists() or image.is_symlink():
+            parser.error(f"{image.name} already exists")
+    with (args.ota.open("rb") if args.ota else RemoteZip()) as remote, zipfile.ZipFile(remote) as ota:
         metadata = ota.read("META-INF/com/android/metadata")
         if f"post-build={FINGERPRINT}".encode() not in metadata.splitlines():
             raise ValueError("OTA is for a different ColorOS build")
@@ -156,7 +168,10 @@ def main():
             raise ValueError("unexpected payload header")
         manifest_bytes = remote.read(manifest_size)
         verify_manifest(work, header + manifest_bytes, remote.read(signature_size))
-        extract_modem(work, remote, remote.tell(), DeltaArchiveManifest.FromString(manifest_bytes))
+        data_start = remote.tell()
+        manifest = DeltaArchiveManifest.FromString(manifest_bytes)
+        for name in partitions:
+            extract_partition(work, remote, data_start, manifest, name)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,19 @@
+[Unit]
+Description=Identify and activate the OnePlus 11 alert slider
+ConditionPathExists=/sys/firmware/devicetree/base/hall-identify/hall-clients
+After=systemd-udevd.service
+Before=graphical.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=salami-hall-slider
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/lib/salami/hall-slider/service.sh start
+ExecStopPost=/usr/lib/salami/hall-slider/service.sh stop
+TimeoutStartSec=25s
+TimeoutStopSec=10s
+
+[Install]
+WantedBy=multi-user.target

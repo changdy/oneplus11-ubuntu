@@ -18,6 +18,8 @@ IMSA_BLOCK_STATUS = struct.Struct("<QIHHIH")
 NETWORKS = ("WLAN", "WWAN", "interworking WLAN")
 REGISTRATION = ("unregistered", "registering", "registered", "limited")
 SERVICE_STATUS = ("unavailable", "limited", "available")
+SMS_DOMAINS = ("none", "IMS", "1x", "3GPP")
+WMS_REGISTRATION = ("no service", "in progress", "failure", "limited service", "full service")
 
 
 def qrtr_endpoint(listing, service, node):
@@ -93,6 +95,55 @@ def describe_services(fields):
         "SMS service": describe(fields, 0x10, SERVICE_STATUS),
         "SMS network": describe(fields, 0x13, NETWORKS),
     }
+
+
+def describe_wms_transport(fields):
+    registered = describe(fields, 0x10, ("not registered", "registered"), "<B")
+    info = fields.get(0x11)
+    if info is None:
+        return registered
+    transport, capability = struct.unpack("<BB", info)
+    transport = "IMS" if transport == 0 else f"unknown transport ({transport})"
+    technology = ("3GPP2", "3GPP")
+    capability = technology[capability] if capability < len(technology) else f"unknown capability ({capability})"
+    return f"{registered}, {transport}, {capability}"
+
+
+def describe_wms_receive_route(fields):
+    routes = fields.get(0x01)
+    if routes is None:
+        return "not reported"
+    if len(routes) < 2 or len(routes) != 2 + 4 * int.from_bytes(routes[:2], "little"):
+        raise ValueError("malformed WMS route list")
+    actions = ("discard", "store and notify", "transfer to client for ACK", "transfer and ACK")
+    ordinary = [action for kind, klass, _, action in struct.iter_unpack("<BBBB", routes[2:])
+                if (kind, klass) == (0, 4)]
+    if not ordinary:
+        return "not reported"
+    if len(ordinary) != 1:
+        raise ValueError("ambiguous WMS route for SMS without a message class")
+    action, = ordinary
+    return actions[action] if action < len(actions) else f"unknown action ({action})"
+
+
+def sms_transport_status(listing, node):
+    # These status reads use the modem's primary subscription. They do not bind
+    # a WMS client, select a transport, or retrieve any SMS data.
+    requests = (
+        (3, 0x004D, "NAS LTE SMS domain", lambda fields: describe(fields, 0x38, SMS_DOMAINS)),
+        (5, 0x004A, "WMS network registration", lambda fields: describe(fields, 0x10, WMS_REGISTRATION, "<B")),
+        (5, 0x0048, "WMS transport", describe_wms_transport),
+        (5, 0x0033, "WMS SMS without a message class", describe_wms_receive_route),
+    )
+    status = {}
+    for service, message, label, decode in requests:
+        try:
+            endpoint = qrtr_endpoint(listing, service, node)
+            with socket.socket(socket.AF_QIPCRTR, socket.SOCK_DGRAM) as sock:
+                status[label] = decode(request(sock, endpoint, 1, message))
+        except (OSError, ValueError, struct.error) as error:
+            status[label] = f"unavailable ({error})"
+    return status
 
 
 def watch_imsa(sock, endpoint, seconds):
@@ -189,6 +240,8 @@ def main():
     parser.add_argument("--policy", action="store_true", help="also read the IMS policy service mask")
     parser.add_argument("--pdp", action="store_true", help="also read whether the modem established an IMS data session")
     parser.add_argument("--block", action="store_true", help="also read IMS registration block status")
+    parser.add_argument("--sms-transport", action="store_true",
+                        help="also read the primary NAS SMS domain and WMS network registration")
     parser.add_argument("--watch", type=int, metavar="SECONDS",
                         help="watch registration and service notifications before the final snapshot")
     args = parser.parse_args()
@@ -196,6 +249,8 @@ def main():
         parser.error("--node must be a unicast QRTR node")
     if args.watch is not None and args.watch < 1:
         parser.error("--watch must specify a positive number of seconds")
+    if args.sms_transport and args.binding != 0:
+        parser.error("--sms-transport reports the primary subscription only")
 
     block_status = {}
     block_error = None
@@ -226,6 +281,8 @@ def main():
         if args.pdp:
             status["IMS data session"] = describe(pdp, 0x10, ("inactive", "active"), "<B")
         status.update(block_status)
+        if args.sms_transport:
+            status.update(sms_transport_status(listing, args.node))
         if args.settings or args.policy:
             endpoint = qrtr_endpoint(listing, 18, args.node)
             with socket.socket(socket.AF_QIPCRTR, socket.SOCK_DGRAM) as sock:

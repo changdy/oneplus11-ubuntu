@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/* Compile without -@. The live PHB110 tree has no __symbols__ node. */
+/* The PHB110 runtime overlay loader verifies the three base phandles. */
+&{/soc@0/pinctrl@f100000} {
+	salami-nfc-trial {
+		nfc_irq: irq-active-state {
+			pins = "gpio55";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		nfc_ven: ven-active-state {
+			pins = "gpio30";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-pull-up;
+		};
+
+		nfc_fwdl: firmware-download-state {
+			pins = "gpio59";
+			function = "gpio";
+			drive-strength = <2>;
+			bias-disable;
+		};
+	};
+};
+
+&{/soc@0/geniqup@ac0000/i2c@a80000} {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	nfc@28 {
+		compatible = "nxp,nxp-nci-i2c";
+		reg = <0x28>;
+		interrupt-parent = <0x7b>;
+		interrupts = <55 4>;
+		enable-gpios = <0x7b 30 0>;
+		firmware-gpios = <0x7b 59 0>;
+		clocks = <0x02 2>;
+		vdd-supply = <0x86>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfc_irq &nfc_ven &nfc_fwdl>;
+	};
+};

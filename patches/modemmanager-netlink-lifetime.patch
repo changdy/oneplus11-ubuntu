@@ -1,0 +1,29 @@
+Description: Preserve the netlink completion callback until the transaction completes
+Origin: upstream, https://gitlab.freedesktop.org/mobile-broadband/ModemManager/-/commit/9317cbc4702c7d6283e42a498cd9812e19eeccf3
+Author: Dan Williams <dan@ioncontrol.co>
+
+--- a/src/mm-netlink.c
++++ b/src/mm-netlink.c
+@@ -229,17 +229,20 @@ transaction_complete (Transaction     *tr,
+ {
+     GTask *task;
+     guint32 sequence_id;
++    MsgFunc completion_fn;
+ 
+     task = g_steal_pointer (&tr->completion_task);
+     sequence_id = tr->sequence_id;
++    /* Removing the transaction frees it, so keep the callback first. */
++    completion_fn = tr->completion_fn;
+ 
+     g_hash_table_remove (tr->self->transactions,
+-                         GUINT_TO_POINTER (tr->sequence_id));
++                         GUINT_TO_POINTER (sequence_id));
+ 
+     if (!saved_errno) {
+         GError *error = NULL;
+ 
+-        if (!tr->completion_fn (task, hdr, &error))
++        if (!completion_fn (task, hdr, &error))
+             g_task_return_error (task, error);
+     } else {
+         g_task_return_new_error (task, G_IO_ERROR, g_io_error_from_errno (saved_errno),

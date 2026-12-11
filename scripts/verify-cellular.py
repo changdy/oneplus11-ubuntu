@@ -28,7 +28,7 @@ def command(*args):
     return result.stdout
 
 
-def bearer_state():
+def bearer_state(apn=None):
     modems = json.loads(command('mmcli', '-L', '-J'))['modem-list']
     if len(modems) != 1:
         raise RuntimeError('Expected exactly one ModemManager modem')
@@ -36,17 +36,22 @@ def bearer_state():
     generic = modem['generic']
     active = []
     for path in generic.get('bearers', []):
-        status = json.loads(command('mmcli', '-b', path, '-J'))['bearer']['status']
+        bearer = json.loads(command('mmcli', '-b', path, '-J'))['bearer']
+        if apn is not None and (bearer.get('properties', {}).get('apn') or '').casefold() != apn.casefold():
+            continue
+        status = bearer['status']
         interface = status.get('interface') or ''
         if status.get('connected') in ('yes', True) and re.fullmatch(r'(?:qmapmux|rmnet)[\w.-]+', interface):
             active.append((path, interface))
     if len(active) != 1:
+        if apn is not None:
+            raise RuntimeError(f'Expected one connected QMAP or rmnet bearer for APN {apn}')
         raise RuntimeError('Expected one connected QMAP or rmnet data bearer')
     return active[0], modem['3gpp']['registration-state'], tuple(generic['access-technologies'])
 
 
-def radio_state():
-    bearer, registration, technologies = bearer_state()
+def radio_state(apn=None):
+    bearer, registration, technologies = bearer_state(apn)
     dsd = command('qmicli', '-d', 'qrtr://0', '--dsd-get-system-status')
     preferred = re.search(r"(?m)^System \[0\].*:\n[ \t]*Network type: '3gpp'\n"
                           r"[ \t]*RAT: '([^']+)'\n[ \t]*Service option: '([^']+)'", dsd)
@@ -100,6 +105,7 @@ def verify_https(interface):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--require-nr', action='store_true', help='require verified NR before and after HTTPS')
+    parser.add_argument('--apn', help='select the Internet bearer by APN when IMS is also connected')
     parser.add_argument('--wait', type=int, default=60, help='seconds to look for NR (default: 60)')
     args = parser.parse_args()
     if args.wait < 1:
@@ -108,7 +114,7 @@ def main():
     deadline = time.monotonic() + args.wait
     while True:
         try:
-            bearer, nr = radio_state()
+            bearer, nr = radio_state(args.apn)
         except (RuntimeError, subprocess.TimeoutExpired):
             if not args.require_nr or time.monotonic() >= deadline:
                 raise
@@ -116,7 +122,7 @@ def main():
             continue
         if nr or not args.require_nr or time.monotonic() >= deadline:
             verify_https(bearer[1])
-            after, still_nr = radio_state()
+            after, still_nr = radio_state(args.apn)
             if after != bearer:
                 raise RuntimeError('Cellular bearer changed during the HTTPS check')
             if nr and still_nr:

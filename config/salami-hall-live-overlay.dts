@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+/plugin/;
+
+/* The installed provider remains bound and does not own the two Hall LDOs. */
+&{/soc@0/rsc@17a00000} {
+	salami-hall-regulators {
+		compatible = "qcom,pm8550-rpmh-regulators";
+		qcom,pmic-id = "b";
+
+		hall_vio: ldo1 {
+			regulator-name = "salami-l1b-hall";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+		};
+
+		hall_vdd: ldo2 {
+			regulator-name = "salami-l2b-hall";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <3008000>;
+		};
+	};
+};
+
+&{/soc@0/pinctrl@f100000} {
+	salami-hall-trial {
+		mxm_up_irq: mxm1120-up-state {
+			pins = "gpio14";
+			function = "gpio";
+			bias-pull-up;
+		};
+
+		mxm_down_irq: mxm1120-down-state {
+			pins = "gpio17";
+			function = "gpio";
+			bias-pull-up;
+		};
+	};
+};
+
+&{/soc@0/geniqup@8c0000/i2c@884000} {
+	#address-cells = <1>;
+	#size-cells = <0>;
+	clock-frequency = <400000>;
+	status = "okay";
+
+	ist_down: hall-sensor@18 {
+		compatible = "oplus,hall-ist8801,down";
+		reg = <0x18>;
+		vdd-supply = <&hall_vdd>;
+		vio-supply = <&hall_vio>;
+	};
+
+	ist_up: hall-sensor@19 {
+		compatible = "oplus,hall-ist8801,up";
+		reg = <0x19>;
+		vdd-supply = <&hall_vdd>;
+		vio-supply = <&hall_vio>;
+	};
+
+	mxm_down: hall-sensor@c {
+		compatible = "oplus,hall-mxm1120,down";
+		reg = <0x0c>;
+		interrupt-parent = <0x7b>;
+		interrupts = <17 2>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&mxm_down_irq>;
+		vdd-supply = <&hall_vdd>;
+		vio-supply = <&hall_vio>;
+	};
+
+	mxm_up: hall-sensor@d {
+		compatible = "oplus,hall-mxm1120,up";
+		reg = <0x0d>;
+		interrupt-parent = <0x7b>;
+		interrupts = <14 2>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&mxm_up_irq>;
+		vdd-supply = <&hall_vdd>;
+		vio-supply = <&hall_vio>;
+	};
+};
+
+&{/} {
+	hall-identify {
+		compatible = "salami,hall-identify";
+		hall-clients = <&ist_down &ist_up &mxm_down &mxm_up>;
+		vdd-supply = <&hall_vdd>;
+		vio-supply = <&hall_vio>;
+	};
+};

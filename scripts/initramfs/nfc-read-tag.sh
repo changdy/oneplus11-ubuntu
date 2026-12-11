@@ -4,7 +4,7 @@ nfc_read_tag() (
     set -eu
     adapter=/org/neard/$1
     polls=$2
-    tools=/nci/ndef
+    tools=${3:-/nci/ndef}
     state=$(mktemp -d /run/salami-nfc-ndef.XXXXXX) || exit 1
     export DBUS_SYSTEM_BUS_ADDRESS=unix:path=$state/bus
     bus=
@@ -57,18 +57,30 @@ nfc_read_tag() (
 
     stop_radio() {
         [ -n "$powered" ] || return 0
-        if [ "$(adapter_get Polling)" = '(<true>,)' ]; then
-            bus_call "$adapter" org.neard.Adapter.StopPollLoop >/dev/null || return 1
-        fi
-        active_tag=$(child_path "$adapter" tag) || return 1
-        if [ -n "$active_tag" ]; then
+        shutdown_status=0
+        case $(adapter_get Polling) in
+            '(<true>,)')
+                bus_call "$adapter" org.neard.Adapter.StopPollLoop >/dev/null || shutdown_status=1
+                ;;
+            '(<false>,)') ;;
+            *) shutdown_status=1 ;;
+        esac
+        if ! active_tag=$(child_path "$adapter" tag); then
+            shutdown_status=1
+        elif [ -n "$active_tag" ]; then
             if ! bus_call "$active_tag" org.neard.Tag.Deactivate >/dev/null; then
                 # A tag removed during shutdown may already have disappeared.
-                [ -z "$(child_path "$adapter" tag)" ] || return 1
+                if ! active_tag=$(child_path "$adapter" tag) || [ -n "$active_tag" ]; then
+                    shutdown_status=1
+                fi
             fi
         fi
         power false || return 1
         powered=
+        if [ "$shutdown_status" -ne 0 ]; then
+            printf 'NFC radio off, but polling or tag cleanup could not be confirmed\n'
+            return 1
+        fi
         printf 'NFC radio off after releasing tags\n'
     }
 
@@ -87,7 +99,9 @@ nfc_read_tag() (
         status=$?
         trap - EXIT
         if ! stop_radio; then
-            printf 'NFC could not confirm radio shutdown through neard\n'
+            if [ -n "$powered" ]; then
+                printf 'NFC could not confirm radio shutdown through neard\n'
+            fi
             status=1
         fi
         stop_process "$neard"
@@ -122,6 +136,10 @@ nfc_read_tag() (
     done
     if [ -z "$ready" ]; then
         printf 'NFC neard did not enumerate the selected controller\n'
+        exit 1
+    fi
+    if [ "$(adapter_get Powered)" != '(<false>,)' ] || [ "$(adapter_get Polling)" != '(<false>,)' ]; then
+        printf 'NFC controller is already in use or its initial state could not be read\n'
         exit 1
     fi
 

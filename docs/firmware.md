@@ -114,3 +114,118 @@ mcopy -i "$work/modem.img" \
     '::/image/adsp_dtb.mdt' '::/image/adsp_dtb.b*' "$work/adsp/"
 (cd "$work" && sha256sum adsp/* > ADSP-SHA256SUMS)
 ```
+
+## CDSP 固件
+
+PHB110 的设备树为 CDSP PAS 指定 `qcom/sm8550/oneplus/salami/cdsp.mdt` 和同目录的 `cdsp_dtb.mdt`。现用样机可枚举 `cdsp`，初始读取为 `offline`，固件搜索路径下缺少这组文件。
+
+从同一已验签 OTA 重建 `modem.img` 后，在 Linux 构建主机用 `mtools` 提取这两组固件。脚本校验原厂镜像 SHA-256，将两个描述文件与 18 个分段写入指定的新目录，并生成可独立校验的文件清单。
+
+```bash
+bash scripts/stage-salami-cdsp-firmware.sh "$work/modem.img" "$work/cdsp-firmware"
+(cd "$work/cdsp-firmware" && sha256sum -c CDSP-SHA256SUMS)
+```
+
+外置启动候选通过仓库中的打包脚本生成新的早期启动归档。该脚本核对固定版本的 CDSP 清单及全部载荷，保留原归档，并在完成校验后生成新文件。
+
+```bash
+bash scripts/pack-salami-cdsp-initramfs.sh "$work/cdsp-firmware" "$work/initramfs/firstboot.cpio" "$work/firstboot-with-cdsp.cpio"
+```
+
+已用该脚本重建候选内核，再用配套 USB 根通过 Phosh 拨杆和 NFC 识卡回归。另行核对了已存在的输出、重复固件、损坏载荷、篡改清单和错误归档格式的拒绝行为。[打包检查](../build/peripheral-goal-20261210/pack-salami-cdsp-initramfs-test.log) · [重建内核](../build/peripheral-goal-20261210/cdsp-pack-cli-kernel-build.log) · [ARM64 QEMU 回归](../build/peripheral-goal-20261210/qemu-cdsp-pack-cli-boot-mxm1120.log)
+
+试验镜像将清单中的文件放入 initramfs 的 `lib/firmware/`，保持原有相对目录。实机验收读取 `/sys/class/remoteproc/remoteproc*/{name,firmware,state}` 和内核日志。要求 `cdsp` 进入并保持 `running`，并核对同一次启动中的 ADSP 和 USB 维护连接。ARM64 QEMU 可验证固件打包和通用机器的回退路径，PAS 鉴权和 CDSP 上电需由 PHB110 验证。
+
+候选 `probe-cos15-cdsp-20261210T160038Z` 已通过 Android v4 镜像 SHA-256 和 AVB 哈希核对。ARM64 QEMU 启动后确认通用设备树跳过 CDSP 观察，约 180 秒后自动重启。独立虚拟机夹具读回并逐个校验了 initramfs 中的 20 个固件文件。实机 CDSP 状态仍待验收。[镜像校验](../build/peripheral-goal-20261210/cdsp-probe/SHA256SUMS) · [启动回退日志](../build/peripheral-goal-20261210/cdsp-probe/qemu.log) · [固件回归](../build/peripheral-goal-20261210/peripheral-regression-qemu.log)
+
+按候选内核的 MDT 加载规则核对实际设备树。CDSP 的 14 个可加载段占用的地址跨度正好是 `0x2000000` 字节，与主保留区相同，其中 13 个有分段文件并已核对长度。CDSP DTB 的单个可加载段占用 `0x200` 字节，位于其独立的 `0x80000` 字节保留区内。[加载范围检查](../build/peripheral-goal-20261210/cdsp-probe/carveout-validation.log)
+
+已启动的 PHB110 也可运行 [CDSP 临时启停探针](../scripts/probe-salami-cdsp-runtime.sh)。把上一步生成的固件目录和探针传到设备上的 `/run`，在独占实机的试验窗口用 `sudo bash /run/probe-salami-cdsp-runtime.sh /run/cdsp-firmware` 运行。探针仅接受匹配的固件清单和初始 `offline` 的 CDSP。观察连续 10 秒后停止 CDSP 并恢复临时固件搜索路径。实体 DSP 是否通过 PAS 鉴权、进入 `running` 仍需实测。
+
+该探针已在 ARM64 QEMU 使用内核真实的固件加载器和 remoteproc sysfs 通过测试。模拟处理器读入候选 `cdsp.mdt` 后维持 `running` 10 秒。退出和模拟启动失败均恢复原固件搜索路径，处理器回到 `offline`。已占用的固件搜索路径和篡改过的固件清单均被拒绝。[已校验的探针包](../build/peripheral-goal-20261210/cdsp-runtime-bundle.tar.gz) · [CDSP 启停回归](../build/peripheral-goal-20261210/cdsp-probe/runtime-qemu.log)
+
+进一步在与样机内核版本相同的 ARM64 QEMU 中，用内核的 `qcom_mdt_read_metadata()` 和 `qcom_mdt_load_no_init()` 验证原厂载荷。两套固件的 PAS 元数据和整个预留区缓冲区均与独立计算的 SHA-256 一致，覆盖拆分文件、重定位地址、零填充和未写区域。主预留区缩短一个字节，或分别缺失 `cdsp.b01`、`cdsp_dtb.b01` 时，加载器都会拒绝启动。恢复原文件后可重新加载，探针退出时恢复搜索路径和 `offline`。QEMU 使用模拟远程处理器，实机 PAS 鉴权和就绪中断仍待验证。[预期哈希](../build/peripheral-goal-20261210/cdsp-probe/mdt-expected.log) · [内核加载回归](../build/peripheral-goal-20261210/cdsp-probe/mdt-kernel-qemu.log)
+
+夜测期间的只读核对显示，样机 CDSP 已绑定 `qcom_q6v5_pas`，仍为 `offline`；ADSP 和基带均为 `running`。样机的两条固件名及主预留区 `0x9c900000 + 0x2000000`、设备树预留区 `0x9e900000 + 0x80000` 与 MDT 回归一致。[样机 PAS 基线](../build/peripheral-goal-20261210/cdsp-live-pas-baseline.log)
+
+实机启动试验可追加 `--require-fastrpc`。样机设备树已为 CDSP 配置 GLINK 和 FastRPC。CDSP 维持 `running` 后，探针要求 CDSP 自己的 RPMsg 端点绑定 FastRPC 驱动，并出现 `/dev/fastrpc-cdsp`。停机后检查端点与设备节点撤下。ARM64 QEMU 使用真实 remoteproc 和模拟 FastRPC 端点，验证了正常出现与撤下、只有 ADSP 端点、停机后仍残留端点三种情况。[设备树基线](../build/peripheral-goal-20261210/cdsp-fastrpc-device-tree.log) · [FastRPC 启停试验包](../build/peripheral-goal-20261210/cdsp-fastrpc-runtime-bundle.tar.gz) · [QEMU 日志](../build/peripheral-goal-20261210/cdsp-probe/mdt-kernel-qemu.log)
+
+12 月 11 日夜测结束后，PHB110 在内置 Ubuntu 中通过 CDSP 实机启停。内核报告 CDSP 上电就绪，`/dev/fastrpc-cdsp` 出现，8 个计算上下文设备加入 IOMMU 组。CDSP 持续运行 10 秒，关停后回到 `offline`，FastRPC 端点撤下，临时固件搜索路径恢复为空。ADSP 和基带在试验前后均为 `running`。随后 08:05 的 USB 断线来自另一会话发出的正常重启请求。FastRPC 任务执行尚未测试。[CDSP 实机日志](../build/peripheral-goal-20261210/cdsp-fastrpc-live-20261211.log) · [正常重启请求](../build/peripheral-goal-20261210/post-cdsp-reboot-request.log)
+
+外置候选 `phosh-hall-nfc-cdsp-usb-20261211T013506Z` 把实机验签并成功启动过的两组 CDSP 固件放入内置 initramfs 和 USB 根文件系统。设备树为现有 PAS 驱动指定 `cdsp.mdt` 和 `cdsp_dtb.mdt`，驱动在启动期间自动请求这两组文件。打包检查逐字节比对了原有 82 个 initramfs 条目，核对了新增 20 个固件项，并确认 Android v4 镜像含该内核、initramfs 和手机设备树。[候选校验清单](../build/peripheral-goal-20261210/hall-nfc-cdsp-phosh-usb/SHA256SUMS) · [早期固件检查](../build/peripheral-goal-20261210/hall-nfc-cdsp-early-firmware-audit.log) · [打包校验](../build/peripheral-goal-20261210/hall-nfc-cdsp-phosh-usb/verify/cdsp-firmware.txt)
+
+ARM64 QEMU 用此候选内核和归档启动到登录入口，并通过拒绝未标记 USB 根和不选用非 USB 根的对照。用同一内核及文件系统测试，MXM1120 和 IST8801 均使 Phosh 显示 `Silent → Quiet → On → Silent`，配套 NFC 命令识别了模拟 ISO 14443-A 卡。组合镜像的实机自动启动仍待验收，验收时核对 CDSP 持续为 `running` 并出现 `/dev/fastrpc-cdsp`。[USB 启动日志](../build/peripheral-goal-20261210/hall-nfc-cdsp-phosh-usb/verify/qemu-systemd.txt) · [MXM1120 回归](../build/peripheral-goal-20261210/qemu-hall-nfc-cdsp-phosh-usb-mxm1120.log) · [IST8801 回归](../build/peripheral-goal-20261210/qemu-hall-nfc-cdsp-phosh-usb-ist8801.log)
+
+## 拨杆和 NFC 的 RAM 探针
+
+`probe-cos15-hall-nfc-20261210T170621Z` 包含 PHB110 的 Hall 与 SN110T 设备树、配套内核模块，以及通过 SHA-256 核对的 ARM64 `neard`。进入 RAM 环境后，探针先观察拨杆，再开始 NFC 轮询。USB 维护端点的 `/hall-nfc.txt` 记录当前阶段，`/hall-slider.txt` 与 `/nfc.txt` 记录各自结果。实物验收需要在拨杆观察窗内操作三档，并在 NFC 观察窗内把 NDEF 标签靠近手机背面。[ARM64 neard 软件包](https://packages.debian.org/sid/arm64/neard/download) · [镜像校验](../build/peripheral-goal-20261210/hall-nfc-probe-checked/SHA256SUMS)
+
+使用候选镜像内的驱动和用户空间文件，在 ARM64 QEMU 对两类模拟 Hall 芯片验证了配对、三档、30/31 阈值和供电引用恢复。SN110T 模拟链路通过了无标签和连续两轮 Type 4 NDEF 读取，各轮均关电、释放标签并卸载模块。原样候选在通用虚拟机跳过 Salami 外设采集，从 `/init` 起约 180 秒后重启。[驱动与 NDEF 回归](../build/peripheral-goal-20261210/hall-nfc-probe-checked/full-transport-qemu.log) · [原样镜像回退](../build/peripheral-goal-20261210/hall-nfc-probe-checked/qemu.log)
+
+原厂 DTBO 的 `qupv3_se9_i2c` 对应上游的 `/soc@0/geniqup@8c0000/i2c@884000`。当前样机已绑定父节点驱动，子控制器仍为 `disabled`，已绑定的 RPMh 稳压器缺少 L1B 和 L2B 的拨杆供电定义。RAM 候选的构建检查核对了父子节点状态、两路供电电压，以及识别节点和四个候选从设备的 phandle。验证方向时从实体上档开始，在观察窗内依次切到中档和下档，再核对记录的 `0 → 1 → 2` 与桌面反馈。[样机只读检查](../build/peripheral-goal-20261210/hall-live-topology-stock-verified.log) · [候选设备树校验](../build/peripheral-goal-20261210/peripheral-dtb-check.log)
+
+完整 Phosh 试验根可通过 `stage-salami-hall-slider.sh` 安装拨杆 service。它在写入前核对三个模块的内核版本。配套设备树含 `hall-identify/hall-clients` 时，service 识别完整的霍尔芯片对，只加载对应的驱动，并检查注册的输入设备确实来自该对芯片。关停 service 会卸载它启用的驱动。候选包对应 `7.3.5-salami-phosh-adsp`，与经验证的试验内核、设备树配套使用。[分发包及设备树](../build/peripheral-goal-20261210/hall-slider-phosh-bundle.tar.gz) · [安装脚本](../scripts/stage-salami-hall-slider.sh)
+
+```bash
+sh hall-slider/scripts/stage-salami-hall-slider.sh "$phosh_rootfs" \
+    "$(cat hall-slider/kernel-release)" hall-slider/modules
+```
+
+在 ARM64 QEMU 的完整 Ubuntu 26.04 Phosh 根文件系统中，分别用 IST8801 和 MXM1120 夹具验证了该 service。两轮都拒绝了错误内核版本，恢复版本后成功识别、启动、停止并再次启动。`fbd-alert-slider` 从已标记的 evdev 读到初始静音档，Phosh 随后显示 `Silent → Quiet → On → Silent`。实机的芯片型号和物理档位方向仍待验收。[IST8801 桌面回归](../build/peripheral-goal-20261210/qemu-hall-service-ist8801-profile.log) · [MXM1120 桌面回归](../build/peripheral-goal-20261210/qemu-hall-service-mxm1120.log)
+
+外置候选 `phosh-hall-usb-20261210T173948Z` 由配套的 Android v4 启动镜像、内核包和外置根文件系统组成，默认启用拨杆服务。该候选的设备树限定到拨杆所需的控制器和供电。标准外置启动回归核对了 USB 根标记、拒绝非 USB 根、启动到 Ubuntu 登录入口，以及归档内的内核包和启动镜像一致。直接解出同一根文件系统再次测试，IST8801 和 MXM1120 均在 Phosh 显示 `Silent → Quiet → On → Silent`。[启动镜像](../build/peripheral-goal-20261210/hall-phosh-usb/boot-phosh-usb.img) · [外置根归档](../build/peripheral-goal-20261210/hall-phosh-usb/rootfs.tar.xz) · [产物校验](../build/peripheral-goal-20261210/hall-phosh-usb/SHA256SUMS) · [外置启动记录](../build/peripheral-goal-20261210/hall-phosh-usb/verify/qemu-systemd.txt) · [IST8801 成品回归](../build/peripheral-goal-20261210/qemu-hall-phosh-usb-ist8801-profile.log) · [MXM1120 成品回归](../build/peripheral-goal-20261210/qemu-hall-phosh-usb-mxm1120.log)
+
+另有适配当前样机内核 `7.3.5-salami-phosh-adsp-rpmh-trial` 的在线拨杆候选。固件命令数据库在样机上列出 `ldob1` 和 `ldob2`。新覆盖在同一个 RSC 下新增只含这两路的独立 RPMh 稳压器节点，由现有驱动注册它们，并在原供应节点已管理其中任一路时拒绝启用。现机的拨杆 I²C 节点缺少 phandle，识别器可通过候选客户端找到总线，原 `i2c-bus` phandle 入口继续兼容。覆盖合并校验确认原供电节点和其他基础设备树节点保持一致。[固件资源实测](../build/peripheral-goal-20261210/hall-runtime-cmd-db.log) · [设备树校验](../build/peripheral-goal-20261210/hall-runtime-build.log) · [在线候选包](../build/peripheral-goal-20261210/hall-runtime-bundle.tar.gz)
+
+ARM64 QEMU 使用同版内核的 RPMh 稳压器代码，模拟固件读写和 I²C 芯片，验证了 IST8801 与 MXM1120 的三档事件、临时 LDO 的启停、探测失败后的恢复和重复 LDO 的拒绝。原供电驱动在这些试验中保持绑定。撤销覆盖时，内核对目标总线的 `status` 和 `clock-frequency` 报告内存保留警告，在线候选用于一次性的诊断。独占样机后可采集一次芯片识别和初始档位。实体档位方向仍需移动拨杆验证。[在线拨杆回归](../build/peripheral-goal-20261210/hall-runtime-hall-qemu.log) · [重复 LDO 对照](../build/peripheral-goal-20261210/hall-runtime-duplicate-qemu.log)
+
+12 月 11 日 PHB110 实机验证了两路 LDO、两个地址的 `0x9c` 识别码、MXM1120 驱动绑定和输入设备。24 秒内始终读到初始 `ABS_SND_PROFILE=1`。撤下驱动后总线恢复为 `disabled`。另外两档的物理位置和切换仍需拨动验证。[拨杆实机日志](../build/peripheral-goal-20261210/hall-nfc-live-20261211.log)
+
+当前 NFC 父节点和 L15B 供电已经注册。针对运行中的 `7.3.5-salami-phosh-adsp-rpmh-trial` 已构建 NFC 在线探针。在独占实机的验证窗口，将候选包解压到 `/run/nfc-runtime`，用 `sudo bash /run/nfc-runtime/probe-salami-nfc-runtime.sh /run/nfc-runtime` 临时启用并观察控制器。设备树覆盖使用绝对目标路径和本地 phandle 修正，编译时省略 `-@`，适配样机没有 `__symbols__` 的设备树。[探针源码](../scripts/probe-salami-nfc-runtime.sh) · [已校验的候选包](../build/peripheral-goal-20261210/nfc-runtime-bundle.tar.gz)
+
+QEMU 已验证覆盖的启用、撤销、绑定期间拒绝卸载、错误供电 phandle 的拒绝、控制器缺席时的回退，以及两轮 SN110T 模拟读卡。内核在撤销覆盖时对原有 `status` 和 `clock-frequency` 属性报告内存保留警告，在线探针用于一次性诊断。真机枚举和实体标签仍待验收。[在线覆盖回归](../build/peripheral-goal-20261210/nfc-runtime-good-qemu.log) · [错误设备树对照](../build/peripheral-goal-20261210/nfc-runtime-bad-qemu.log)
+
+夜测的首次热重启后，USB SSH 只读复核确认样机内核版本和 NFC 三个设备树引用仍匹配候选。NFC 目标总线仍禁用、没有子设备。CDSP 仍为 `offline`，固件名和空的搜索路径覆盖仍符合启停探针的前置条件。[热重启后兼容性检查](../build/peripheral-goal-20261210/runtime-reboot-compatibility.log)
+
+NFC 与拨杆的在线候选共用覆盖启停逻辑。重编 NFC 后复测了正常设备树的启用和撤销、拒绝错误供电引用、控制器缺席后的回退和两轮模拟 Type 4 NDEF 读取。[重编候选包](../build/peripheral-goal-20261210/nfc-runtime-shared-bundle.tar.gz) · [正常回归](../build/peripheral-goal-20261210/nfc-runtime-shared-good-qemu.log) · [错误引用对照](../build/peripheral-goal-20261210/nfc-runtime-shared-bad-qemu.log)
+
+基础识卡可在独占样机时运行 `sudo bash /run/nfc-runtime/probe-salami-nfc-runtime.sh /run/nfc-runtime --identify 20`。该模式启动只面向卡片的轮询，读取 Linux NFC 发现事件，退出时关闭控制器。它可显示 NFC-A 的 NFCID1、NFC-B 的 NFCID0（PUPI）、FeliCa 的 NFCID2（IDm）和 ISO 15693 的 UID。对长度不足的 NFC-B 或 NFC-F 发现信息仍显示协议。识卡阶段不发送 APDU，默认模式仍可使用 `neard` 读取 NDEF。[NFC 内核接口](https://kernel.googlesource.com/pub/scm/linux/kernel/git/stable/linux-stable/+/master/Documentation/networking/nfc.rst) · [NCI 发现信息格式](https://android.googlesource.com/platform/system/nfc/%2B/30545c7bc987336854d040a9be2442b037da7e79/src/nfc/nfc/nfc_ncif.cc#680)
+
+ARM64 QEMU 用实际的 NXP NCI 驱动和模拟控制器，验证了四种标签标识、信息不全的 NFC-B 标签、无卡、并发占用、退出后关闭控制器，以及原 NDEF 读取。现场仍需用实体卡验收天线和收发。[多协议基础识卡试验包](../build/peripheral-goal-20261210/nfc-identify-technologies-runtime-bundle.tar.gz) · [NXP NCI 回归](../build/peripheral-goal-20261210/nfc-identify-technologies-good-qemu.log)
+
+同次 PHB110 实机试验成功注册 `nfc0` 并开始轮询。25 秒内未发现标签，退出后控制器关闭，总线恢复为 `disabled`。[NFC 实机日志](../build/peripheral-goal-20261210/hall-nfc-live-20261211.log)
+
+外置候选 `phosh-hall-nfc-usb-20261211T011256Z` 将拨杆和 SN110T 节点一同编入手机设备树，同时提供配套内核包、USB 根文件系统和 NFC 识卡命令。通过该候选启动后，拨杆服务默认启用，基础识卡可运行 `sudo /usr/local/bin/salami-nfc-identify nfc0 20`。ARM64 QEMU 启动到了候选的登录入口，也验证了根文件系统标记和非 USB 根拒绝行为。在解出的同一根文件系统中，MXM1120 和 IST8801 夹具均驱动 Phosh 显示 `Silent → Quiet → On → Silent`。已安装的 NFC 命令先确认无卡窗口，随后读取模拟 ISO 14443-A 卡的 NFCID1，并关闭控制器。该组合镜像的实体 USB 启动、拨动和读卡仍待验收。[启动镜像](../build/peripheral-goal-20261210/hall-nfc-phosh-usb/boot-phosh-usb.img) · [USB 根归档](../build/peripheral-goal-20261210/hall-nfc-phosh-usb/rootfs.tar.xz) · [产物校验](../build/peripheral-goal-20261210/hall-nfc-phosh-usb/SHA256SUMS) · [MXM1120 回归](../build/peripheral-goal-20261210/qemu-hall-nfc-phosh-usb-final-mxm1120.log) · [IST8801 回归](../build/peripheral-goal-20261210/qemu-hall-nfc-phosh-usb-final-ist8801.log)
+
+ARM64 QEMU 使用真实 NCI 驱动和模拟的 ISO 14443-A 标签，对没有 NDEF 应用和 NDEF 文件为空的两类标签均读到了同一模拟 NFCID1，识卡阶段的 APDU 计数保持不变。无卡超时和中断均确认控制器已关停，第二个进程发现控制器在使用中会退出。已有的默认 NDEF 读取和覆盖回退也通过了回归。样机当前允许加载模块，`neard` 未运行，NFC 总线仍为禁用状态，实体卡验证待交接后进行。[识卡和 NDEF 回归](../build/peripheral-goal-20261210/nfc-identify-qemu.log) · [样机只读基线](../build/peripheral-goal-20261210/nfc-identify-live-baseline.log)
+
+外置候选 `phosh-hall-nfc-cdsp-ndef-usb-20261211T020538Z` 同时包含 CDSP 早期固件、三段拨杆服务和 NFC 读取工具。已保留的 `sudo salami-nfc-identify nfc0 20` 报告卡片标识，`sudo salami-nfc-read-tag nfc0 20` 报告 NDEF 解码状态。两个命令按控制器共用锁，NDEF 读取通过私有 D-Bus 运行，并在退出时释放标签和关停射频。[启动镜像](../build/peripheral-goal-20261210/hall-nfc-cdsp-ndef-phosh-usb/boot-phosh-usb.img) · [USB 根归档](../build/peripheral-goal-20261210/hall-nfc-cdsp-ndef-phosh-usb/rootfs.tar.xz) · [校验清单](../build/peripheral-goal-20261210/hall-nfc-cdsp-ndef-phosh-usb/SHA256SUMS)
+
+ARM64 QEMU 用最终内核和归档完成标准 USB 启动及两种霍尔夹具回归。两轮均验证了并发命令被同一把锁拦住、无卡窗口正常退出、ISO 14443-A 卡标识读回、Type 4 NDEF 读请求与解码，以及两种读取路径退出后射频关闭。组合镜像的实机自动启动、实体三档和实体卡仍待核验。[USB 启动](../build/peripheral-goal-20261210/hall-nfc-cdsp-ndef-phosh-usb/verify/qemu-systemd.txt) · [MXM1120 回归](../build/peripheral-goal-20261210/qemu-hall-nfc-cdsp-ndef-phosh-usb-mxm1120.log) · [IST8801 回归](../build/peripheral-goal-20261210/qemu-hall-nfc-cdsp-ndef-phosh-usb-ist8801.log)
+
+### 保存和重建外置候选
+
+[模块构建](../scripts/peripherals/build-peripheral-modules.sh)从已完成的 Phosh 构建读取内核和模块 ABI。[镜像组装](../scripts/peripherals/build-hall-phosh-usb.sh)在独立挂载命名空间内编译设备树与内核，并生成 Android v4 启动镜像、对应的内核包、USB 根归档和 QEMU 记录。工作目录和输出目录使用 Linux 文件系统。默认组合包含 CDSP、拨杆、NFC 识卡和 NDEF。
+
+在已存在的输入目录中准备这三组本机构建归档及其对应的 SHA-256 清单。
+
+- `cdsp-fastrpc-runtime-bundle.tar.gz` 与 `cdsp-fastrpc-runtime-bundle.tar.gz.sha256` 包含来自已验签 COS15 831 的 CDSP 固件树。
+- `nfc-identify-technologies-runtime-bundle.tar.gz` 与 `nfc-identify-technologies-runtime-bundle.tar.gz.sha256` 包含由仓库中的 [NFC 识卡源码](../scripts/probes/nfc-identify.c)构建的 ARM64 工具。
+- `nfc-runtime-shared-bundle.tar.gz` 与 `nfc-runtime-shared-bundle.sha256` 包含 NDEF 读取所需的 ARM64 `neard`、私有 D-Bus 配置和运行库。
+
+```bash
+sudo bash scripts/peripherals/build-peripheral-modules.sh "$phosh_build" "$inputs/modules"
+sudo bash scripts/peripherals/build-hall-phosh-usb.sh "$phosh_build" "$inputs" "$output"
+(cd "$output" && sha256sum -c --strict SHA256SUMS)
+```
+
+MXM1120 模块源自一加 10 Pro 参考工程的 GPL-2.0-only 文件对象 `3e133216241d887bded566e28b07fc4d74c15c04`。IST8801 模块使用仓库固定的 Salami 参考补丁，并叠加安全解绑和档位映射补丁。
+
+12 月 11 日已完成双夹具回归的候选 `phosh-hall-nfc-cdsp-ndef-usb-20261211T020538Z` 保存在本机 `build/peripheral-goal-20261210/hall-nfc-cdsp-ndef-phosh-usb/`。其关键产物校验如下。
+
+```text
+49b23c8da2bb18412c1c72452b897feb9248ce97b847c53bff6fc2310d13adda  boot-phosh-usb.img
+3ebee38578f4e5164117fd26a1c32c24e60eefe80f54fa36e084ea2012497c8d  rootfs.tar.xz
+699d7b1331f25226aebf4638c9cf7d45c436593ddadffde7693baeae7e43e403  linux-image-7.3.5-salami-phosh-adsp.deb
+74f93320df75a5ac905858710b2d438827c236d6832de1572742801f04da8526  salami-peripherals-trial.dtb
+```

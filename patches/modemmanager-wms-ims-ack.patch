@@ -1,0 +1,25 @@
+Forward the incoming SMS transport flag in a WMS acknowledgement.
+
+When a transfer-route event reports whether the SMS arrived on IMS, use
+that value in Send Ack. Leave the modem's default acknowledgement behavior
+in effect when the event does not carry the field.
+
+--- a/src/mm-broadband-modem-qmi.c
++++ b/src/mm-broadband-modem-qmi.c
+@@ -8431,6 +8431,7 @@ messaging_event_report_indication_cb (QmiClientNas *client,
+         if (ack_ind == QMI_WMS_ACK_INDICATOR_SEND) {
+             g_autoptr(QmiMessageWmsSendAckInput) ack_input = NULL;
+             QmiWmsMessageProtocol message_protocol;
++            gboolean sms_on_ims;
+             /* Need to ack message */
+             mm_obj_dbg (self, "Need to ACK indicator");
+             switch (msg_format) {
+@@ -8450,6 +8451,8 @@ messaging_event_report_indication_cb (QmiClientNas *client,
+                                                             message_protocol,
+                                                             TRUE,
+                                                             NULL);
++            if (qmi_indication_wms_event_report_output_get_sms_on_ims (output, &sms_on_ims, NULL))
++                qmi_message_wms_send_ack_input_set_sms_on_ims (ack_input, sms_on_ims, NULL);
+             qmi_client_wms_send_ack (QMI_CLIENT_WMS (client),
+                                      ack_input,
+                                      MM_BASE_SMS_DEFAULT_SEND_TIMEOUT,

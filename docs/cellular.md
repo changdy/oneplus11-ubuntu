@@ -84,4 +84,64 @@ cat /proc/asound/pcm
 
 实发时可通过 USB SSH 把本机的 `scripts/watch-sms.py` 传给手机的 `python3 - --timeout 180`。观察器记录新短信的方向、发送或接收状态、PDU 类型和送达回执状态。ModemManager 的 `sent` 表示本机提交成功，对端送达由测试对端确认。网络送达回执和普通回信可通过 PDU 类型区分。[ModemManager 短信对象](https://www.freedesktop.org/software/ModemManager/api/latest/gdbus-org.freedesktop.ModemManager1.Sms.html)
 
+用 `check-salami-ims.py --pdp --sms-transport` 同时检查 IMS 短信服务、NAS 的 LTE 短信域以及 WMS 的网络注册。通过 IMS 发短信时，对照 `SMS service: available`、`NAS LTE SMS domain: IMS` 和 `WMS network registration: full service`。这些字段说明基带如何报告当前服务。实际送达仍按对端结果验收。普通数据和 IMS 承载同时连接时，可用 `verify-cellular.py --apn ctnet` 核对电信上网承载。[libqmi WMS 注册查询](https://chromium.googlesource.com/external/gitlab.freedesktop.org/mobile-broadband/libqmi/%2B/e46d18ab28d77954785f255c5741309bd88a7b8b)
+
+12 月 10 日至 11 日使用同一 PHB110 和原厂 COS15 831 底包复测。临时启动 81voltd 后，实机一度报告 IMS 已注册、LTE 短信域为 `IMS`、WMS 为 `full service`。此时分别通过 ModemManager 和显式选择 IMS 的 WMS 请求向 `10001` 提交 `101` 查询。两次均返回 QMI `54`、RP `127`、TP `0`，观察窗内均未收到回信。默认发送的 RP 和 TP 码来自同一时刻的 ModemManager 系统日志。RP `127` 表示未报告具体的互通失败原因。临时服务和试验 IMS 承载已清理，普通 LTE 注册保留。[ModemManager 对照](../build/peripheral-goal-20261210/sms-after-stale-ims.log) · [默认发送的 RP 和 TP 日志](../build/peripheral-goal-20261210/sms-modemmanager-rp-tp.log) · [显式 IMS 对照](../build/peripheral-goal-20261210/sms-explicit-ims.log) · [3GPP RP 原因码](https://www.etsi.org/deliver/etsi_ts/124000_124099/124011/17.02.00_60/ts_124011v170200p.pdf)
+
+12 月 11 日再次读取 WMS，确认已配置国际格式的中国短信中心地址。在独立测试中将该地址显式编码到同一查询的 PDU，继续使用 IMS。基带仍返回 QMI `54`、RP `127`、TP `0`，128 秒内未观察到回信。临时 IMS 承载已清理，LTE 注册和 ModemManager 进程持续运行。[只读短信中心检查](../build/peripheral-goal-20261210/smsc-readonly.log) · [显式短信中心对照](../build/peripheral-goal-20261210/sms-explicit-smsc.log)
+
+10:38 用同一条电信 `10001` 查询做有效期对照。此次按照 Android 15 的默认文本 PDU 编码省略 `TP-VP`，并继续显式指定 IMS。基带仍返回 `QMI 54 / RP 127 / TP 0`，128 秒内未出现新短信对象。卸下临时 IMS 后，手机启动 ID 和原进程 PID 均保持不变，普通蜂窝承载仍连接。[无有效期实机日志](../build/peripheral-goal-20261210/sms-explicit-ims-no-vp-live-20261211.log) · [Android 15 GSM SMS 编码](https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/android-15.0.0_r1/telephony/java/com/android/internal/telephony/gsm/SmsMessage.java)
+
+同日的只读 WMS 对照显示，IMS 短信服务上线后，基带从传输层未注册变为 `IMS`、`3GPP` 已注册。无指定消息类别的点对点短信继续使用转交客户端并由客户端应答的接收路由。`--sms-transport` 可复验这两个字段。此轮仅查询配置和运行状态，实际收件仍需对端发来短信。[实机传输层对照](../build/peripheral-goal-20261210/wms-transport-contrast.log) · [libqmi 接收动作](https://www.freedesktop.org/software/libqmi/libqmi-glib/latest/enum.WmsReceiptAction.html)
+
+核对样机实际安装的 ModemManager `1.25.95-1ubuntu1` 源码。先前的 D-Bus `Create` 只传了号码和正文，因此 TP-VPF 为零，PDU 不带 TP-VP，相当于 AOSP 普通提交未指定有效期时的编码。显式 IMS 对照使用了相对有效期 `0xff`，默认提交也失败，故有效期字段无法单独解释现有结果。[Ubuntu 对应源码](https://packages.ubuntu.com/source/resolute/modemmanager) · [AOSP SMS-SUBMIT 编码](https://android.googlesource.com/platform/frameworks/base/%2B/fc2be9c0d2beddfbff420d64c0af3d287327a2ee/telephony/java/com/android/internal/telephony/gsm/SmsMessage.java)
+
+在独立 D-Bus 上给 `watch-sms.py` 提供模拟的 ModemManager 对象。观察器记录了 `SMS-DELIVER` 从 `receiving` 到 `received`，并按 PDU 类型区分 `SMS-STATUS-REPORT`。日志省略号码和正文。此结果覆盖本机的观察入口，运营商下行接收仍待实测。[短信观察器回归](../build/peripheral-goal-20261210/sms-delivery-observer.log)
+
+同版 ModemManager 在收到 WMS 转交的短信时发送 ACK，原处理省略了来信指示里的 `SMS on IMS` 字段。候选将该字段转发到 `Send Ack`，并保留原本缺省字段时的行为。ARM64 QEMU 用 libqmi `1.38.0` 解析来信指示并经过 PTY 捕获实际 QMUX 字节。覆盖标志为真、为假和缺省，以及短信无须 ACK 的情况。原版在标志为假时复现字段遗漏。候选修补的是收件确认路径，正常下行送达和发送失败原因仍待验证。[补丁](../patches/modemmanager-wms-ims-ack.patch) · [ACK 字节回归](../build/peripheral-goal-20261210/wms-ims-ack-wire-test.log) · [libqmi WMS 消息定义](https://github.com/linux-mobile-broadband/libqmi/blob/1.38.0/data/qmi-service-wms.json)
+
+以 Ubuntu `1.25.95-1ubuntu1` 源码和发行版 polkit 配置交叉编译了 ARM64 候选。最终二进制的 SHA-256 已复验，链接了 IMS ACK 接口，并用原 Phosh 根文件系统的动态库通过 `--version` 检查。样机的安装版 ModemManager 继续服务于夜测。[二进制校验](../build/peripheral-goal-20261210/wms-ims-ack/SHA256SUMS) · [Phosh 动态库检查](../build/peripheral-goal-20261210/wms-ims-ack/stock-rootfs-version.txt)
+
+独占样机时可使用 `probe-salami-wms-ims-ack-runtime.sh` 临时切换候选。脚本在确认安装版本、正在运行的原版二进制和候选摘要后，安装只读的单服务绑定挂载并重启 ModemManager。自动恢复和主动关停都会撤下绑定挂载、确认原版进程、恢复原来活跃的 GSM 配置。完整 Ubuntu ARM64 QEMU 使用真实 ModemManager 和 D-Bus 验证了候选启动、错误摘要的拒绝、定时与手动恢复，以及候选无法执行时回退。GSM 配置重连使用模拟的 NetworkManager 命令。[已校验的在线试验包](../build/peripheral-goal-20261210/wms-ims-ack-runtime-bundle.tar.gz) · [运行时脚本](../scripts/probe-salami-wms-ims-ack-runtime.sh) · [服务回归](../build/peripheral-goal-20261210/wms-ims-ack-runtime-qemu.log)
+
+另一个候选同时包含 IMS ACK 修补和 WMS 主客户端对照。启动脚本的时限参数之后可选传入 `inspect` 或 `set-primary`。两种模式都在设置短信路由前，使用 ModemManager 自己的 WMS 客户端读取 SIM 订阅、主客户端状态、传输层和网络注册。第二种模式只在确认客户端绑定到主 SIM 且当前为非主客户端时请求 `0x0045`，随后从同一客户端回读状态。省略模式时沿用安装版的主客户端行为。隔离测试验证了真实 ARM64 libqmi 发出的请求、客户端和事务号，以及查询失败、当前客户端已是主客户端、订阅不匹配等分支。完整 Ubuntu ARM64 QEMU 验证了两个模式的启动配置和回滚。[对照补丁](../patches/modemmanager-wms-primary-trial.patch) · [QMI 对照](../build/peripheral-goal-20261210/wms-primary-candidate-wire-test.log) · [系统服务复验](../build/peripheral-goal-20261210/wms-primary-trial-runtime-qemu-run.log) · [已校验试验包](../build/peripheral-goal-20261210/wms-primary-trial-runtime-bundle.tar.gz)
+
+独占设备后可在 `/run/wms-primary-comparison` 解包，再向 `run-wms-primary-comparison.sh` 传入该目录和已确认的本次启动 ID。脚本先以 `inspect` 读取基线，确认绑定主 SIM、普通数据连接和 IMS 短信可用后，向 `10001` 提交一次 `101`。只有复现 WMS 投递失败且未收到回信时才尝试 `set-primary`。第二轮须回读到新角色，并满足和第一轮相同的 IMS 与 LTE 条件。两轮分别恢复安装版进程及原蜂窝配置。隔离脚本测试覆盖首轮成功、状态不匹配、回信归属不明确、请求拒绝和完整对照。[实机对照包 v2](../build/peripheral-goal-20261210/wms-primary-comparison-v2.tar.gz) · [脚本分支测试](../build/peripheral-goal-20261210/wms-primary-comparison-v2-fixture.log)
+
+12 月 11 日第一次上线时，原版服务的默认 MSG 级别过滤了候选写出的 INFO 回读，试验在发短信前结束。安装版进程已回退，蜂窝配置在基带重新枚举后恢复。v2 把试验回读提升至 MSG，并等到 NetworkManager 报告 GSM 设备可用再补做激活。完整 Ubuntu ARM64 QEMU 验证了 GSM 延迟就绪后的恢复。[首轮实机恢复](../build/peripheral-goal-20261210/wms-primary-comparison-live-recovery-final.log) · [v2 服务回归](../build/peripheral-goal-20261210/wms-primary-trial-v2-runtime-qemu-run.log)
+
+08:26 与 08:29 的实机对照都使用中国电信主 SIM，发送前均读到 IMS 已注册、LTE 短信域为 IMS、WMS 全服务。第一轮回读到 `primary=0`，第二轮的 `0x0045` 成功，同一客户端回读 `primary=1`。两轮向 `10001` 提交 `101` 均返回 QMI `54`、RP `127`、TP `0`，各观察约 115 秒均未收到短信。WMS 主客户端角色对本次投递错误没有可观察到的影响。试验服务与临时配置已撤下，原版进程和 GSM 承载已恢复。最后一轮回退时原版进程又发生一次 SIGSEGV 并自动恢复，之后的绑定接口 HTTPS 复验仍超时。[实机对照](../build/peripheral-goal-20261210/wms-primary-comparison-v2-live-20261211.log) · [两轮 RP 与 TP 码](../build/peripheral-goal-20261210/wms-primary-comparison-v2-live-qmi-causes.log) · [试验后核对](../build/peripheral-goal-20261210/wms-primary-v2-stock-postflight.log)
+
+回退后，绑定普通蜂窝接口的两处公共地址在 IPv4 和 IPv6 上均能建立 TCP 连接，TLS 随后超时。改用 HTTP 时，两处地址均返回 302，将请求导向中国电信 `a.189.cn`。沿运营商域名内的跳转可以完成 TLS，最后收到 `www.189.cn` 的 HTTP 412。现有证据只定位到运营商入口重定向，账户状态和该现象与短信拒绝的关系仍待核实。[地址族对照](../build/peripheral-goal-20261210/wms-primary-v2-stock-ip-families.log) · [HTTP 对照](../build/peripheral-goal-20261210/wms-primary-v2-stock-http-contrast.log) · [门户跳转](../build/peripheral-goal-20261210/wms-primary-v2-carrier-portal.log)
+
+08:41 使用安装版 ModemManager 和临时 IMS，以一次拨往电信 `10001` 自助入口的短呼叫尝试触发独立下行。呼叫约 1.6 秒接通，随后终止。只读复核确认临时呼叫对象已消失。短信观察器连续 100 秒未收到新对象，运营商是否为该呼叫下发短信未能确认。试验撤下 IMS 承载并停止 81voltd。呼叫前约一分钟，安装版 ModemManager 已在分组业务重连和创建 `qmapmux0.0` 后再次因 SIGSEGV 自动重启。本次短信观察期间进程保持不变。[呼叫及接收日志](../build/peripheral-goal-20261210/sms-inbound-carrier-call-live-20261211.log) · [呼叫状态](../build/peripheral-goal-20261210/sms-inbound-carrier-call-incident.log) · [前一次重连](../build/peripheral-goal-20261210/sms-inbound-ims-restart-context.log)
+
+09:56 再次使用安装版 ModemManager 和临时 IMS 做独立下行探测。电信 `10001` 接通后，在 30 秒观察窗内一直保持通话，到时由本机挂断。短信观察器运行 135 秒，未看到新短信对象。随后撤下试验 IMS 承载并停止 81voltd，手机的启动和 ModemManager 进程均保持同一实例，普通数据承载仍为连接状态。独立下行仍缺少外部发送端的投递记录。[实机观察与恢复](../build/peripheral-goal-20261210/sms-inbound-carrier-call-full-window-live-20261211.log)
+
+从验签的 ColorOS 831 更新包核对，`46011` 匹配中国电信配置 `2237`。该运营商资产和 SM8550 平台覆盖均未指定不同的 IMS 短信格式。AOSP Android 15 默认使用 3GPP，与样机此前回读到的 WMS IMS 传输能力一致。81voltd 停止后，样机回报 LTE 短信域为 `none`、WMS 无服务。现有数据尚未证明当地有可用的非 IMS 短信路径。[签名分区校验](../build/peripheral-goal-20261210/cos15-carrier-layout.log) · [原厂运营商配置](../build/peripheral-goal-20261210/cos15-831-china-telecom-sms-config.log) · [AOSP Android 15 默认值](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/telephony/java/android/telephony/CarrierConfigManager.java#L6733-L6744) · [LTE 域回读](../build/peripheral-goal-20261210/sms-baseline-domain-20261211-0905.log)
+
+进一步核对了验签后提取的 ColorOS 831 短信库。原厂 IMS 提交使用 WMS `0x0020`，接收确认使用 `0x0037`。对 QMI `54` 的两处 RP 重试分支分别检查 `38、41、42、69` 和 `38、42、69`，两次实机返回的 `127` 均未命中。该对照确认了原厂的发送方式和已识别的 RP 重试条件，样机的 RP 127 仍待定位。[原厂分区与短信库校验](../build/peripheral-goal-20261210/cos15-wms-ims-retry-audit.log) · [样机 WMS 原因码](../build/peripheral-goal-20261210/wms-primary-comparison-v2-live-qmi-causes.log)
+
+按签名原厂镜像里的 QMI 编码表和短信库实际字段赋值核对，IMS 发送设置 WMS Raw Send `0x0020` 的 `0x13` 为 1，IMS 收信确认设置 Send Ack `0x0037` 的 `0x12` 为 1。Linux 显式发送试验使用了对应的发送字段，接收候选将 IMS 指示转发到对应的 ACK 字段。实机仍需端到端收信来验证这项修补。[原厂 WMS 编码核对](../build/peripheral-goal-20261210/cos15-wms-ims-codec-audit.log)
+
+安装版二进制与 Ubuntu 调试符号的 Build ID 一致。ARM64 QEMU 验证了只采集栈帧并将原信号交还进程，也验证了超时后解除附加。样机通过 16 秒附加与退出复验，ModemManager PID 保持不变。下一次自然 SIGSEGV 的真实堆栈仍待采集。[符号核对](../build/peripheral-goal-20261210/modemmanager-backtrace-stock-symbols.log) · [虚拟机回归](../build/peripheral-goal-20261210/modemmanager-backtrace-tcp-qemu-run.log) · [样机短窗口](../build/peripheral-goal-20261210/mm-backtrace-live-short.log)
+
+08:52 至 09:53 对安装版 ModemManager 进行约一小时的被动观察。结束时 GDB 报远端连接关闭，未采到 SIGSEGV 堆栈。随后独立复核确认手机的启动 ID、进程 PID 和服务重启计数与观察开始时一致，调试器已解除附加，临时工具目录已清理，蜂窝数据保持连接。[观察日志](../build/peripheral-goal-20261210/mm-backtrace-live-watch-20261211.log) · [实机复核](../build/peripheral-goal-20261210/mm-backtrace-live-watch-postflight-20261211.log)
+
+10:11 安装版再次在 `qmapmux0.0` 出现约 20 毫秒后因 SIGSEGV 退出，systemd 随即拉起新进程。另用校验过的 Ubuntu ARM64 GDB 在手机本地启动临时采集，避开 SSH 断开对采集的影响。17 秒实机回归确认调试器能解除附加，进程 PID 保持不变。10:30 启动了最长四小时的被动采集，宿主机在采集结束后保存结果并清理临时工具。[新一轮退出日志](../build/peripheral-goal-20261210/mm-1011-natural-restart-journal.log) · [短时解除附加验证](../build/peripheral-goal-20261210/mm-native-watch-smoke.log) · [实机采集状态](../build/peripheral-goal-20261210/mm-native-watch-live-state.log)
+
+10:44 的手机本地采集获得了实际 SIGSEGV 堆栈，命中 `mm-netlink.c` 的 `transaction_complete()`。源码在移除事务时释放了事务对象，随后仍从中读取回调。已按上游提交 `9317cbc4702c` 回移修复并独立构建 ARM64 候选。候选的同一 netlink 对象在 QEMU 和样机上各通过 24 次只读链路查询。样机服务自动恢复并重新连接蜂窝。正式服务的修复部署和重连验收仍待完成，电信短信投递错误仍待独立定位。[实机堆栈](../build/peripheral-goal-20261210/mm-native-watch-20261211-complete.log) · [上游修复](https://chromium.googlesource.com/external/gitlab.freedesktop.org/mobile-broadband/ModemManager/+/9317cbc4702c7d6283e42a498cd9812e19eeccf3) · [项目回移补丁](../patches/modemmanager-netlink-lifetime.patch) · [实机只读回归](../build/peripheral-goal-20261210/mm-netlink-lifetime-native-smoke.log)
+
+同日 02:00 的供电夜测期间，NetworkManager 先记下 `modem-no-carrier`。蜂窝重连创建 `qmapmux0.0` 后，安装版 ModemManager 因 SIGSEGV 退出，systemd 随即拉起新进程。只读检查时，蜂窝数据已连通，短信列表为空。未找到对应的 core 或堆栈，短信发送失败原因仍待实机对照。[网络日志](../build/peripheral-goal-20261210/modemmanager-segv-0200-network.log) · [服务日志](../build/peripheral-goal-20261210/modemmanager-segv-0200-readonly.log) · [短信列表计数](../build/peripheral-goal-20261210/sms-readonly-inventory.log)
+
+02:47 同一启动中再次出现相同序列。两次均先收到 5G NR 分组业务拒绝和 WDS 通话结束原因 `(3,2509)`，随后分组业务重新附着。安装版 ModemManager 创建 `qmapmux0.0` 后在 24 毫秒内因 SIGSEGV 退出，服务自动恢复。后续实机短信对照须核对试验前后的进程和承载，避免把重连退出计作短信发送结果。[第一次基带事件](../build/peripheral-goal-20261210/modemmanager-first-incident-context.log) · [第二次基带事件](../build/peripheral-goal-20261210/modemmanager-second-incident-context.log) · [第二次服务退出](../build/peripheral-goal-20261210/modemmanager-second-incident-readonly.log)
+
 复测发送失败时，在 Phosh 会话正常退出 Chatty，再用用户管理器的 `systemd-run --user --pipe` 临时启动 `G_MESSAGES_DEBUG=chatty-mm-account chatty -v -v -v`。在按发送前，核对新进程的 `org.freedesktop.ModemManager1.Messaging` 授权。Chatty 0.8.9 会在该日志域输出创建或发送短信的错误。将进程输出交给本机 `scripts/chatty-send-error-filter.py`，只保存经过筛选的阶段、D-Bus 错误名和 QMI、RP、TP 错误码。与其他蜂窝实验错开时间，覆盖 ModemManager 的单段短信发送窗口，再检查对端送达。[权限对照](../build/sms-20261205/retry-polkit-context.txt) · [应用错误路径](../build/sms-20261205/chatty-status-source.txt) · [过滤器检查](../build/sms-20261205/chatty-send-error-filter-check.txt)
+
+### 保存短信与重连诊断
+
+[原厂提取工具](../scripts/extract-stock-modem.py)支持从本地验签 OTA 提取 `vendor` 分区。将分区解出后，可用 [WMS 编码检查器](../scripts/probes/inspect-cos15-wms-tlvs.py)核对 831 版本 `libqmiservices.so` 中的 IMS 发送和 ACK 字段。现有 [ModemManager IMS ACK](../patches/modemmanager-wms-ims-ack.patch) 和 [WMS 客户端角色对照](../patches/modemmanager-wms-primary-trial.patch)分别保存在独立补丁中。
+
+[Netlink 生命周期修补](../patches/modemmanager-netlink-lifetime.patch)用于 ModemManager 1.25.95。回归用的 [只读查询程序](../scripts/probes/test-mm-netlink-lifetime-smoke.c)与候选构建中的 Netlink 对象链接，在 ARM64 仿真和实机之间核对普通链路查询结果。[手机本地采集](../scripts/watch-salami-mm-native.sh)使用已经验签并放入 `/run` 的 GDB、同版调试符号和[堆栈记录程序](../scripts/probes/capture-mm-backtrace.py)。回放采集和基带测试的本机记录位于 `build/peripheral-goal-20261210/`。
+
+已验证的 `1.25.95-1ubuntu1-salami-netlink-lifetime` 二进制 SHA-256 为 `612d6f631a5c14b678cef6d35419dbc7b1545469cb25759c59b2be9d85e910e9`。

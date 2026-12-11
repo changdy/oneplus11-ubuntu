@@ -1,8 +1,16 @@
 #!/bin/sh
 
-hall_probe_slider() (
-    observe_seconds=$1
-    exec > "$2" 2>&1
+hall_probe_slider() {
+    hall_slider_session /hall "$1" '' "$2"
+}
+
+hall_slider_session() (
+    modules_dir=$1
+    observe_seconds=$2
+    driver_state=$3
+    if [ "$#" -eq 4 ]; then
+        exec > "$4" 2>&1
+    fi
     selector=/sys/bus/platform/devices/hall-identify
     identify_loaded=0
     slider_module=
@@ -34,7 +42,7 @@ hall_probe_slider() (
             exit 1
         fi
     done
-    insmod /hall/salami-hall-identify.ko || exit 1
+    insmod "$modules_dir/salami-hall-identify.ko" || exit 1
     identify_loaded=1
     for attempt in 1 2 3 4 5 6; do
         [ ! -r "$selector/pair" ] || break
@@ -55,7 +63,7 @@ hall_probe_slider() (
 
     rmmod salami_hall_identify || exit 1
     identify_loaded=0
-    insmod "/hall/$driver.ko" || exit 1
+    insmod "$modules_dir/$driver.ko" || exit 1
     slider_module=$module
     loaded_driver=$driver
 
@@ -73,8 +81,14 @@ hall_probe_slider() (
                     */"$down_client"/*|*/"$up_client"/*)
                         device=/dev/input/${node##*/}
                         [ -c "$device" ] || continue
+                        if [ -n "$driver_state" ]; then
+                            printf '%s\n' "$slider_module" > "$driver_state" || exit 1
+                            slider_module=
+                            printf 'Hall slider ready at %s\n' "$device"
+                            exit 0
+                        fi
                         printf 'Hall observing %s for %s seconds\n' "$device" "$observe_seconds"
-                        timeout -k 1 "$((observe_seconds + 4))" /hall/read-hall-slider "$device" "$observe_seconds"
+                        timeout -k 1 "$((observe_seconds + 4))" "$modules_dir/read-hall-slider" "$device" "$observe_seconds"
                         exit $?
                         ;;
                 esac
