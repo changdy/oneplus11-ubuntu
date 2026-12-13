@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the CN1/MM0 order from PHB110 lab G/H/I/J/K/L/M captures, without device access.
+"""Check the CN1/MM0 order from PHB110 lab G/H/I/J/K/L/M/N captures, without device access.
 
 A CN1 result is a batch return, not a per-command IRQ. An independent
 display/PM observation is still required for a successful wake.
@@ -138,6 +138,48 @@ def split_resume(rows, vote, end):
     print(f"memory returned={mem.ns} MM0 alone={solo.ns}", flush=True)
 
 
+def pulse_resume(rows, end, registers=None, terminal=None):
+    """N uses separate acknowledged MM1 on / MM0 on / MM1 off commands."""
+    release, = [r for r in rows if r.event == "release"]
+    first = next(r for r in rows if r.ns > end and r.event == "vote" and r.addr == MM0)
+    require(not any(r.addr == MM1 and release.ns < r.ns <= first.ns for r in rows),
+            "new MM1 owner before cold start")
+    mem = [r for r in rows if r.ns > end and r.event == "mem-result"]
+    require(len(mem) == 1 and mem[0].addr == 0x50000 and mem[0].a & (1 << 30)
+            and mem[0].b == 0x60000008 and mem[0].ns > first.ns
+            and mem[0].pid == first.pid and mem[0].source == "mdss", "bad memory request")
+    if registers is None:
+        done = next(r for r in rows if r.ns > first.ns and r.event == "result" and r.pid == first.pid)
+        terminal = done.ns
+    recent = [r for r in rows if first.ns < r.ns < terminal]
+    events = [r for r in recent if r.addr in (MM0, MM1)]
+    require(not any(r.addr == MM1 and r.ns >= terminal for r in rows), "unexpected MM1 owner")
+    require(len(events) in ((1, 3, 5) if registers is not None else (6,)), "wrong N event count")
+    prev = mem[0]
+    for i, (label, addr, word) in enumerate((("mm1-start", MM1, 0x60000001),
+                                           ("mm0-only", MM0, ACTIVE), ("mm1-stop", MM1, ZERO))):
+        sent = events[i * 2]
+        require(sent.ns > prev.ns and sent.source == "mdss" and sent.pid == first.pid
+                and (sent.event, sent.addr, sent.a, sent.b) == (label, addr, word, 1),
+                "unexpected pulse request")
+        if len(events) == i * 2 + 1:
+            matches = re.findall(r"MM boot registers cmd=(\d+) addr=(0x\w+) data=(0x\w+) "
+                                 r"msgid=(0x\w+) status=(0x\w+)", registers)
+            require([tuple(int(x, 0) for x in m) for m in matches] == [(0, addr, word, 0x10108, 0x101)],
+                    "wrong pending pulse command")
+            for resource in (MM0, MM1):
+                ack = [r for r in rows if r.event == "irq-rr" and r.addr == resource][-1]
+                require(f"prior-ack addr={resource:#x} publish_ns={ack.published} " in registers,
+                        "wrong preceding ACK")
+            print(f"unacknowledged {label}={word:#x}")
+            return
+        ack = events[i * 2 + 1]
+        require((ack.event, ack.addr, ack.a, ack.b) == ("irq-rr", addr, word, 0x10101)
+                and sent.ns <= ack.published <= ack.ns, "bad pulse completion")
+        prev = ack
+        print(f"{label} done={ack.ns} ack_ns={ack.ns-ack.published}")
+
+
 def domain_resume(rows, wake, since, registers=None):
     up = [r for r in rows if r.event == "domain-up"]
     drop = [r for r in rows if r.event == "domain-drop"]
@@ -252,7 +294,7 @@ def verify_repeat(previous, before, after, domain=False, word=PEAK):
     return combined
 
 
-def verify(before, after, split=False, domain=False, peak=False, word=PEAK, defer=False, expired=False):
+def verify(before, after, split=False, domain=False, peak=False, word=PEAK, defer=False, expired=False, pulse=False):
     start = baseline(before, split, defer, expired)
     require(before == after[:len(before)], "history lost or different boot")
     votes = [i for i, r in enumerate(after) if r.ns > start and r.event == "vote"
@@ -261,10 +303,13 @@ def verify(before, after, split=False, domain=False, peak=False, word=PEAK, defe
     end = withdrawal(after[:votes[1]], start, split)
     if defer:
         deferred_mm1(after, expired)
+    require(any(r.event == "mm1-start" for r in after) == pulse, "wrong MM1 pulse mode")
+    if pulse:
+        pulse_resume(after, end)
     recovery(after, end, split, domain, peak, word)
 
 
-def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=False, word=PEAK, defer=False, expired=False):
+def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=False, word=PEAK, defer=False, expired=False, pulse=False):
     """Require a completed withdrawal followed by the specific missing MM0 response."""
     header, columns, *lines = snapshot.splitlines()
     require(header == f"frozen=1 count={len(lines)}" and lines, "not a frozen capture")
@@ -288,6 +333,11 @@ def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=
         _, ack1 = deferred_mm1(rows, expired)
         require(f"prior-ack addr=0x50034 publish_ns={ack1.published} " in registers,
                 "MM1 snapshot does not match last verified completion")
+    require(any(r.event == "mm1-start" for r in rows) == pulse, "wrong MM1 pulse mode")
+    if pulse:
+        pulse_resume(rows, end, registers, int(terminal[0]))
+        print(f"REPRODUCED N timeout idle_ns={wake.ns-end} wait_ns={int(terminal[0])-wake.ns} ret=-110")
+        return
     prior = None
     if peak:
         prior = peak_resume([r for r in rows if r.ns > end], wake, int(terminal[0]), True, domain, word)
@@ -327,6 +377,7 @@ if __name__ == "__main__":
     parser.add_argument("--domain", action="store_true", help="require I domain sequence, with --peak for K")
     parser.add_argument("--peak", action="store_true", help="require J peak then normal vote, with --domain for K")
     mm1 = parser.add_mutually_exclusive_group()
+    mm1.add_argument("--pulse-mm1", action="store_true", help="N short MM1 request only during wake")
     mm1.add_argument("--expired-mm1", action="store_true", help="M control after automatic MM1 release")
     mm1.add_argument("--defer-mm1", action="store_true", help="M delayed MM1 release with H wake")
     parser.add_argument("--average", action="store_true", help="require L peak with X=1")
@@ -337,14 +388,14 @@ if __name__ == "__main__":
     if args.average and (args.domain or args.peak):
         parser.error("--average selects L alone")
     defer = args.defer_mm1 or args.expired_mm1
-    if defer and (args.domain or args.peak or args.average):
-        parser.error("MM1 options select M alone")
+    if (defer or args.pulse_mm1) and (args.domain or args.peak or args.average):
+        parser.error("MM1 options select M or N alone")
     peak = args.peak or args.average
     word = AVG_PEAK if args.average else PEAK
-    split = args.split or args.domain or peak or defer
+    split = args.split or args.domain or peak or defer or args.pulse_mm1
     if args.expect_timeout:
         verify_timeout(before, args.after.read_text(), args.expect_timeout.read_text(),
-                       split, args.domain, peak, word, defer, args.expired_mm1)
+                       split, args.domain, peak, word, defer, args.expired_mm1, args.pulse_mm1)
     else:
-        verify(before, history(args.after.read_text()), split, args.domain, peak, word, defer, args.expired_mm1)
+        verify(before, history(args.after.read_text()), split, args.domain, peak, word, defer, args.expired_mm1, args.pulse_mm1)
         print("PASS CN1/MM0 batch order and full MM0 withdrawal/reacquisition")

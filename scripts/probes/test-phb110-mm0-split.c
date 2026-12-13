@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Included after test-phb110-mdss-path.c setup by test-phb110-mm0-split.py. */
+#ifdef LAB_N
+#define LAB_H
+#define PULSE 1
+#else
+#define PULSE 0
+#endif
+#define MM1 0x50034
 #ifdef LAB_L
 #define LAB_J
 #define PEAK_DATA 0x60004bb2
@@ -75,12 +82,14 @@ static void shapes(void)
     mm_source = "rollback";
     assert(!salami_mm0_data_batch(captured, 5, one));
     mm_source = "mdss";
-    assert(!salami_mm0_restore(&v, captured) && active_writes == 2 + PEAK);
+    assert(!salami_mm0_restore(&v, captured) && active_writes == 2 + PEAK + 2 * PULSE);
     assert(sent[0].count == 4 && sent[1].count == 1);
+    if (PULSE)
+        assert(find(1, MM1).data == 0x60000001 && find(3, MM1).data == 0x40000000);
     if (PEAK)
         assert(find(1, MM0).data == PEAK_DATA && find(1, MM0).wait);
     for (int i = 0; i < 5; i++) {
-        struct tcs_cmd c = find(i == 3 ? 1 + PEAK : 0, captured[i].addr);
+        struct tcs_cmd c = find(i == 3 ? 1 + PEAK + PULSE : 0, captured[i].addr);
         assert(c.data == captured[i].data && c.wait == captured[i].wait);
     }
     puts("PASS captured AMC request, malformed groups, waits, commit flags and rollback");
@@ -101,6 +110,14 @@ int main(int argc, char **argv)
     bool settle = PEAK && !strcmp(mode, "settle");
     bool memory = !strcmp(mode, "memory"), conflict = !strcmp(mode, "blocked");
     bool withdraw = !strcmp(mode, "withdraw");
+    bool up = PULSE && !strcmp(mode, "start"), down = PULSE && !strcmp(mode, "stop");
+    bool occupied = PULSE && !strcmp(mode, "occupied");
+    bool busy = PULSE && !strcmp(mode, "mm1-stalled");
+#ifdef LAB_N
+    assert(v.mm1_unused);
+    if (occupied)
+        v.mm1_unused = false;
+#endif
     if (manual) {
         struct device dev = {.data=&v};
         assert(salami_mm_floor_release_store(&dev, NULL, "1\n", 2) == 2);
@@ -129,12 +146,17 @@ int main(int argc, char **argv)
 #ifdef LAB_H
         assert(v.mm0_cold == split);
 #endif
-        if (conflict) {
+        bool pulse = PULSE && split && !occupied;
+        if (conflict || busy) {
             late[0] = captured[3];
+            if (busy)
+                late[0].addr = MM1;
             late_count = 1;
         }
         if (memory || stall)
-            fail_at = 3 + (stall && split);
+            fail_at = 3 + (stall && split) + (stall && pulse);
+        if (up || down)
+            fail_at = up ? 4 : 6;
         if (settle)
             fail_at = 5;
         clock_on = read_attempts = 0;
@@ -148,19 +170,25 @@ int main(int argc, char **argv)
 #ifdef LAB_H
         assert(!v.mm0_cold);
 #endif
-        if (memory || stall || settle || conflict) {
+        if (memory || stall || settle || conflict || up || down || busy) {
             assert(ret == -ETIMEDOUT && !clock_on && !read_attempts);
             assert(!data.reqs[0].peak_bw && !regs.reqs[0].peak_bw);
-            if (conflict) {
+            if (conflict || busy) {
                 assert(active_writes == 2);
                 puts("PASS preflight blocked before any partial restore");
                 return 0;
             }
             assert(active_writes == fail_at);
-            bool solo = split && (stall || settle);
+            bool solo = split && (stall || settle || up || down);
             assert(late_count == (solo ? 1 : split ? 4 : 5));
             if (solo)
-                assert(late[0].addr == MM0);
+                assert(late[0].addr == ((up || down) ? MM1 : MM0));
+            if (pulse && solo) {
+                assert(late[0].wait && late[0].data == (up ? 0x60000001 : down ? 0x40000000 : 0x600001df));
+                assert(mm1_wire == (up ? 0x40000000 : 0x60000001));
+                assert(mm0_wire == (down ? 0x600001df : 0x40000000));
+                assert(icc_set_bw(&other_data, 0, 400000) == -ETIMEDOUT && active_writes == fail_at);
+            }
             if (solo && PEAK) {
                 assert(late[0].data == (settle ? 0x600001df : PEAK_DATA));
                 assert(mm0_wire == (settle ? PEAK_DATA : 0x40000000));
@@ -174,9 +202,16 @@ int main(int argc, char **argv)
             printf("PASS MDSS=-110 clock=0 read=0 pending=%u cpu=%d\n", late_count, cpu_ret);
             return 0;
         }
-        int offset = split ? 1 + PEAK : 0;
+        int offset = split ? 1 + PEAK + 2 * pulse : 0;
+        int data_index = 2 + offset - pulse;
+        if (pulse) {
+            assert(sent[3].count == 1 && sent[4].count == 1 && sent[5].count == 1);
+            assert(find(3, MM1).data == 0x60000001 && find(3, MM1).wait);
+            assert(find(5, MM1).data == 0x40000000 && find(5, MM1).wait);
+            assert(mm1_wire == 0x40000000);
+        }
         assert(!ret && clock_on && active_writes == 4 + offset);
-        assert(find(2 + offset, MM0).data == 0x600001df && find(2 + offset, MM0).wait);
+        assert(find(data_index, MM0).data == 0x600001df && find(data_index, MM0).wait);
         assert(find(3 + offset, CN1).data == 0x6000006b);
         if (PEAK && split) {
             assert(find(3, MM0).data == PEAK_DATA && sent[4].count == 1);
@@ -189,7 +224,7 @@ int main(int argc, char **argv)
         if (normal) {
             dump(0); dump(1);
             for (int j = 0; j < ARRAY_SIZE(captured); j++)
-                show(find(2 + (j == 3 ? offset : 0), captured[j].addr));
+                show(find(j == 3 ? data_index : 2, captured[j].addr));
             dump(3 + offset);
             printf("lp=%u\n", low_power_writes);
         }

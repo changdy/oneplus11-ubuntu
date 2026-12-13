@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic regression checks for the lab J, K, L and M history parser. No device access."""
+"""Synthetic regression checks for the lab J through N history parser. No device access."""
 import contextlib
 import io
 from pathlib import Path
@@ -126,6 +126,41 @@ class Peak(unittest.TestCase):
                       "721000000000 5 mdss request 0 0 0 0 0\n"):
             with self.assertRaises(RuntimeError):
                 V["verify"](before, V["history"](capture(good + extra)), split=True, defer=True)
+
+    def test_mm1_pulse(self):
+        prefix = START.split("183000000030")[0]
+        pulse = """\
+183000000030 5 mdss mm1-start 0x50034 0x60000001 1 0 0
+183000000050 0 other irq-rr 0x50034 0x60000001 0x10101 0 183000000040
+183000000060 5 mdss mm0-only 0x50030 0x600001df 1 0 0
+183000000080 0 other irq-rr 0x50030 0x600001df 0x10101 0 183000000070
+183000000081 5 mdss mm1-stop 0x50034 0x40000000 1 0 0
+183000000088 0 other irq-rr 0x50034 0x40000000 0x10101 0 183000000085
+"""
+        good = prefix + pulse + "183000000090" + OK.split("183000000090")[1]
+        def verify(text):
+            V["verify"](self.before, V["history"](capture(text)), split=True, pulse=True)
+        verify(good)
+        for old, new in (("mm1-start", "missing"), ("mm1-stop", "missing"),
+                         ("183000000085", "183000000079"), ("183000000040", "183000000010"),
+                         ("0x60000001", "0x60004001"), ("0x40000000 0x10101 0 183", "0x40000000 0x101 0 183")):
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                verify(good.replace(old, new))
+        with self.assertRaises(RuntimeError):
+            self.success(good)
+        for i, (addr, word, last0, last1) in enumerate((
+                ("0x50034", "0x60000001", 180000000030, 120000000010),
+                ("0x50030", "0x600001df", 180000000030, 183000000040),
+                ("0x50034", "0x40000000", 183000000070, 183000000040))):
+            partial = prefix + "".join(pulse.splitlines(keepends=True)[:2*i+1])
+            frozen = capture(partial + ERROR, 1)
+            regs = (f"MM boot registers cmd=0 addr={addr} data={word} msgid=0x10108 status=0x101\n"
+                    f"MM boot prior-ack addr=0x50030 publish_ns={last0} irq_ns=0\n"
+                    f"MM boot prior-ack addr=0x50034 publish_ns={last1} irq_ns=0\n")
+            V["verify_timeout"](self.before, frozen, regs, split=True, pulse=True)
+            for bad in (regs.replace(word, "0x00000000"), regs.replace(str(last1), "999")):
+                with self.assertRaises(RuntimeError):
+                    V["verify_timeout"](self.before, frozen, bad, split=True, pulse=True)
 
     def test_order(self):
         self.success(OK)

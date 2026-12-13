@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Recheck the saved PHB110 G through N captures and emit a shareable TSV.
+
+The table describes recorded APPS commands, not physical clock/power states.
+A timeout is a verified counterexample, never a successful display result.
+"""
+import argparse
+import contextlib
+import hashlib
+import io
+from pathlib import Path
+import re
+import runpy
+from uuid import UUID
+
+cycle = runpy.run_path(str(Path(__file__).with_name("check-phb110-mm0-cycle.py")))
+require, history = cycle["require"], cycle["history"]
+
+# label, directory, minimum seconds, expected missing command (0 if successful)
+CASES = (
+    ("G", "G", 2, 0x600001DF),
+    ("H", "series-H1/H", 2, 0x600001DF),
+    ("I", "series-I1/I", 2, 0x600001DF),
+    ("J", "series-J1/J", 2, 0),
+    ("J", "accept-J/r1", 2, 0),
+    ("J", "accept-J/r2", 15, 0),
+    ("J", "accept-J/r3", 60, 0x60000BB2),
+    ("K", "series-K1/K", 60, 0x60000BB2),
+    ("L", "series-L1/L", 60, 0x60004BB2),
+    ("M", "series-M1/M", 60, 0),
+    ("M", "accept-M/r1", 2, 0),
+    ("M", "accept-M/r2", 15, 0),
+    ("M", "accept-M/r3", 60, 0),
+    ("M", "accept-M/r4", 300, 0),
+    ("M", "expire-M/M", 60, 0x600001DF),
+    ("N", "series-N1/N", 60, 0x60000001),
+)
+
+
+def read(d, name):
+    return (d / name).read_text(encoding="utf-8").strip()
+
+
+def check(root, label, location, minimum, pending):
+    d = root / location
+    ident = str(UUID(read(d, "boot-id")))
+    require(ident == read(d, "boot-id"), "bad boot identifier")
+    before = history(read(d, "before.log"))
+    raw = read(d, "after.log")
+    mode = dict(split=label != "G", domain=label in "IK", peak=label in "JKL",
+                word=cycle["AVG_PEAK"] if label == "L" else cycle["PEAK"],
+                defer=label == "M", expired=location == "expire-M/M", pulse=label == "N")
+    with contextlib.redirect_stdout(io.StringIO()):
+        if pending:
+            failure = read(d, "failure.log")
+            cycle["verify_timeout"](before, raw, failure, **mode)
+            addr = cycle["MM1"] if label == "N" else cycle["MM0"]
+            require(f"addr={addr:#x} data={pending:#x} msgid=0x10108 status=0x101" in failure
+                    and not (d / "passed").exists(), "wrong missing completion")
+            lines = raw.splitlines()[1:-1]
+            after = history(f"frozen=0 count={len(lines)-1}\n" + "\n".join(lines))
+            verdict = "timeout"
+        else:
+            after = history(raw)
+            cycle["verify"](before, after, **mode)
+            require(ident == read(d, "passed") and read(d, "before-errors.log") == read(d, "after-errors.log"),
+                    "missing success or new wake error")
+            match = re.search(rf"^PASS {label} suspended_ms=(\d+) kms=(\d+) dsi=(\d+) brightness=(\d+) control=on$",
+                              read(d, "unit.log"), re.M)
+            require(match and min(map(int, match.groups())) > 0 and int(match[1]) >= minimum * 1000,
+                    "missing display counters")
+            require("dpms=On enabled=enabled" in read(d, "health.log"), "no display after wake")
+            verdict = "resumed"
+    recent = after[len(before):]
+    off, wake = [r for r in recent if r.addr == cycle["MM0"] and r.event == "vote"][:2]
+    zero = next(r for r in recent if r.ns > off.ns and r.addr == cycle["MM0"] and r.event == "irq-rr")
+    require(wake.ns - zero.ns >= minimum * 1_000_000_000, "short withdrawal")
+    mm1 = [r for r in after if r.ns < wake.ns and r.addr == cycle["MM1"] and r.event == "irq-rr"][-1]
+    require(mm1.b == 0x10101 and mm1.a == (0x60000001 if mode["defer"] and not mode["expired"]
+                                         else cycle["ZERO"]), "wrong MM1 at wake")
+    memory = next((r for r in recent if r.event == "mem-result"), None)
+    command = next((r for r in recent if r.event in ("mm0-only", "mm0-peak", "mm1-start")), wake)
+    require(not pending or command.a == pending, "unexpected first request")
+    digest = hashlib.sha256((d / "after.log").read_bytes()).hexdigest()
+    return (label, ident[:8], location, str(wake.ns - zero.ns), hex(mm1.a), hex(memory.a) if memory else "-",
+            hex(command.addr), hex(command.a), verdict, digest)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("root", type=Path)
+    root = ap.parse_args().root
+    rows = [check(root, *case) for case in CASES]
+    require(len({r[1] for r in rows}) == len(rows), "duplicate captures")
+    print("lab", "boot", "directory", "zero_irq_to_vote_ns", "last_MM1", "SH0",
+          "first_addr", "first_word", "wake", "after_sha256", sep="\t")
+    for row in rows:
+        print(*row, sep="\t")
+
+
+if __name__ == "__main__":
+    main()
