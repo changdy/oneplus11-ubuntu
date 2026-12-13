@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the CN1/MM0 order from PHB110 lab G/H/I/J/K/L/M/N/O captures, without device access.
+"""Check the CN1/MM0 order from PHB110 lab G/H/I/J/K/L/M/N/O/P captures, without device access.
 
 A CN1 result is a batch return, not a per-command IRQ. An independent
 display/PM observation is still required for a successful wake.
@@ -313,7 +313,38 @@ def verify_repeat(previous, before, after, domain=False, word=PEAK):
     return combined
 
 
-def verify(before, after, split=False, domain=False, peak=False, word=PEAK, defer=False, expired=False, pulse=False, pair=False):
+def before_gdsc_resume(rows, end, registers=None):
+    """P pre-votes on the real path and lets MDSS revalidate after power-on."""
+    release, = [r for r in rows if r.event == "release"]
+    require(not any(r.addr == MM1 and r.ns > release.ns for r in rows), "MM1 changed after handoff")
+    recent = [r for r in rows if r.ns > end]
+    steps = [r for r in recent if r.event in ("pre-gdsc", "gdsc-on", "gdsc-resume", "pre-cancel")]
+    expected = ["pre-gdsc"] if registers is not None else ["pre-gdsc", "gdsc-on", "gdsc-resume"]
+    require([r.event for r in steps] == expected, "missing, repeated or failed GDSC sequence")
+    pre = steps[0]
+    votes = [r for r in recent if r.event == "vote" and r.addr == MM0]
+    require(votes and (pre.a, pre.b) == (0, 400000) and pre.ns < votes[0].ns
+            and all((r.addr, r.source, r.pid) == (0, "other", votes[0].pid) for r in steps),
+            "unexpected pre-vote task or value")
+    if registers is not None:
+        previous = [r for r in rows if r.addr == MM1 and r.event == "irq-rr"][-1]
+        require(previous.a == ZERO and f"prior-ack addr=0x50034 publish_ns={previous.published} " in registers
+                and not any(r.event == "cn1-result" for r in recent), "unconfirmed pre-power timeout")
+        return
+    _, on, done = steps
+    regs = [r for r in recent if r.event == "cn1-result"]
+    require(regs and (on.a, on.b, done.a, done.b) == (1, 1, 0, 0)
+            and regs[0].ns < done.ns, "missing OFF to ON transition or callback")
+    pair = [r for r in votes if r.ns < regs[0].ns]
+    require(len(pair) == 2 and all(r.source == "mdss" and r.pid == pre.pid and
+            r.a == r.b == ACTIVE for r in pair), "expected real pre-power and driver votes")
+    _, first = receipt(rows, pair[0], 0)
+    _, second = receipt(rows, pair[1], 0)
+    require(first < on.ns < pair[1].ns and second < regs[0].ns, "unexpected power/ICC ordering")
+    print(f"pre-power ACK done={first} GDSC on={on.ns} recheck done={second} driver done={done.ns}")
+
+
+def verify(before, after, split=False, domain=False, peak=False, word=PEAK, defer=False, expired=False, pulse=False, pair=False, early=False):
     start = baseline(before, split, defer, expired)
     require(before == after[:len(before)], "history lost or different boot")
     votes = [i for i, r in enumerate(after) if r.ns > start and r.event == "vote"
@@ -325,10 +356,13 @@ def verify(before, after, split=False, domain=False, peak=False, word=PEAK, defe
     require(any(r.event == "mm1-start" for r in after) == pulse, "wrong MM1 pulse mode")
     if pulse:
         pulse_resume(after, end, pair=pair)
+    require(any(r.event == "pre-gdsc" for r in after) == early, "wrong early power mode")
+    if early:
+        before_gdsc_resume(after, end)
     recovery(after, end, split, domain, peak, word)
 
 
-def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=False, word=PEAK, defer=False, expired=False, pulse=False, pair=False):
+def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=False, word=PEAK, defer=False, expired=False, pulse=False, pair=False, early=False):
     """Require a completed withdrawal followed by the expected missing MM0 or MM1 response."""
     header, columns, *lines = snapshot.splitlines()
     require(header == f"frozen=1 count={len(lines)}" and lines, "not a frozen capture")
@@ -348,6 +382,9 @@ def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=
     require(wake.a == wake.b == ACTIVE and wake.source == "mdss"
             and wake.pid == int(terminal[1]) and wake.ns - end >= 2_000_000_000
             and int(terminal[0]) > wake.ns, "wrong resume request")
+    require(any(r.event == "pre-gdsc" for r in rows) == early, "wrong early power mode")
+    if early:
+        before_gdsc_resume(rows, end, registers)
     if defer:
         _, ack1 = deferred_mm1(rows, expired)
         require(f"prior-ack addr=0x50034 publish_ns={ack1.published} " in registers,
@@ -396,6 +433,7 @@ if __name__ == "__main__":
     parser.add_argument("--domain", action="store_true", help="require I domain sequence, with --peak for K")
     parser.add_argument("--peak", action="store_true", help="require J peak then normal vote, with --domain for K")
     mm1 = parser.add_mutually_exclusive_group()
+    mm1.add_argument("--before-gdsc", action="store_true", help="P data request before domain power-on")
     mm1.add_argument("--pair", action="store_true", help="O grouped MM0+MM1 with separate MM0 confirmation")
     mm1.add_argument("--pulse-mm1", action="store_true", help="N short MM1 request only during wake")
     mm1.add_argument("--expired-mm1", action="store_true", help="M control after automatic MM1 release")
@@ -409,14 +447,14 @@ if __name__ == "__main__":
         parser.error("--average selects L alone")
     defer = args.defer_mm1 or args.expired_mm1
     pulse = args.pulse_mm1 or args.pair
-    if (defer or pulse) and (args.domain or args.peak or args.average):
-        parser.error("MM1 options select M, N or O alone")
+    if (defer or pulse or args.before_gdsc) and (args.domain or args.peak or args.average):
+        parser.error("select M, N, O or P alone")
     peak = args.peak or args.average
     word = AVG_PEAK if args.average else PEAK
-    split = args.split or args.domain or peak or defer or pulse
+    split = args.split or args.domain or peak or defer or pulse or args.before_gdsc
     if args.expect_timeout:
         verify_timeout(before, args.after.read_text(), args.expect_timeout.read_text(),
-                       split, args.domain, peak, word, defer, args.expired_mm1, pulse, args.pair)
+                       split, args.domain, peak, word, defer, args.expired_mm1, pulse, args.pair, args.before_gdsc)
     else:
-        verify(before, history(args.after.read_text()), split, args.domain, peak, word, defer, args.expired_mm1, pulse, args.pair)
+        verify(before, history(args.after.read_text()), split, args.domain, peak, word, defer, args.expired_mm1, pulse, args.pair, args.before_gdsc)
         print("PASS CN1/MM0 batch order and full MM0 withdrawal/reacquisition")

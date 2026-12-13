@@ -116,10 +116,10 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Assertions required")
     kernel, d, e, history, *extra = map(Path, sys.argv[1:])
-    assert len(extra) <= 10
+    assert len(extra) <= 11
     harness = events(history)
     lab["test_voter"].__globals__["run"] = replay
-    for label, pkg in zip("DEFGHIJKLMNO", (d, e, *extra)):
+    for label, pkg in zip("DEFGHIJKLMNOP", (d, e, *extra)):
         assert (pkg / f"lab-{label}/boot.img").is_file()
         print(label, flush=True)
         subprocess.run(["sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS"], cwd=pkg, check=True)

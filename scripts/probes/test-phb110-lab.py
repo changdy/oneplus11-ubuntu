@@ -35,19 +35,19 @@ def voter_fixture(td, kernel, obj, variant):
     assert ("!mm && salami_mm_handed_off()" in voter) == (variant == "C")
     assert ("mm0_test_used" in voter) == (variant == "E")
     assert ("mm0_runtime_min" in voter) == (variant == "F")
-    assert ('"cn1-result"' in voter) == (variant in ("G", "H", "I", "J", "K", "L", "M", "N", "O"))
-    assert ("salami_mm0_restore" in voter) == (variant in ("H", "I", "J", "K", "L", "M", "N", "O"))
+    assert ('"cn1-result"' in voter) == (variant in ("G", "H", "I", "J", "K", "L", "M", "N", "O", "P"))
+    assert ("salami_mm0_restore" in voter) == (variant in ("H", "I", "J", "K", "L", "M", "N", "O", "P"))
     assert rsc.index("first = mm_boot_save_done(drv, done)") < rsc.index("rpmh_tx_done(req);")
     assert "salami_mm_frame_done();" in enc
     hz = re.search(r"^CONFIG_HZ=(\d+)$", (obj / f"lab-{variant}/kernel.config").read_text(), re.M)[1]
-    extra = ("salami_mm0_data_batch", "salami_mm0_restore") if variant in ("H", "I", "J", "K", "L", "M", "N", "O") else ()
+    extra = ("salami_mm0_data_batch", "salami_mm0_restore") if variant in ("H", "I", "J", "K", "L", "M", "N", "O", "P") else ()
     header = GEN["generate_header"](voter, config, extra)
-    assert ("salami_mm0_cold_resume" in voter) == (variant in ("I", "K"))
+    assert ("salami_mm0_cold_resume" in voter) == (variant in ("I", "K", "P"))
     assert ('"mm1-start"' in voter) == (variant in ("N", "O"))
     assert ('"mm0-stage"' in voter) == (variant == "O")
     assert ('"mm1-defer"' in voter) == (variant == "M")
     assert ('"mm0-peak"' in voter) == (variant in ("J", "K", "L"))
-    if variant in ("I", "K"):
+    if variant in ("I", "K", "P"):
         header = ("static bool salami_mm0_pending;\n" + fn(voter, "salami_mm0_cold_resume")
                   + "\n" + header)
     (td / "under-test.h").write_text(f"#define HZ {hz}\n" + header)
@@ -127,7 +127,7 @@ static void inject(const struct tcs_cmd *cmd, unsigned int count) {
 }
 """
 EVENTS = r"""
-#if defined(LAB_D) || defined(LAB_E) || defined(LAB_F) || defined(LAB_G) || defined(LAB_H) || defined(LAB_I) || defined(LAB_J) || defined(LAB_K) || defined(LAB_L) || defined(LAB_N) || defined(LAB_O) || defined(LAB_M)
+#if defined(LAB_D) || defined(LAB_E) || defined(LAB_F) || defined(LAB_G) || defined(LAB_H) || defined(LAB_I) || defined(LAB_J) || defined(LAB_K) || defined(LAB_L) || defined(LAB_N) || defined(LAB_O) || defined(LAB_M) || defined(LAB_P)
 static void prepare_idle(bool early_release) {
     reset(true);
     salami_mm_start();
@@ -200,7 +200,7 @@ static void check_runtime_idle(void) {
     release_floor();
     assert(active_writes==writes);
     puts("PASS deferred MM1 expiry, manual, zero, new owner and late response");
-#elif defined(LAB_D) || defined(LAB_G) || defined(LAB_H) || defined(LAB_I) || defined(LAB_J) || defined(LAB_K) || defined(LAB_L) || defined(LAB_N) || defined(LAB_O)
+#elif defined(LAB_D) || defined(LAB_G) || defined(LAB_H) || defined(LAB_I) || defined(LAB_J) || defined(LAB_K) || defined(LAB_L) || defined(LAB_N) || defined(LAB_O) || defined(LAB_P)
     assert(mm0_wire==0x40000000 && !scheduled);
 #elif defined(LAB_F)
     assert(voter.mm0_runtime_min && !voter.mm_floor_armed && !scheduled);
@@ -343,7 +343,7 @@ int main(void) {
     jiffies=voter.mm_floor_deadline;
     release_floor();
     assert(!(mm0_wire&BIT(29)) && !(mm1_wire&BIT(29)));
-#if defined(LAB_D) || defined(LAB_E) || defined(LAB_F) || defined(LAB_G) || defined(LAB_H) || defined(LAB_I) || defined(LAB_J) || defined(LAB_K) || defined(LAB_L) || defined(LAB_N) || defined(LAB_O) || defined(LAB_M)
+#if defined(LAB_D) || defined(LAB_E) || defined(LAB_F) || defined(LAB_G) || defined(LAB_H) || defined(LAB_I) || defined(LAB_J) || defined(LAB_K) || defined(LAB_L) || defined(LAB_N) || defined(LAB_O) || defined(LAB_M) || defined(LAB_P)
     check_runtime_idle();
 #endif
     reset(true); salami_mm_start(); nodes[0].max_peak[0]=400000;
@@ -473,7 +473,7 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Checks required")
     kernel, obj = map(Path, sys.argv[1:])
-    variants = [v for v in "ABCDEFGHIJKLMNO" if (obj / ("lab-" + v) / "boot.img").is_file()]
+    variants = [v for v in "ABCDEFGHIJKLMNOP" if (obj / ("lab-" + v) / "boot.img").is_file()]
     variant, = variants
     sp.run(["sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS"], cwd=obj, check=True)
     print("Testing", variant, "with hardware calls and locks stubbed", flush=True)

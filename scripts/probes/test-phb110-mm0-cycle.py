@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic regression checks for the lab J through O history parser. No device access."""
+"""Synthetic regression checks for the lab J through P history parser. No device access."""
 import contextlib
 import io
 from pathlib import Path
@@ -190,6 +190,36 @@ class Peak(unittest.TestCase):
                     regs.replace("0x200001df", "0x600001df"), regs.replace("status=0x101", "status=0x10101")):
             with self.assertRaises(RuntimeError):
                 V["verify_timeout"](self.before, saved, bad, split=True, pulse=True, pair=True)
+
+    def test_before_gdsc(self):
+        pre = "183000000001 5 other pre-gdsc 0 0 400000 0 0\n"
+        begin = START.split("183000000030")[0].replace("183000000010 5", pre + "183000000010 5")
+        begin += "183000000030 5 mdss mm0-only 0x50030 0x600001df 1 0 0\n"
+        post = "183000000100 5 other gdsc-on 0 1 1 0 0\n"
+        success = begin + OK[OK.index("183000000080"):OK.index("183000000100")] + post + """\
+183000000110 5 mdss vote 0x50030 0x600001df 0x600001df 0 0
+183000000140 0 other irq-rr 0x50030 0x600001df 0x10101 0 183000000120
+183000000150 5 mdss result 0 1 0 0 0
+183000000170 5 mdss cn1-result 0x50020 0x6000006b 1 0 0
+183000000180 5 other gdsc-resume 0 0 0 0 0
+"""
+        def check(text):
+            V["verify"](self.before, V["history"](capture(text)), split=True, early=True)
+        check(success)
+        for bad in (success.replace(pre, ""), success.replace(post, ""), success.replace("gdsc-resume", "lost"),
+                    success.replace("gdsc-on 0 1", "gdsc-on 0 0"), success.replace("183000000100", "183000000075"),
+                    success.replace("183000000140 0 other irq-rr", "183000000140 0 other lost"),
+                    success.replace("183000000110 5", "183000000110 6"),
+                    success.replace(post, post+"183000000101 0 other irq-rr 0x50034 0x60000001 0x10101 0 0\n")):
+            with self.assertRaises(RuntimeError):
+                check(bad)
+        regs = ("MM boot registers cmd=0 addr=0x50030 data=0x600001df msgid=0x10108 status=0x101\n"
+                "MM boot prior-ack addr=0x50030 publish_ns=180000000030 irq_ns=0\n"
+                "MM boot prior-ack addr=0x50034 publish_ns=120000000010 irq_ns=0\n")
+        V["verify_timeout"](self.before, capture(begin + ERROR, 1), regs, split=True, early=True)
+        for bad in (begin + post, begin.replace(pre, "")):
+            with self.assertRaises(RuntimeError):
+                V["verify_timeout"](self.before, capture(bad + ERROR, 1), regs, split=True, early=True)
 
     def test_order(self):
         self.success(OK)
