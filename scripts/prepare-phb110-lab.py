@@ -22,7 +22,7 @@ REG_FIRST = (
     "d109a11820f43b13f6f3ab25d4ef37fa79d2bd025447f722fd8a77af6ede57bd",
 )
 PAIRS = {"A": TRACE, "B": CHECKED, "C": CHECKED, "D": COMMIT, "E": COMMIT, "F": COMMIT,
-         "G": REG_FIRST, "H": REG_FIRST, "I": REG_FIRST, "J": REG_FIRST, "K": REG_FIRST, "L": REG_FIRST, "M": REG_FIRST, "N": REG_FIRST}
+         "G": REG_FIRST, "H": REG_FIRST, "I": REG_FIRST, "J": REG_FIRST, "K": REG_FIRST, "L": REG_FIRST, "M": REG_FIRST, "N": REG_FIRST, "O": REG_FIRST}
 
 
 def assemble(lab, package, modules, config, base):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit saved PHB110 J, K, L, M or N windows in boot order. No SSH, reboot or device writes.
+"""Audit saved PHB110 J through O windows in boot order. No SSH, reboot or device writes.
 
 Pass each trial directory as SECONDS=DIR. Use --series for a first boot and
 three or four consecutive reboots followed by an installed-kernel return.
@@ -26,6 +26,8 @@ M_BOOT = "912417d0309172c766b3d6207a5d63d3ee671b290b7a18b67488ccc27354f797"
 M_NOTES = "f5e8a2d461b59a24aced524006ef45996234a09c447a540a105e0d9d7d7e20f1"
 N_BOOT = "73a404803baf3e3d6e0cfa63fea4f0f3a256aa294e14069205a027dbfb7904c8"
 N_NOTES = "818e34f8510e6b407e95bbc8946ca7a99e90decd209d54389389710aaaf8e5bf"
+O_BOOT = "c35aed45cbf1cb03f6d8d047b06e4b0731c1d1c9d231e519dfb3fd8057464beb"
+O_NOTES = "aa24137eb199e11a0f0c440ff1265ba5c749c484824147aab2bc7ec31a6acbf4"
 ON = r"dpms=On enabled=enabled light=[1-9]\d* control=on pm=active class=greeter greetd=active phoc=1 phrog=1"
 OFF = "dpms=Off enabled=disabled"
 
@@ -40,13 +42,17 @@ def boot_id(directory, name="boot-id"):
     return raw
 
 
-def audit(d, seconds, expected, repeats=(), domain=False, average=False, defer=False, expired=False, pulse=False):
+def audit(d, seconds, expected, repeats=(), domain=False, average=False, defer=False, expired=False,
+          pulse=False, pair=False):
     label, boot, notes = ("K", K_BOOT, K_NOTES) if domain else ("J", BOOT, NOTES)
     if average:
         label, boot, notes = "L", L_BOOT, L_NOTES
     if defer:
         label, boot, notes = "M", M_BOOT, M_NOTES
-    if pulse:
+    if pair:
+        label, boot, notes = "O", O_BOOT, O_NOTES
+        pulse = True
+    elif pulse:
         label, boot, notes = "N", N_BOOT, N_NOTES
     word = cycle["AVG_PEAK"] if average else cycle["PEAK"]
     result_pattern = rf"^PASS {label} suspended_ms=(\d+) kms=(\d+) dsi=(\d+) brightness=(\d+) control=on$"
@@ -82,7 +88,7 @@ def audit(d, seconds, expected, repeats=(), domain=False, average=False, defer=F
     before, after = (cycle["history"](read(d, name + ".log")) for name in ("before", "after"))
     with contextlib.redirect_stdout(io.StringIO()):
         cycle["verify"](before, after, split=True, peak=not (defer or pulse), domain=domain,
-                        word=word, defer=defer, expired=expired, pulse=pulse)
+                        word=word, defer=defer, expired=expired, pulse=pulse, pair=pair)
     recent = after[len(before):]
     off, = [r for r in recent if r.event == "mm0-off"]
     vote = next(r for r in recent if r.event == "vote" and r.addr == cycle["MM0"] and r.ns > off.ns)
@@ -145,6 +151,7 @@ def audit(d, seconds, expected, repeats=(), domain=False, average=False, defer=F
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--pair", action="store_true", help="verify O image, VCD 4 group, MM0 confirmation and MM1 release")
     mode.add_argument("--pulse-mm1", action="store_true", help="verify N image and all three ACKs")
     mode.add_argument("--defer-mm1", action="store_true", help="verify M image and no newer MM1 owner")
     mode.add_argument("--expired-mm1", action="store_true", help="verify M after the deferred zero completed")
@@ -156,7 +163,7 @@ def main():
     ap.add_argument("samples", nargs="+", metavar="SECONDS=DIR")
     args = ap.parse_args()
     defer = args.defer_mm1 or args.expired_mm1
-    require(not ((defer or args.pulse_mm1) and args.repeat), "repeat mode requires a peak experiment")
+    require(not ((defer or args.pulse_mm1 or args.pair) and args.repeat), "repeat mode requires a peak experiment")
     trials = [(int(sec), Path(name)) for sec, name in (s.split("=", 1) for s in args.samples)]
     if args.series:
         require(len(trials) in (4, 5), "expected initial boot plus three or four restarts")
@@ -171,7 +178,7 @@ def main():
             require(boot_id(d, "original-id") == last, "nonconsecutive boots")
         last = audit(d, seconds, expected, args.repeat if i == len(trials)-1 else (),
                      domain=args.domain, average=args.average, defer=defer, expired=args.expired_mm1,
-                     pulse=args.pulse_mm1)
+                     pulse=args.pulse_mm1, pair=args.pair)
         require(last not in seen, "reused boot")
         seen.add(last)
     if args.series:

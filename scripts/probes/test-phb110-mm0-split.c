@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Included after test-phb110-mdss-path.c setup by test-phb110-mm0-split.py. */
+#ifdef LAB_O
+#define LAB_N
+#define PAIR 1
+#else
+#define PAIR 0
+#endif
 #ifdef LAB_N
 #define LAB_H
 #define PULSE 1
@@ -83,7 +89,9 @@ static void shapes(void)
     assert(!salami_mm0_data_batch(captured, 5, one));
     mm_source = "mdss";
     assert(!salami_mm0_restore(&v, captured) && active_writes == 2 + PEAK + 2 * PULSE);
-    assert(sent[0].count == 4 && sent[1].count == 1);
+    assert(sent[0].count == 4 && sent[1].count == 1 + PAIR);
+    if (PAIR)
+        assert(find(1, MM0).data == 0x200001df && !find(1, MM0).wait);
     if (PULSE)
         assert(find(1, MM1).data == 0x60000001 && find(3, MM1).data == 0x40000000);
     if (PEAK)
@@ -180,13 +188,18 @@ int main(int argc, char **argv)
             }
             assert(active_writes == fail_at);
             bool solo = split && (stall || settle || up || down);
-            assert(late_count == (solo ? 1 : split ? 4 : 5));
+            bool group = PAIR && up;
+            if (group) {
+                assert(late_count == 2 && late[0].addr == MM0 && late[0].data == 0x200001df && !late[0].wait);
+                assert(late[1].addr == MM1 && late[1].data == 0x60000001 && late[1].wait);
+            }
+            assert(late_count == (solo ? 1 + group : split ? 4 : 5));
             if (solo)
-                assert(late[0].addr == ((up || down) ? MM1 : MM0));
+                assert(late[group].addr == ((up || down) ? MM1 : MM0));
             if (pulse && solo) {
-                assert(late[0].wait && late[0].data == (up ? 0x60000001 : down ? 0x40000000 : 0x600001df));
+                assert(late[group].wait && late[group].data == (up ? 0x60000001 : down ? 0x40000000 : 0x600001df));
                 assert(mm1_wire == (up ? 0x40000000 : 0x60000001));
-                assert(mm0_wire == (down ? 0x600001df : 0x40000000));
+                assert(mm0_wire == (down ? 0x600001df : (PAIR && !up) ? 0x200001df : 0x40000000));
                 assert(icc_set_bw(&other_data, 0, 400000) == -ETIMEDOUT && active_writes == fail_at);
             }
             if (solo && PEAK) {
@@ -205,7 +218,11 @@ int main(int argc, char **argv)
         int offset = split ? 1 + PEAK + 2 * pulse : 0;
         int data_index = 2 + offset - pulse;
         if (pulse) {
-            assert(sent[3].count == 1 && sent[4].count == 1 && sent[5].count == 1);
+            if (PAIR) {
+                assert(sent[3].cmd[0].addr == MM0 && sent[3].cmd[1].addr == MM1);
+                assert(find(3, MM0).data == 0x200001df && !find(3, MM0).wait);
+            }
+            assert(sent[3].count == 1 + PAIR && sent[4].count == 1 && sent[5].count == 1);
             assert(find(3, MM1).data == 0x60000001 && find(3, MM1).wait);
             assert(find(5, MM1).data == 0x40000000 && find(5, MM1).wait);
             assert(mm1_wire == 0x40000000);
@@ -219,7 +236,7 @@ int main(int argc, char **argv)
         }
         assert(sent[2].count == (split ? 4 : 5));
         if (split)
-            assert(sent[3].count == 1 && sent[3].cmd[0].wait);
+            assert(sent[3].count == 1 + (pulse && PAIR) && sent[3].cmd[pulse && PAIR].wait);
         assert(!warnings && !reports && !mm_frozen);
         if (normal) {
             dump(0); dump(1);

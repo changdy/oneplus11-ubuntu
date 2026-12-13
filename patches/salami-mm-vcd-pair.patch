@@ -1,0 +1,43 @@
+--- a/drivers/interconnect/qcom/bcm-voter.c
++++ b/drivers/interconnect/qcom/bcm-voter.c
+@@ -506,7 +506,7 @@
+ static int salami_mm0_restore(struct bcm_voter *voter, const struct tcs_cmd *cmds)
+ {
+ 	struct tcs_cmd memory[] = { cmds[0], cmds[1], cmds[2], cmds[4] };
+-	struct tcs_cmd mm1;
++	struct tcs_cmd mm1, pair[2];
+ 	u32 sizes[] = { ARRAY_SIZE(memory), 0 };
+ 	int ret;
+ 
+@@ -517,17 +517,26 @@
+ 		return ret;
+ 
+ 	/*
+-	 * Lab N: the verified APPS voter released MM1 at handoff. Try its
++	 * Lab O: the verified APPS voter released MM1 at handoff. Try its
+ 	 * normal one-hot enable only during cold MM0 activation. Hold the
+-	 * voter lock throughout. Submit each separately with a real ACK.
++	 * voter lock throughout. Commit both members of VCD 4 at its tail.
+ 	 * On any error stop here: do not write into a stuck VCD or start
+ 	 * display clocks. An uncertain vote can persist until reboot.
+ 	 */
+ 	sizes[0] = 1;
+ 	if (voter->mm1_unused) {
+-		tcs_cmd_gen(&mm1, 0, 1, salami_mm_addrs[1], true, true);
+-		salami_mm_note("mm1-start", mm1.addr, mm1.data, 1, 0, 0);
+-		ret = rpmh_write_batch(voter->dev, RPMH_ACTIVE_ONLY_STATE, &mm1, sizes);
++		/* Match a normal MM0 + MM1 commit: MM0 is not the tail.
++		 * Reconfirm MM0 separately below before dropping MM1.
++		 */
++		pair[0] = cmds[3];
++		pair[0].data &= ~BCM_TCS_CMD_COMMIT_MASK;
++		pair[0].wait = false;
++		tcs_cmd_gen(&pair[1], 0, 1, salami_mm_addrs[1], true, true);
++		sizes[0] = ARRAY_SIZE(pair);
++		salami_mm_note("mm0-stage", pair[0].addr, pair[0].data, 0, 0, 0);
++		salami_mm_note("mm1-start", pair[1].addr, pair[1].data, 1, 0, 0);
++		ret = rpmh_write_batch(voter->dev, RPMH_ACTIVE_ONLY_STATE, pair, sizes);
++		sizes[0] = 1;
+ 		if (ret) {
+ 			voter->mm1_unused = false;
+ 			return ret;

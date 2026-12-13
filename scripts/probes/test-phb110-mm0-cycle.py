@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic regression checks for the lab J through N history parser. No device access."""
+"""Synthetic regression checks for the lab J through O history parser. No device access."""
 import contextlib
 import io
 from pathlib import Path
@@ -161,6 +161,35 @@ class Peak(unittest.TestCase):
             for bad in (regs.replace(word, "0x00000000"), regs.replace(str(last1), "999")):
                 with self.assertRaises(RuntimeError):
                     V["verify_timeout"](self.before, frozen, bad, split=True, pulse=True)
+
+        # O stages MM0 before the MM1 tail. The non-tail record alone
+        # cannot replace the separately acknowledged MM0 transaction.
+        stage = "183000000025 5 mdss mm0-stage 0x50030 0x200001df 0 0 0\n"
+        issued = "183000000045 0 other irq-async 0x50030 0x200001df 0x101 0 183000000040\n"
+        pair = good.replace("183000000030 5", stage + "183000000030 5").replace(
+            "183000000050 0", issued + "183000000050 0")
+        def check_pair(text):
+            V["verify"](self.before, V["history"](capture(text)), split=True, pulse=True, pair=True)
+        check_pair(pair)
+        for bad in (good, pair.replace(issued, ""), pair.replace(stage, ""),
+                    pair.replace("0x200001df", "0x600001df"), pair.replace("irq-async", "irq-rr"),
+                    pair.replace("183000000080 0 other irq-rr", "183000000080 0 other missing")):
+            with self.assertRaises(RuntimeError):
+                check_pair(bad)
+        regs = ("MM boot slot control=0x1010000 status=0x0 cmd-enable=0x3/0x3\n"
+                "MM boot requested cmd=0 addr=0x50030 data=0x200001df rr=0\n"
+                "MM boot requested cmd=1 addr=0x50034 data=0x60000001 rr=1\n"
+                "MM boot registers cmd=0 addr=0x50030 data=0x200001df msgid=0x10008 status=0x101\n"
+                "MM boot registers cmd=1 addr=0x50034 data=0x60000001 msgid=0x10108 status=0x101\n"
+                "MM boot prior-ack addr=0x50030 publish_ns=180000000030 irq_ns=0\n"
+                "MM boot prior-ack addr=0x50034 publish_ns=120000000010 irq_ns=0\n")
+        saved = capture(pair.split(issued)[0] + ERROR, 1)
+        V["verify_timeout"](self.before, saved, regs, split=True, pulse=True, pair=True)
+        for bad in (regs.replace("0x3/0x3", "0x1/0x3"), regs.replace("rr=0", "rr=1"),
+                    regs.replace("0x10008", "0x10108"), regs.replace("cmd=1", "cmd=0"),
+                    regs.replace("0x200001df", "0x600001df"), regs.replace("status=0x101", "status=0x10101")):
+            with self.assertRaises(RuntimeError):
+                V["verify_timeout"](self.before, saved, bad, split=True, pulse=True, pair=True)
 
     def test_order(self):
         self.success(OK)

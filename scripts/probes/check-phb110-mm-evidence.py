@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Recheck the saved PHB110 G through N captures and emit a shareable TSV.
+"""Recheck the saved PHB110 G through O captures and emit a shareable TSV.
 
 The table describes recorded APPS commands, not physical clock/power states.
+first_addr and first_word refer to the first MM0/MM1 command requiring
+a response during wake. O stages an additional MM0 without this flag.
 A timeout is a verified counterexample, never a successful display result.
 """
 import argparse
@@ -34,11 +36,42 @@ CASES = (
     ("M", "accept-M/r4", 300, 0),
     ("M", "expire-M/M", 60, 0x600001DF),
     ("N", "series-N1/N", 60, 0x60000001),
+    ("O", "series-O1/O", 60, 0x60000001),
 )
 
 
 def read(d, name):
     return (d / name).read_text(encoding="utf-8").strip()
+
+
+def check_idle(d, ident, minimum, after, zero, wake):
+    """Match the long-window samples to this boot, after zero ACK and before wake."""
+    samples = ("start", "end") if minimum == 300 else ("mid",)
+    last = zero.ns
+    for sample in samples:
+        panel, sep, trace = read(d, f"idle-{sample}.log").partition("\nfrozen=")
+        lines = panel.splitlines()
+        require(sep and lines[0] == ident and lines[:2] == read(d, "initial.log").splitlines()[:2],
+                "different idle boot or kernel")
+        require("dpms=Off enabled=disabled" in lines[2] and "control=auto pm=suspended" in lines[2],
+                "display not suspended")
+        uptime = re.match(r"up=(\d+)\.(\d\d) ", lines[2])
+        require(uptime, "no idle uptime")
+        ns = int("".join(uptime.groups())) * 10_000_000
+        require(last < ns < wake.ns, "idle sample out of order")
+        last = ns
+        rows = history("frozen=" + trace)
+        require(after[:len(rows)] == rows and zero in rows and wake not in rows,
+                "mismatched idle command history")
+        for pattern in (r"mdss_gdsc\s+off-0\s+0", r"mmcx\s+on\s+0",
+                        r"    ae00000\.display-subsystem\s+suspended\s+0\s+SW",
+                        r"    ae01000\.display-controller\s+suspended\s+0\s+SW",
+                        r"qhs_display_cfg@1600000\.interconnect\s+0\s+0"):
+            require(re.search("^" + pattern + "$", panel, re.M), "unexpected idle state " + pattern)
+        nodes = re.findall(r"^(\S+)@1780000\.interconnect\s+(\d+)\s+(\d+)$", panel, re.M)
+        names = {name for name, _, _ in nodes}
+        require(len(nodes) == len(names) == 13 and {"qnm_mdp", "qns_mem_noc_hf", "qnm_video"} <= names
+                and all(avg == peak == "0" for _, avg, peak in nodes), "unexpected MMSS bandwidth")
 
 
 def check(root, label, location, minimum, pending):
@@ -49,12 +82,13 @@ def check(root, label, location, minimum, pending):
     raw = read(d, "after.log")
     mode = dict(split=label != "G", domain=label in "IK", peak=label in "JKL",
                 word=cycle["AVG_PEAK"] if label == "L" else cycle["PEAK"],
-                defer=label == "M", expired=location == "expire-M/M", pulse=label == "N")
+                defer=label == "M", expired=location == "expire-M/M",
+                pulse=label in "NO", pair=label == "O")
     with contextlib.redirect_stdout(io.StringIO()):
         if pending:
             failure = read(d, "failure.log")
             cycle["verify_timeout"](before, raw, failure, **mode)
-            addr = cycle["MM1"] if label == "N" else cycle["MM0"]
+            addr = cycle["MM1"] if label in "NO" else cycle["MM0"]
             require(f"addr={addr:#x} data={pending:#x} msgid=0x10108 status=0x101" in failure
                     and not (d / "passed").exists(), "wrong missing completion")
             lines = raw.splitlines()[1:-1]
@@ -75,6 +109,8 @@ def check(root, label, location, minimum, pending):
     off, wake = [r for r in recent if r.addr == cycle["MM0"] and r.event == "vote"][:2]
     zero = next(r for r in recent if r.ns > off.ns and r.addr == cycle["MM0"] and r.event == "irq-rr")
     require(wake.ns - zero.ns >= minimum * 1_000_000_000, "short withdrawal")
+    if minimum >= 60:
+        check_idle(d, ident, minimum, after, zero, wake)
     mm1 = [r for r in after if r.ns < wake.ns and r.addr == cycle["MM1"] and r.event == "irq-rr"][-1]
     require(mm1.b == 0x10101 and mm1.a == (0x60000001 if mode["defer"] and not mode["expired"]
                                          else cycle["ZERO"]), "wrong MM1 at wake")
