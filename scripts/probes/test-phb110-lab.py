@@ -35,11 +35,13 @@ def voter_fixture(td, kernel, obj, variant):
     assert ("!mm && salami_mm_handed_off()" in voter) == (variant == "C")
     assert ("mm0_test_used" in voter) == (variant == "E")
     assert ("mm0_runtime_min" in voter) == (variant == "F")
-    assert ('"cn1-result"' in voter) == (variant == "G")
+    assert ('"cn1-result"' in voter) == (variant in ("G", "H"))
+    assert ("salami_mm0_restore" in voter) == (variant == "H")
     assert rsc.index("first = mm_boot_save_done(drv, done)") < rsc.index("rpmh_tx_done(req);")
     assert "salami_mm_frame_done();" in enc
     hz = re.search(r"^CONFIG_HZ=(\d+)$", (obj / f"lab-{variant}/kernel.config").read_text(), re.M)[1]
-    (td / "under-test.h").write_text(f"#define HZ {hz}\n" + GEN["generate_header"](voter, config))
+    extra = ("salami_mm0_data_batch", "salami_mm0_restore") if variant == "H" else ()
+    (td / "under-test.h").write_text(f"#define HZ {hz}\n" + GEN["generate_header"](voter, config, extra))
     fixture = (HERE / "test-salami-mm-boot.c").read_text()
     defs = core[core.index("#define MM_HISTORY"):core.index("static int salami_mm_history_show")]
     state = core[core.index("enum { MM_IDLE"):core.index("static void icc_summary_show_one")]
@@ -116,7 +118,7 @@ static void inject(const struct tcs_cmd *cmd, unsigned int count) {
 }
 """
 EVENTS = r"""
-#if defined(LAB_D) || defined(LAB_E) || defined(LAB_F) || defined(LAB_G)
+#if defined(LAB_D) || defined(LAB_E) || defined(LAB_F) || defined(LAB_G) || defined(LAB_H)
 static void prepare_idle(bool early_release) {
     reset(true);
     salami_mm_start();
@@ -142,7 +144,7 @@ static void check_runtime_idle(void) {
     jiffies+=70*HZ;
     assert(!submit(1));
     printf("first runtime idle MM0=%08x MM1=%08x\n",mm0_wire,mm1_wire);
-#if defined(LAB_D) || defined(LAB_G)
+#if defined(LAB_D) || defined(LAB_G) || defined(LAB_H)
     assert(mm0_wire==0x40000000 && !scheduled);
 #elif defined(LAB_F)
     assert(voter.mm0_runtime_min && !voter.mm_floor_armed && !scheduled);
@@ -285,7 +287,7 @@ int main(void) {
     jiffies=voter.mm_floor_deadline;
     release_floor();
     assert(!(mm0_wire&BIT(29)) && !(mm1_wire&BIT(29)));
-#if defined(LAB_D) || defined(LAB_E) || defined(LAB_F) || defined(LAB_G)
+#if defined(LAB_D) || defined(LAB_E) || defined(LAB_F) || defined(LAB_G) || defined(LAB_H)
     check_runtime_idle();
 #endif
     reset(true); salami_mm_start(); nodes[0].max_peak[0]=400000;
@@ -415,7 +417,7 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Checks required")
     kernel, obj = map(Path, sys.argv[1:])
-    variants = [v for v in "ABCDEFG" if (obj / ("lab-" + v) / "boot.img").is_file()]
+    variants = [v for v in "ABCDEFGH" if (obj / ("lab-" + v) / "boot.img").is_file()]
     variant, = variants
     sp.run(["sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS"], cwd=obj, check=True)
     print("Testing", variant, "with hardware calls and locks stubbed", flush=True)

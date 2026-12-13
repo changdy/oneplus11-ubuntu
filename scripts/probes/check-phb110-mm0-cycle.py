@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the CN1/MM0 order from PHB110 lab G captures, without device access.
+"""Check the CN1/MM0 order from PHB110 lab G/H captures, without device access.
 
 A CN1 result is a batch return, not a per-command IRQ. An independent
 display/PM observation is still required for a successful wake.
@@ -20,10 +20,18 @@ def validate_register(row, value):
             and (row.a, row.b, row.ret) == (value, 1, 0), "CN1 batch not confirmed")
 
 
-def baseline(rows):
+def baseline(rows, split=False):
     releases = [r for r in rows if r.event == "release"]
     require(len(releases) == 1, "missing or ambiguous handoff")
     release = releases[0]
+    ready = [r for r in rows if r.event == "split-ready"]
+    require(not any(r.event in ("mm0-off", "mem-result", "mm0-only") for r in rows),
+            "already exercised the split path")
+    require(len(ready) == int(split), "wrong split mode")
+    if split:
+        flag = ready[0]
+        require(flag.ns > release.ns and flag.pid == release.pid and
+                (flag.addr, flag.a, flag.b) == (MM0, 1, 1), "wrong readiness marker")
     require(release.ns >= 120_000_000_000 and (release.a, release.b) == (2, 1)
             and not any(r.event in ("runtime-ready", "idle-begin", "cn1-block")
                         for r in rows), "wrong handoff or protected experiment")
@@ -34,7 +42,20 @@ def baseline(rows):
     require(len(acks) == 1 and acks[0].b == 0x10101, "missing MM1 handoff ACK")
     regs = [r for r in rows if r.event == "cn1-result"]
     require(regs, "no CN1 baseline")
-    validate_register(regs[-1], REG)
+    last = regs[-1]
+    if last.source == "sync":
+        # sync_state can replace the saturated boot vote before the first
+        # frame, without another MDSS callback until the first suspend.
+        require(len(regs) >= 2 and regs[-2].ns < last.ns < frames[0] and
+                (last.addr, last.a, last.b, last.ret) == (CN1, REG, 1, 0),
+                "unexpected CN1 sync")
+        validate_register(regs[-2], 0x6FFFFFFF)
+        prev = rows[rows.index(regs[-2]) - 1]
+        require(prev.event == "request" and prev.source == "mdss"
+                and prev.pid == regs[-2].pid and prev.ns < regs[-2].ns
+                and (prev.a, prev.b) == (0, 57000), "missing MDSS register demand")
+    else:
+        validate_register(last, REG)
     votes = [r for r in rows if r.event == "vote" and r.addr == MM0 and r.ns > frames[0]]
     require(votes and all(r.a == r.b and r.a & (1 << 29) for r in votes)
             and votes[-1].a == ACTIVE and votes[-1].source == "mdss",
@@ -44,7 +65,7 @@ def baseline(rows):
     return max(r.ns for r in rows)
 
 
-def withdrawal(rows, since):
+def withdrawal(rows, since, split=False):
     recent = [r for r in rows if r.ns > since]
     votes = [r for r in recent if r.event == "vote" and r.addr == MM0]
     regs = [r for r in recent if r.event == "cn1-result"]
@@ -55,11 +76,31 @@ def withdrawal(rows, since):
             "CN1 did not precede MM0 on same suspend task")
     require(vote.a == vote.b == ZERO, "MM0 was retained or rewritten")
     delay, done = receipt(rows, vote, 0)
+    if split:
+        markers = [r for r in recent if r.event in ("mm0-off", "mem-result", "mm0-only")]
+        require(len(markers) == 1, "missing or ambiguous complete withdrawal")
+        off = markers[0]
+        require(off.event == "mm0-off" and off.ns > done and off.pid == vote.pid
+                and off.source == "mdss" and (off.addr, off.a, off.b) == (MM0, ZERO, 1),
+                "wrong withdrawal marker")
+        done = off.ns
     print(f"CN1 off={reg.ns} MM0 off={vote.ns} ack_ns={delay} done={done}", flush=True)
     return done
 
 
-def recovery(rows, since):
+def split_resume(rows, vote, end):
+    markers = [r for r in rows if r.event in ("mem-result", "mm0-only", "mm0-off")]
+    require(len(markers) == 2, "expected exactly one split resume")
+    mem, solo = markers
+    require(mem.event == "mem-result" and mem.addr == 0x50000 and mem.a & (1 << 30)
+            and mem.b == 0x60000008 and solo.event == "mm0-only"
+            and (solo.addr, solo.a, solo.b) == (MM0, ACTIVE, 1)
+            and mem.pid == solo.pid == vote.pid and mem.source == solo.source == "mdss"
+            and vote.ns < mem.ns < solo.ns < end, "split ordering or payload")
+    print(f"memory returned={mem.ns} MM0 alone={solo.ns}", flush=True)
+
+
+def recovery(rows, since, split=False):
     recent = [r for r in rows if r.ns > since]
     votes = [r for r in recent if r.event == "vote" and r.addr == MM0]
     regs = [r for r in recent if r.event == "cn1-result"]
@@ -69,22 +110,25 @@ def recovery(rows, since):
             and all(r.a == r.b and r.a & (1 << 29) for r in votes), "unexpected resume")
     require(vote.ns - since >= 2_000_000_000, "less than two seconds after withdrawal")
     delay, done = receipt(rows, vote, 0)
+    if split:
+        ack = next(r for r in recent if r.event == "irq-rr" and r.addr == MM0)
+        split_resume(recent, vote, ack.published)
     validate_register(reg, REG)
     require(reg.pid == vote.pid and reg.ns > done, "CN1 restored before MM0 completion")
     print(f"MM0 on={vote.ns} ack_ns={delay} done={done} CN1 on={reg.ns}", flush=True)
 
 
-def verify(before, after):
-    start = baseline(before)
+def verify(before, after, split=False):
+    start = baseline(before, split)
     require(before == after[:len(before)], "history lost or different boot")
     votes = [i for i, r in enumerate(after) if r.ns > start and r.event == "vote"
              and r.addr == MM0]
     require(len(votes) >= 2, "missing withdrawal or wake")
-    end = withdrawal(after[:votes[1]], start)
-    recovery(after, end)
+    end = withdrawal(after[:votes[1]], start, split)
+    recovery(after, end, split)
 
 
-def verify_timeout(before, snapshot, registers):
+def verify_timeout(before, snapshot, registers, split=False):
     """Require a completed withdrawal followed by the specific missing MM0 response."""
     header, columns, *lines = snapshot.splitlines()
     require(header == f"frozen=1 count={len(lines)}" and lines, "not a frozen capture")
@@ -95,11 +139,11 @@ def verify_timeout(before, snapshot, registers):
             "expected an unmodified MM0 resume timeout")
     rows = history("\n".join([f"frozen=0 count={len(lines)}", columns, *lines]))
     require(before == rows[:len(before)], "lost prefix or different boot")
-    start = baseline(before)
+    start = baseline(before, split)
     votes = [i for i, r in enumerate(rows) if r.ns > start and r.event == "vote"
              and r.addr == MM0]
     require(len(votes) == 2, "expected one withdrawal and one resume")
-    end = withdrawal(rows[:votes[1]], start)
+    end = withdrawal(rows[:votes[1]], start, split)
     wake = rows[votes[1]]
     require(wake.a == wake.b == ACTIVE and wake.source == "mdss"
             and wake.pid == int(terminal[1]) and wake.ns - end >= 2_000_000_000
@@ -109,12 +153,16 @@ def verify_timeout(before, snapshot, registers):
     matches = re.findall(r"MM boot registers cmd=(\d+) addr=(0x\w+) data=(0x\w+) "
                          r"msgid=(0x\w+) status=(0x\w+)", registers)
     cmds = [tuple(int(x, 0) for x in fields) for fields in matches]
-    require([r[0] for r in cmds] == list(range(5))
-            and [r[1] for r in cmds] == [0x50000, 0x50008, 0x50004, MM0, 0x50068]
-            and cmds[3][2] == ACTIVE, "unexpected timeout payload")
-    require([r[3] for r in cmds] == [0x10108, 0x10008, 0x10108, 0x10108, 0x10108]
-            and [r[4] for r in cmds] == [0x10101, 0x101, 0x10101, 0x101, 0x10101],
-            "unexpected response bits")
+    if split:
+        split_resume([r for r in rows if r.ns > end], wake, int(terminal[0]))
+        require(cmds == [(0, MM0, ACTIVE, 0x10108, 0x101)], "not a solo MM0 timeout")
+    else:
+        require([r[0] for r in cmds] == list(range(5))
+                and [r[1] for r in cmds] == [0x50000, 0x50008, 0x50004, MM0, 0x50068]
+                and cmds[3][2] == ACTIVE, "unexpected timeout payload")
+        require([r[3] for r in cmds] == [0x10108, 0x10008, 0x10108, 0x10108, 0x10108]
+                and [r[4] for r in cmds] == [0x10101, 0x101, 0x10101, 0x101, 0x10101],
+                "unexpected response bits")
     ack = next(r for r in rows if r.ns > start and r.addr == MM0 and r.event == "irq-rr")
     require(f"prior-ack addr=0x50030 publish_ns={ack.published} " in registers,
             "register log not linked to this withdrawal")
@@ -126,12 +174,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
+    parser.add_argument("--split", action="store_true", help="require H markers and solo MM0")
     parser.add_argument("--expect-timeout", type=Path, metavar="REGISTERS",
                         help="verify a failed wake against its RPMh register dump")
     args = parser.parse_args()
     before = history(args.before.read_text())
     if args.expect_timeout:
-        verify_timeout(before, args.after.read_text(), args.expect_timeout.read_text())
+        verify_timeout(before, args.after.read_text(), args.expect_timeout.read_text(), args.split)
     else:
-        verify(before, history(args.after.read_text()))
+        verify(before, history(args.after.read_text()), args.split)
         print("PASS CN1/MM0 batch order and full MM0 withdrawal/reacquisition")

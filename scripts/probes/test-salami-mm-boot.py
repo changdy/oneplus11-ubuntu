@@ -26,7 +26,7 @@ def extract(source, start):
     return match[0]
 
 
-def generate_header(source, config):
+def generate_header(source, config, extra=()):
     constants = re.findall(
         r"^#define (?:MAX_BCMS|MAX_VCD|MAX_BCM_PER_NODE)\b.*", config, re.MULTILINE
     )
@@ -42,7 +42,7 @@ def generate_header(source, config):
         "cmp_vcd", "bcm_div", "bcm_aggregate_mask", "bcm_aggregate", "tcs_cmd_gen",
         "salami_mm_floor_apply", "salami_mm_floor_release",
         "salami_mm_floor_release_store", "salami_mm_floor_target", "tcs_list_gen",
-        "qcom_icc_bcm_voter_add", "qcom_icc_bcm_voter_commit",
+        "qcom_icc_bcm_voter_add", *extra, "qcom_icc_bcm_voter_commit",
     ):
         declarations.append(extract(source, rf"^[^#/\s][^\n;]*\b{name}\([^;{{}}]*?\)\n\{{"))
     return "\n".join(constants + declarations) + "\n"
