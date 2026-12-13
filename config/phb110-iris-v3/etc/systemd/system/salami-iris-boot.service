@@ -1,0 +1,13 @@
+[Unit]
+Description=Prepare PHB110 video discovery before udev coldplug
+DefaultDependencies=no
+Before=systemd-udevd.service systemd-udev-trigger.service sysinit.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/salami-iris-boot/stage
+TimeoutStartSec=20s
+RemainAfterExit=yes
+
+[Install]
+WantedBy=sysinit.target

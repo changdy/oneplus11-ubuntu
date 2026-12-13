@@ -1,0 +1,110 @@
+Subject: [TRIAL PATCH] scsi: ufs: keep Salami host and device WLUN runtime active
+
+After the first two Salami guards prevented devfreq and UFS clock
+gating work from waiting on ICC, the host runtime suspend callback
+also stalled while turning off clocks and dropping its ICC vote.
+
+Select the runtime PM guard only on the OnePlus Salami SM8550 host.
+Take the host reference before runtime PM is enabled, and take the
+device WLUN reference before enabling its autosuspend policy. Pair
+both references on remove. Keep the initial hardware votes, SCSI
+device links, system suspend and shutdown callbacks.
+
+Apply on top of salami-ufs-boot-guard.patch.
+
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -36,6 +36,11 @@
+ static bool salami_no_clk_gating;
+ module_param(salami_no_clk_gating, bool, 0444);
+ MODULE_PARM_DESC(salami_no_clk_gating, "Disable UFS clock gating on OnePlus Salami");
++
++static bool salami_no_runtime_pm;
++module_param(salami_no_runtime_pm, bool, 0444);
++MODULE_PARM_DESC(salami_no_runtime_pm,
++		 "Keep the UFS host and device WLUN runtime active on OnePlus Salami");
+ 
+ #define MCQ_QCFGPTR_MASK	GENMASK(7, 0)
+ #define MCQ_QCFGPTR_UNIT	0x200
+@@ -1449,6 +1454,9 @@
+ 	bool salami = of_machine_is_compatible("oneplus,salami") &&
+ 		      of_device_is_compatible(hba->dev->of_node, "qcom,sm8550-ufshc");
+ 
++	if (salami && salami_no_runtime_pm)
++		hba->caps |= UFSHCD_CAP_KEEP_RUNTIME_ACTIVE;
++
+ 	if (salami && salami_no_clk_gating)
+ 		dev_info(hba->dev, "Salami trial: UFS clock gating disabled\n");
+ 	else
+diff --git a/include/ufs/ufshcd.h b/include/ufs/ufshcd.h
+--- a/include/ufs/ufshcd.h
++++ b/include/ufs/ufshcd.h
+@@ -901,6 +901,9 @@
+ 	 * specific operations and TX Equaliztion Training procedure.
+ 	 */
+ 	UFSHCD_CAP_TX_EQUALIZATION			= 1 << 13,
++
++	/* Keep the platform controller and device WLUN runtime active. */
++	UFSHCD_CAP_KEEP_RUNTIME_ACTIVE			= 1 << 14,
+ };
+ 
+ struct ufs_hba_variant_params {
+diff --git a/drivers/ufs/host/ufshcd-pltfrm.c b/drivers/ufs/host/ufshcd-pltfrm.c
+--- a/drivers/ufs/host/ufshcd-pltfrm.c
++++ b/drivers/ufs/host/ufshcd-pltfrm.c
+@@ -700,6 +700,11 @@
+ 	}
+ 
+ 	pm_runtime_set_active(dev);
++	if (hba->caps & UFSHCD_CAP_KEEP_RUNTIME_ACTIVE) {
++		/* Take the reference before runtime PM can suspend the host. */
++		pm_runtime_get_noresume(dev);
++		dev_info(dev, "Salami trial: UFS host runtime PM pinned\n");
++	}
+ 	pm_runtime_enable(dev);
+ 
+ 	return 0;
+@@ -718,6 +723,8 @@
+ 	ufshcd_remove(hba);
+ 	pm_runtime_disable(&pdev->dev);
+ 	pm_runtime_put_noidle(&pdev->dev);
++	if (hba->caps & UFSHCD_CAP_KEEP_RUNTIME_ACTIVE)
++		pm_runtime_put_noidle(&pdev->dev);
+ }
+ EXPORT_SYMBOL_GPL(ufshcd_pltfrm_remove);
+ 
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -11498,10 +11498,17 @@
+ 
+ static int ufshcd_wl_probe(struct scsi_device *sdev)
+ {
++	struct ufs_hba *hba = shost_priv(sdev->host);
+ 	struct device *dev = &sdev->sdev_gendev;
+ 
+ 	if (!is_device_wlun(sdev))
+ 		return -ENODEV;
++
++	if (hba->caps & UFSHCD_CAP_KEEP_RUNTIME_ACTIVE) {
++		/* Hold past the temporary reference used to enumerate all LUNs. */
++		pm_runtime_get_noresume(dev);
++		dev_info(dev, "Salami trial: UFS device WLUN runtime PM pinned\n");
++	}
+ 
+ 	blk_pm_runtime_init(sdev->request_queue, dev);
+ 	pm_runtime_set_autosuspend_delay(dev, 0);
+@@ -11512,9 +11519,12 @@
+ 
+ static void ufshcd_wl_remove(struct scsi_device *sdev)
+ {
++	struct ufs_hba *hba = shost_priv(sdev->host);
+ 	struct device *dev = &sdev->sdev_gendev;
+ 
+ 	pm_runtime_forbid(dev);
++	if (hba->caps & UFSHCD_CAP_KEEP_RUNTIME_ACTIVE)
++		pm_runtime_put_noidle(dev);
+ }
+ 
+ static const struct dev_pm_ops ufshcd_wl_pm_ops = {

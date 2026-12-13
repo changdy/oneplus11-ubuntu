@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Build the installed PHB110 boot image. Works entirely offline from a verified
+# base and two AOSP repositories. Nothing here opens or writes a phone.
+set -euo pipefail
+umask 077
+export LC_ALL=C TZ=Asia/Shanghai
+if [[ $# != 3 || $EUID != 0 ]]; then
+    echo 'Usage (Linux root): rebuild-phb110-boot.sh BASE AOSP_TOOLS NEW_OUTPUT' >&2
+    exit 2
+fi
+repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
+base=$(realpath -e -- "$1")
+tools=$(realpath -e -- "$2")
+out=$(realpath -m -- "$3")
+ref=${SALAMI_REFERENCE:-$repo/references/oneplus11-mainline-linux}
+work=/opt/salami-build/phosh-hardened-mdss-icc-modclk-20261210/work
+for path in "$repo" "$base" "$out"; do
+    [[ $path != "$work" && $path != "$work/"* && $path != /tmp/* && $path != *[,:]* ]]
+done
+mkdir -m 0700 -- "$out"
+mkdir "$out/"{tools,modules,view,tmp}
+mkdir "$out/view/"{kernel,kernel-build,initramfs}
+(cd "$base"; sha256sum --strict -c - <<'SUMS'
+e500d6b2177adeef601e4e53d24e8195cbc3cb652938a6712335627facd6bb57  stock.cpio
+e0e790b4aea15eb3a0121d65952a8e38cde3d0fd0de465813f6ab95a8e76328c  installed.config
+599ab78e39e4fd8c20a34825c9e546bc283f5c1f694f1bb9a2f508385eadfc64  work/kernel-build/.config
+13129c224b44c36da990d51ea29ad0d63ab640b6e14620888dc1872c7c1625dd  work/kernel-build/Module.symvers
+150f4551fe3f8f3118772d75a348bcd9d00a5c18d18afddc25448b40973524d7  work/kernel-build/arch/arm64/boot/dts/qcom/sm8550-oneplus-salami.dtb
+SUMS
+)
+git -C "$ref" archive f0dde104e823232dd484c0087749482767492068 tools | tar -x -C "$out"
+patch --batch --forward -p1 -d "$out" < "$repo/patches/probe-image-only.patch"
+git -C "$tools/mkbootimg" archive --prefix=mkbootimg/ 954bc3ead5e679005fddf3484d247f2557b3c2c9 | tar -x -C "$out/tools"
+git -C "$tools/avb" archive --prefix=avb/ c92ce4cb9a1b6d20a1bc11b7e5864af9f78615bb avbtool.py | tar -x -C "$out/tools"
+(cd "$out/tools"; sha256sum --strict -c - <<'SUMS'
+8d6fac990f2d73766fd60f74fcd506ed9783f8c1752ed61fe19a8e07263ec48a  package-kernel.sh
+37d84b3d162e0bc62e36c1f4e1c63c85ea0caa9f29be023eb2f8efe006ad948c  mkbootimg/mkbootimg.py
+14dc8d6ec533f551ec05ffd9a986ced0fd1290a201f62c91dad329dd51dfe3ed  avb/avbtool.py
+SUMS
+)
+# Use separate private overlays: the modules were built at the original
+# absolute paths while the final Image was relinked at the userdata paths.
+unshare --mount --propagation private bash -eu -o pipefail -s -- "$work" "$base" "$repo" "$out" <<'BUILD'
+work=$1 base=$2 repo=$3 out=$4
+export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BUILD_USER=root
+KBUILD_BUILD_HOST=$(cat "$base/build-host")
+[[ $KBUILD_BUILD_HOST =~ ^[a-zA-Z0-9.-]+$ ]]
+export KBUILD_BUILD_HOST
+unset KBUILD_BUILD_TIMESTAMP KBUILD_BUILD_VERSION
+export MKBOOTIMG=$out/tools/mkbootimg/mkbootimg.py AVBTOOL=$out/tools/avb/avbtool.py
+src=$work/kernel
+obj=$work/kernel-build
+dtb=arch/arm64/boot/dts/qcom/sm8550-oneplus-salami.dtb
+mount --bind "$out/view" "$work"
+mount --bind "$base/work/initramfs" "$work/initramfs"
+mount -o remount,bind,ro "$work/initramfs"
+mount --bind "$out/tmp" /tmp
+overlay() {
+    local name
+    for name in kernel kernel-build; do
+        mkdir "$out/$1-$name-"{upper,work}
+        mount -t overlay overlay \
+            -o "lowerdir=$base/work/$name,upperdir=$out/$1-$name-upper,workdir=$out/$1-$name-work" "$work/$name"
+    done
+}
+apply() {
+    local patch
+    for patch in "$@"; do git -C "$src" apply "$repo/patches/$patch.patch"; done
+}
+overlay modules
+[[ $(git -C "$src" rev-parse HEAD^{tree}) == 96b2b129a6d82954c843d89fb82fee214516cb0b ]]
+git -C "$src" diff --binary --abbrev=9 HEAD > "$out/base.patch"
+(cd "$out"; echo '0f954f11cf27723c44ce7b6f93ac9ddc1724d32b8a23fcfd707624a54614b342  base.patch' | sha256sum -c -)
+# Keep the interconnect changes. Only undo the previous MDSS implementation.
+for patch in salami-mdss-probe-resume salami-mdss-icc-errors salami-mdss-runtime-hold; do
+    git -C "$src" apply --reverse --include=drivers/gpu/drm/msm/msm_mdss.c "$repo/patches/$patch.patch"
+done
+apply salami-mdss-dsi-boot-fix salami-iris-icc-confirmed-vote
+git -C "$src" diff --binary --abbrev=9 HEAD > "$out/modules.patch"
+(cd "$out"; echo '0defb6a5bda34c1ed4ae897461b8b2c3d2be2e4cff7c48c0a5e4a6289f50f3b9  modules.patch' | sha256sum -c -)
+make -C "$src" O="$obj" ARCH=arm64 LOCALVERSION= -j"${JOBS:-8}" modules
+cmp "$base/work/kernel-build/Module.symvers" "$obj/Module.symvers"
+for mod in drivers/gpu/drm/msm/msm.ko drivers/media/platform/qcom/iris/qcom-iris.ko; do
+    aarch64-linux-gnu-strip --strip-debug -o "$out/modules/${mod##*/}" "$obj/$mod"
+done
+umount "$obj" "$src"
+overlay image
+cpio=/tmp/salami-userdata-boot.CFPRLg/userdata.cpio
+install -D -m 0400 "$base/stock.cpio" "$cpio"
+mkdir /tmp/salami-userdata-boot.CFPRLg/obj
+mount --move "$obj" /tmp/salami-userdata-boot.CFPRLg/obj
+obj=/tmp/salami-userdata-boot.CFPRLg/obj
+cp "$base/installed.config" "$obj/.config"
+export KBUILD_BUILD_TIMESTAMP='Thu Dec 10 14:33:41 CST 2026' KBUILD_BUILD_VERSION=4
+# Retain the original blank weak version string and dated final string.
+printf '%s\n' 'init/utsversion-tmp.h: private KBUILD_BUILD_VERSION :=' \
+    'init/utsversion-tmp.h: private KBUILD_BUILD_TIMESTAMP :=' > "$out/weak.mk"
+link_boot() {
+    MAKEFILES="$out/weak.mk" make -C "$src" O="$obj" ARCH=arm64 LOCALVERSION= \
+        -j"${JOBS:-8}" Image qcom/sm8550-oneplus-salami.dtb
+    gzip -dc "$obj/usr/initramfs_inc_data" | cmp - "$cpio"
+    cmp "$base/work/kernel-build/$dtb" "$obj/$dtb"
+    awk '$3 == "vmlinux"' "$base/work/kernel-build/Module.symvers" | cmp - "$obj/vmlinux.symvers"
+    cat "$obj/arch/arm64/boot/Image" "$obj/$dtb" > "$obj/Image-dtb"
+    SALAMI_BOOT_ONLY=1 sh "$out/tools/package-kernel.sh" "$src" "$obj" "$out/$1" "$1"
+}
+link_boot baseline
+(cd "$out"; echo '258aa4ad2c94a1ada036c9422b91acc6243639c0ccc3e90c02246b15ef62a18b  baseline/boot.img' | sha256sum -c -)
+apply salami-ufs-boot-guard salami-ufs-runtime-guard salami-rpmh-mm-stall-guard \
+    salami-rpmh-bcm-stall-preflight salami-rpmh-mm-boot-retry salami-mm-boot-continuity
+git -C "$src" add -N -- drivers/base/deferred-probe.h
+git -C "$src" diff --binary --abbrev=9 HEAD > "$out/kernel.patch"
+(cd "$out"; echo 'fb242e7ce736dd9beca71bb4f5227c337ae76bca5359dc57b025784dbcf0a776  kernel.patch' | sha256sum -c -)
+cmdline=$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$/\1/p' "$base/installed.config")
+cmdline+=' ufs_qcom.salami_no_clk_scaling=1 ufs_qcom.salami_no_clk_gating=1'
+cmdline+=' ufs_qcom.salami_no_runtime_pm=1 qcom_rpmh.salami_mm_stall_guard=1'
+cmdline+=' salami_rpmh_mm_diag=1 qcom_rpmh.salami_mm_late_probe_retry=1 icc_bcm_voter.salami_mm_boot_floor=1'
+"$src/scripts/config" --file "$obj/.config" --set-str CMDLINE "$cmdline"
+v3=$repo/config/phb110-iris-v3
+python3 "$repo/scripts/prepare-salami-mm-boot.py" "$v3" "$out/modules" "$obj/.config" "$out/handoff"
+sh -n "$out/handoff"
+python3 "$repo/scripts/phb110-initramfs.py" assemble "$base/stock.cpio" "$out/modules" "$out/handoff" "$out/fixed.cpio"
+install -m 0400 "$out/fixed.cpio" "$cpio"
+link_boot repaired
+(cd "$out/repaired"; sha256sum --strict -c - <<'SUMS'
+642194e76141b0d49d696bd4f4acef56718d575f36fdf14d2edb83bfa4e03349  kernel.config
+cf08fba56d73bfd83775a9b5024257a1fdabde0c12818faf3844eca1898d2071  boot.img
+SUMS
+)
+BUILD
+cd "$out"
+sha256sum base.patch modules.patch kernel.patch modules/*.ko fixed.cpio handoff repaired/{kernel.config,boot.img} > SHA256SUMS
+echo "Verified installed boot_a image: $out/repaired/boot.img"

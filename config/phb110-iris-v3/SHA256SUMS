@@ -1,0 +1,9 @@
+7b28ef1e131c8fd37df1d2332f88187dd6260393adb01f6cb7e958c0abfef1d4  etc/systemd/system/salami-iris-boot.service
+701df6190fda64c4140d2432593a461bd8d3d975887943618a66400adf2a76a9  etc/systemd/system/user@100.service.d/99-salami-iris.conf
+319deca4c24b615a06551b4214a0bc92224397115e20b1ea0636ba5071e513fd  etc/systemd/user/wireplumber.service.d/99-salami-iris.conf
+2a96b0f30951ce81268d4ff3928138e67d0e193eb771db6b66b9730f950ba50e  usr/local/lib/salami-iris-boot/60-persistent-v4l.rules
+b1a8793fb3fdd6590d08fbc589049d75b62a37099a1e038b4607551cf8133427  usr/local/lib/salami-iris-boot/cameras.conf
+5ceacbba15cf5def0c8bddf3975fb0e748592fee8ba443ab1ee227c5bb952286  usr/local/lib/salami-iris-boot/greeter.env
+bf6adfa662a86ad2d95cbdbef20c4aaa988cc0f67d104c285a404de2e1ece615  usr/local/lib/salami-iris-boot/identify
+ac68357642530682cb8058ea72f36f348495750056a294b6d4ecdc2baa2b24f6  usr/local/lib/salami-iris-boot/stage
+2d48decc3473dbbd08281303d525cd1ba9e75666f33b56898f38e28662f3d0a8  usr/local/lib/salami-iris-boot/wireplumber.env

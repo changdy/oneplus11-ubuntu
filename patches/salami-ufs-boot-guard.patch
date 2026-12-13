@@ -1,0 +1,51 @@
+Subject: [TRIAL PATCH] scsi: ufs: qcom: guard Salami boot clock transitions
+
+Two PHB110 boot traces show stalled RPMh votes holding the ICC lock.
+One UFS clock-scaling path waits for that lock with SCSI requests
+quiesced. The other waits in the UFS clock gate work, and new I/O
+cannot complete the pending clock transition.
+
+Add independent default-off options to leave clock scaling and clock
+gating uninitialized on the Salami SM8550 controller. Keep the initial
+link negotiation, hardware bandwidth votes, runtime and system PM,
+and error recovery.
+
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -28,6 +28,14 @@
+ #include "ufshcd-pltfrm.h"
+ #include "ufs-qcom.h"
+ 
++static bool salami_no_clk_scaling;
++module_param(salami_no_clk_scaling, bool, 0444);
++MODULE_PARM_DESC(salami_no_clk_scaling, "Disable UFS devfreq on OnePlus Salami");
++
++static bool salami_no_clk_gating;
++module_param(salami_no_clk_gating, bool, 0444);
++MODULE_PARM_DESC(salami_no_clk_gating, "Disable UFS clock gating on OnePlus Salami");
++
+ #define MCQ_QCFGPTR_MASK	GENMASK(7, 0)
+ #define MCQ_QCFGPTR_UNIT	0x200
+ #define MCQ_SQATTR_OFFSET(c) \
+@@ -1439,8 +1447,18 @@ static void ufs_qcom_set_caps(struct ufs_hba *hba)
+ {
+ 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
++	bool salami = of_machine_is_compatible("oneplus,salami") &&
++		      of_device_is_compatible(hba->dev->of_node, "qcom,sm8550-ufshc");
+ 
+-	hba->caps |= UFSHCD_CAP_CLK_GATING | UFSHCD_CAP_HIBERN8_WITH_CLK_GATING;
+-	hba->caps |= UFSHCD_CAP_CLK_SCALING | UFSHCD_CAP_WB_WITH_CLK_SCALING;
++	if (salami && salami_no_clk_gating)
++		dev_info(hba->dev, "Salami trial: UFS clock gating disabled\n");
++	else
++		hba->caps |= UFSHCD_CAP_CLK_GATING | UFSHCD_CAP_HIBERN8_WITH_CLK_GATING;
++
++	if (salami && salami_no_clk_scaling)
++		dev_info(hba->dev, "Salami trial: UFS devfreq disabled\n");
++	else
++		hba->caps |= UFSHCD_CAP_CLK_SCALING | UFSHCD_CAP_WB_WITH_CLK_SCALING;
++
+ 	hba->caps |= UFSHCD_CAP_AUTO_BKOPS_SUSPEND;
+ 	hba->caps |= UFSHCD_CAP_WB_EN;
+ 	hba->caps |= UFSHCD_CAP_AGGR_POWER_COLLAPSE;

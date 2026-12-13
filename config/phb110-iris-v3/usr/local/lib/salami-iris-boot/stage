@@ -1,0 +1,77 @@
+#!/bin/sh
+# Called once on the installed PHB110 before udev coldplug. Only write to /run.
+set -eu
+umask 022
+export PATH=/usr/bin:/bin
+base=/usr/local/lib/salami-iris-boot
+view=/run/salami-iris-udev
+rules=/run/udev/rules.d
+vendor=60-persistent-v4l.rules
+gpu=/usr/lib/aarch64-linux-gnu/gstreamer-1.0
+
+skip() {
+    echo "Salami Iris skipped, keeping the distribution defaults ($1)"
+    exit 0
+}
+grep -q ' /run tmpfs ' /proc/mounts || skip runtime
+read -r release < /proc/sys/kernel/osrelease
+test "$release" = 7.3.5-salami-phosh-adsp-rpmh-trial || skip release
+printf 'oneplus,salami\000qcom,sm8550\000' | cmp -s - /sys/firmware/devicetree/base/compatible || skip model
+printf 'oplusboot.prjname=22811\000' | cmp -s - /sys/firmware/devicetree/base/chosen/fdt-handoff/stock-bootargs || skip project
+for dir in /etc/udev/rules.d /usr/local/lib/udev/rules.d "$rules"; do
+    test ! -e "$dir/$vendor" && test ! -L "$dir/$vendor" || skip custom-rule
+done
+test ! -e "$view" && test ! -L "$view" || skip already-staged
+grep -q '^_greetd:[^:]*:100:[^:]*:[^:]*:/var/lib/greetd:' /etc/passwd || skip greeter
+# Cold boot is CPU constrained. Check all hashes with one process, before
+# publishing anything. Keep regular-file and symlink checks in the shell.
+for input in /sys/kernel/notes /usr/lib/udev/rules.d/60-persistent-v4l.rules /usr/lib/udev/v4l_id /usr/lib/modules/7.3.5-salami-phosh-adsp-rpmh-trial/kernel/drivers/media/platform/qcom/iris/qcom-iris.ko /usr/bin/wireplumber /usr/lib/systemd/user/wireplumber.service /usr/share/wireplumber/wireplumber.conf /usr/share/wireplumber/scripts/monitors/v4l2/create-device.lua /usr/lib/aarch64-linux-gnu/spa-0.2/v4l2/libspa-v4l2.so /etc/greetd/phrog.toml /usr/lib/systemd/system/user@.service /usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstvideo4linux2.so /usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner /usr/local/lib/salami-iris-boot/60-persistent-v4l.rules /usr/local/lib/salami-iris-boot/identify /usr/local/lib/salami-iris-boot/cameras.conf /usr/local/lib/salami-iris-boot/wireplumber.env /usr/local/lib/salami-iris-boot/greeter.env; do
+    test -f "$input" && test ! -L "$input" || skip "$input"
+done
+sha256sum --quiet --strict -c - <<'SALAMI_INPUTS' || skip checksums
+07fb51531d69b648977993ff4773580f2023714751915d3470815920404f65d3  /sys/kernel/notes
+d5a6c72c7c3a50e251f74c15672a47f63674aa12eda64086a7daffa49c4c55f8  /usr/lib/udev/rules.d/60-persistent-v4l.rules
+40796ee432632840b77c592c64f1c2fc9d4f961bc4072b95056b405edebc60bf  /usr/lib/udev/v4l_id
+74696e0d25f17466517da183bd96b29c14a9ce78480843b8b7d4462647693116  /usr/lib/modules/7.3.5-salami-phosh-adsp-rpmh-trial/kernel/drivers/media/platform/qcom/iris/qcom-iris.ko
+62a01dd422e4556f6502babadc71fdb408ae5d3ae6b14375c09642e2715cdf40  /usr/bin/wireplumber
+30d32b5ec8de2af65d60016dba5b8d6633704e4a969576bb1622ea4dc0b5a056  /usr/lib/systemd/user/wireplumber.service
+f031e5ddb6058609948c1d896c96f94b8959df96a00c89d688f11a0ff583b590  /usr/share/wireplumber/wireplumber.conf
+454921be4bde96c08be0fc8befb6713d94f4eda17c13ce905c77e907fef77d82  /usr/share/wireplumber/scripts/monitors/v4l2/create-device.lua
+4e617bc37c09baf0fe42e715c738986451acd74f477e277e05ec642ee06d6c24  /usr/lib/aarch64-linux-gnu/spa-0.2/v4l2/libspa-v4l2.so
+1942f3083619033af02aea945708f6a27f0ebfbe1cedfb4a44e51cafd0183a4e  /etc/greetd/phrog.toml
+3e64dd11e1f9f5b39e31b689adecebf6f2e79153d271acd4c55172002e468236  /usr/lib/systemd/system/user@.service
+96a29d0c2f0d6a8462f9c6852772ea7b3243d18c8a0e6dddcb489a702ce8f29f  /usr/lib/aarch64-linux-gnu/gstreamer-1.0/libgstvideo4linux2.so
+2855f46b406b1a7dd7b5bfa1fe99ab4c97ae797f624485a5b5605d77dc7dce6c  /usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner
+2a96b0f30951ce81268d4ff3928138e67d0e193eb771db6b66b9730f950ba50e  /usr/local/lib/salami-iris-boot/60-persistent-v4l.rules
+bf6adfa662a86ad2d95cbdbef20c4aaa988cc0f67d104c285a404de2e1ece615  /usr/local/lib/salami-iris-boot/identify
+b1a8793fb3fdd6590d08fbc589049d75b62a37099a1e038b4607551cf8133427  /usr/local/lib/salami-iris-boot/cameras.conf
+2d48decc3473dbbd08281303d525cd1ba9e75666f33b56898f38e28662f3d0a8  /usr/local/lib/salami-iris-boot/wireplumber.env
+5ceacbba15cf5def0c8bddf3975fb0e748592fee8ba443ab1ee227c5bb952286  /usr/local/lib/salami-iris-boot/greeter.env
+SALAMI_INPUTS
+
+mkdir -p "$rules" "$view/conf/wireplumber/wireplumber.conf.d" "$view/gst"
+install -m 0755 "$base/identify" "$view/identify"
+read -r boot_id < /proc/sys/kernel/random/boot_id
+printf '%s\n' "$boot_id" > "$view/boot-id"
+# Publish the rule once the helper is ready, before building the plugin view.
+install -m 0644 "$base/$vendor" "$view/rule.tmp"
+ln "$view/rule.tmp" "$rules/$vendor"
+rm "$view/rule.tmp"
+echo 'Salami Iris udev rule ready'
+install -m 0644 "$base/cameras.conf" "$view/conf/wireplumber/wireplumber.conf.d/99-salami-iris.conf"
+set --
+for plugin in "$gpu"/*; do
+    test -f "$plugin" || skip plugin-layout
+    case "${plugin##*/}" in
+        libgstvideo4linux2.so) continue ;;
+        *.so) set -- "$@" "$plugin" ;;
+        *) skip plugin-layout ;;
+    esac
+done
+# One process for the whole directory to keep the coldplug delay bounded.
+ln -s -t "$view/gst" -- "$@"
+test -f "$view/gst/libgstcoreelements.so" && test -f "$view/gst/libgstaudioconvert.so" || skip missing-plugins
+
+# The optional environment files are absent on other kernels.
+install -m 0644 "$base/wireplumber.env" "$base/greeter.env" "$view/"
+echo 'Salami Iris ready for this boot, V4L2, WirePlumber and greeter'

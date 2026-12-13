@@ -12,7 +12,9 @@ ssh -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=bui
 
 同一局域网内也可通过 Wi-Fi SSH。先从 USB SSH 用 `ip -4 -o addr show dev wlp1s0 scope global` 查看手机当前地址，再把连接地址改为该 Wi-Fi 地址，同时加 `-o HostKeyAlias=192.168.77.2` 校验原主机公钥。当前手机的熄屏策略保留背光超时，关闭自动挂起和 Wi-Fi 省电。内置安装上可用 `sudo bash scripts/keep-wifi-on-screen-off.sh wlp1s0` 复现。
 
-在同一台 PHB110 上重刷并恢复 2026 年 12 月 11 日的内置 Ubuntu 时，从[当前恢复基线](docs/reflash-2026-12-11.md)开始。该基线配对了真机回读的 A 槽启动镜像与加密的 Ubuntu 根文件系统。
+**重建当前手机的 `boot_a`** 请按 [12 月 13 日内置启动修复版](docs/boot-a-2026-12-13.md)操作。该流程使用旧版镜像中的固件和配置，从源码编译内核、显示与视频驱动，最后对照真机回读的整分区 SHA-256。下方的通用 `phosh` 构建用于外置系统。
+
+恢复 12 月 11 日的旧系统时，请使用[当日配套的启动镜像与加密根归档](docs/reflash-2026-12-11.md)。旧根归档缺少现机启动时校验的 Iris v3 配置。
 
 将手机用作服务器时，可按需安装运维工具、Python 虚拟环境、Docker Engine 和插件。安装方法、真机验证及容器联网限制见[服务器环境](docs/server.md)。
 

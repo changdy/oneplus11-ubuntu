@@ -1,0 +1,37 @@
+diff --git a/drivers/media/platform/qcom/iris/iris_resources.c b/drivers/media/platform/qcom/iris/iris_resources.c
+index 2c4d34c7b..d189bae35 100644
+--- a/drivers/media/platform/qcom/iris/iris_resources.c
++++ b/drivers/media/platform/qcom/iris/iris_resources.c
+@@ -20,7 +20,8 @@ int iris_set_icc_bw(struct iris_core *core, unsigned long icc_bw)
+ {
+ 	unsigned long bw_kbps = 0, bw_prev = 0;
+ 	const struct icc_info *icc_tbl;
+-	int ret = 0, i;
++	u32 old_avg;
++	int ret, i;
+ 
+ 	icc_tbl = core->iris_platform_data->icc_tbl;
+ 
+@@ -33,12 +34,20 @@ int iris_set_icc_bw(struct iris_core *core, unsigned long icc_bw)
+ 					  icc_tbl[i].bw_min_kbps, icc_tbl[i].bw_max_kbps);
+ 
+ 			if (abs(bw_kbps - bw_prev) < BW_THRESHOLD && bw_prev)
+-				return ret;
++				return 0;
+ 
++			old_avg = core->icc_tbl[i].avg_bw;
+ 			core->icc_tbl[i].avg_bw = bw_kbps;
++			ret = icc_bulk_set_bw(core->icc_count, core->icc_tbl);
++			if (ret) {
++				core->icc_tbl[i].avg_bw = old_avg;
++				/* A failed bulk vote can leave paths partially updated. */
++				core->power.icc_bw = 0;
++				return ret;
++			}
+ 
+ 			core->power.icc_bw = bw_kbps;
+-			break;
++			return 0;
+ 		}
+ 	}
+ 

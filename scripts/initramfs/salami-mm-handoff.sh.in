@@ -1,0 +1,59 @@
+# Only for the paired MM boot image on the verified PHB110 installation.
+# Validate before enabling disk writes, and again after ext4 journal replay.
+mm_run=/run/salami-boot-modules
+mm_units=/newroot/etc/systemd/system
+mm_service=salami-iris-boot.service
+mm_drivers=/newroot/usr/lib/modules/7.3.5-salami-phosh-adsp-rpmh-trial/kernel/drivers
+mm_display=$mm_drivers/gpu/drm/msm/msm.ko
+mm_video=$mm_drivers/media/platform/qcom/iris/qcom-iris.ko
+mm_check() {
+    [ -f "$1" ] && [ ! -L "$1" ] && [ "$(readlink -f "$1")" = "$1" ] &&
+        mm_sum=$(sha256sum "$1") && [ "${mm_sum%% *}" = "$2" ]
+}
+mm_originals() {
+    [ ! -e /sys/module/msm ] && [ ! -e /sys/module/qcom_iris ] &&
+        [ "$(readlink "$mm_units/sysinit.target.wants/$mm_service")" = "../$mm_service" ] &&
+        [ ! -e "$mm_units/$mm_service.d" ] &&
+        [ ! -L "$mm_units/$mm_service.d" ] &&
+        mm_check "$mm_display" 2042adce8b33e9831b08307df9dec287179497aa7a54f575d6bf374c5ec41eda &&
+        mm_check "$mm_video" 74696e0d25f17466517da183bd96b29c14a9ce78480843b8b7d4462647693116 &&
+        __V3_CHECKS__
+}
+mm_prepare() {
+    grep -q ' /run tmpfs ' /proc/mounts || return 1
+    mm_check /proc/cmdline __CMDLINE_SHA__ || return 1
+    mkdir -m 0700 "$mm_run" || return 1
+    cp /etc/boot-msm.ko "$mm_run/msm.ko" || return 1
+    cp /etc/boot-qcom-iris.ko "$mm_run/qcom-iris.ko" || return 1
+    mm_check "$mm_run/msm.ko" __MSM_SHA__ || return 1
+    mm_check "$mm_run/qcom-iris.ko" __IRIS_SHA__ || return 1
+    cat > "$mm_run/iris-stage" <<'SALAMI_MM_STAGE' || return 1
+__STAGE__
+SALAMI_MM_STAGE
+    mm_check "$mm_run/iris-stage" __STAGE_SHA__ || return 1
+    mm_drop=/run/systemd/system/$mm_service.d
+    mkdir -p "$mm_drop" || return 1
+    # Use the existing unit's ordering, timeout and exactly one invocation.
+    printf '%s\n' '[Service]' 'ExecStart=' "ExecStart=/bin/sh $mm_run/iris-stage" \
+        > "$mm_drop/90-mm-boot.conf" || return 1
+}
+mm_bind() {
+    mount -o bind "$1" "$2" || return 1
+    mount -o bind,remount,ro "$1" "$2" &&
+        grep -Fq " $2 tmpfs ro," /proc/mounts && mm_check "$2" "$3"
+}
+mm_originals && mm_prepare || diagnostics "REJECT MM boot inputs or installed Iris v3"
+# __REMOUNT__
+if mm_originals &&
+    mm_bind "$mm_run/msm.ko" "$mm_display" __MSM_SHA__ &&
+    mm_bind "$mm_run/qcom-iris.ko" "$mm_video" __IRIS_SHA__; then
+    report "MM pair active, read-only module views from tmpfs, single Iris v3 stage"
+else
+    for mm_dest in "$mm_video" "$mm_display"; do
+        if grep -Fq " $mm_dest " /proc/mounts; then
+            umount "$mm_dest" || diagnostics "REJECT partial MM view"
+        fi
+    done
+    umount /newroot || diagnostics "REJECT MM root unmount"
+    diagnostics "REJECT MM boot handoff"
+fi

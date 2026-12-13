@@ -1,0 +1,113 @@
+diff --git a/drivers/interconnect/qcom/bcm-voter.c b/drivers/interconnect/qcom/bcm-voter.c
+index a2d437a05..1888df1f4 100644
+--- a/drivers/interconnect/qcom/bcm-voter.c
++++ b/drivers/interconnect/qcom/bcm-voter.c
+@@ -153,9 +153,9 @@ static inline void tcs_cmd_gen(struct tcs_cmd *cmd, u64 vote_x, u64 vote_y,
+ 	cmd->wait = wait;
+ }
+ 
+-static void tcs_list_gen(struct bcm_voter *voter, int bucket,
+-			 struct tcs_cmd tcs_list[MAX_VCD],
+-			 int n[MAX_VCD + 1])
++static size_t tcs_list_gen(struct bcm_voter *voter, int bucket,
++			   struct tcs_cmd tcs_list[MAX_VCD],
++			   int n[MAX_VCD + 1])
+ {
+ 	struct list_head *bcm_list = &voter->commit_list;
+ 	struct qcom_icc_bcm *bcm;
+@@ -193,6 +193,8 @@ static void tcs_list_gen(struct bcm_voter *voter, int bucket,
+ 			batch++;
+ 		}
+ 	}
++
++	return idx;
+ }
+ 
+ /**
+@@ -279,6 +281,7 @@ int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
+ 	struct qcom_icc_bcm *bcm_tmp;
+ 	int commit_idx[MAX_VCD + 1];
+ 	struct tcs_cmd cmds[MAX_BCMS];
++	size_t num_cmds;
+ 	int ret = 0;
+ 
+ 	if (!voter)
+@@ -306,10 +309,20 @@ int qcom_icc_bcm_voter_commit(struct bcm_voter *voter)
+ 	 * Construct the command list based on a pre ordered list of BCMs
+ 	 * based on VCD.
+ 	 */
+-	tcs_list_gen(voter, QCOM_ICC_BUCKET_AMC, cmds, commit_idx);
++	num_cmds = tcs_list_gen(voter, QCOM_ICC_BUCKET_AMC, cmds, commit_idx);
+ 	if (!commit_idx[0])
+ 		goto out;
+ 
++	/*
++	 * RPMh has already reported the stalled transfer. Reject the
++	 * overlapping batch before discarding cached sleep and wake votes.
++	 * RPMh checks again when submitting the new request.
++	 */
++	if (rpmh_active_batch_stalled(voter->dev, cmds, num_cmds)) {
++		ret = -ETIMEDOUT;
++		goto out;
++	}
++
+ 	rpmh_invalidate(voter->dev);
+ 
+ 	ret = rpmh_write_batch(voter->dev, RPMH_ACTIVE_ONLY_STATE,
+diff --git a/drivers/soc/qcom/rpmh.c b/drivers/soc/qcom/rpmh.c
+index 8bfd0dc0e..d78121da8 100644
+--- a/drivers/soc/qcom/rpmh.c
++++ b/drivers/soc/qcom/rpmh.c
+@@ -390,6 +390,28 @@ static int flush_batch(struct rpmh_ctrlr *ctrlr)
+ 	return ret;
+ }
+ 
++/**
++ * rpmh_active_batch_stalled() - Test an active batch for a known stalled vote.
++ * @dev: The device making the request.
++ * @cmds: Commands across all chunks in the batch.
++ * @count: Total number of commands.
++ *
++ * Report a conflict before the caller changes its sleep and wake caches.
++ * rpmh_write_batch() rechecks admission when the caller submits the batch.
++ *
++ * Return: true if a tracked in-flight stall overlaps the batch.
++ */
++bool rpmh_active_batch_stalled(const struct device *dev,
++			       const struct tcs_cmd *cmds, size_t count)
++{
++	struct rsc_drv *drv = ctrlr_to_drv(get_rpmh_ctrlr(dev));
++
++	return rpmh_rsc_batch_stalled(drv, cmds, count);
++}
++#if IS_MODULE(CONFIG_INTERCONNECT_QCOM_BCM_VOTER)
++EXPORT_SYMBOL_GPL(rpmh_active_batch_stalled);
++#endif
++
+ static int rpmh_write_batch_active(const struct device *dev,
+ 				   const struct tcs_cmd *cmds, u32 *n,
+ 				   int count)
+diff --git a/include/soc/qcom/rpmh.h b/include/soc/qcom/rpmh.h
+index 14ecbf242..54b0d1c17 100644
+--- a/include/soc/qcom/rpmh.h
++++ b/include/soc/qcom/rpmh.h
+@@ -22,6 +22,8 @@ int rpmh_write_async(const struct device *dev, enum rpmh_state state,
+ int rpmh_write_batch(const struct device *dev, enum rpmh_state state,
+ 		     const struct tcs_cmd *cmd, u32 *n);
+ 
++bool rpmh_active_batch_stalled(const struct device *dev,
++			       const struct tcs_cmd *cmds, size_t count);
+ void rpmh_invalidate(const struct device *dev);
+ 
+ #else
+@@ -43,6 +45,10 @@ static inline int rpmh_write_batch(const struct device *dev,
+ 				   const struct tcs_cmd *cmd, u32 *n)
+ { return -ENODEV; }
+ 
++static inline bool rpmh_active_batch_stalled(const struct device *dev,
++					     const struct tcs_cmd *cmds, size_t count)
++{ return false; }
++
+ static inline void rpmh_invalidate(const struct device *dev)
+ {
+ }
