@@ -2,7 +2,7 @@
 """Exercise G/H from MDSS to BCM with one simulated stalled TCS, ARM64/QEMU.
 
 Arguments: pristine kernel, PHB110 command-db dump, G and H rebuild directories,
-G failure log. CPU is a synthetic client of the actual SM8550 path. Neither
+G failure log, optional I rebuild. CPU is a synthetic client of the actual SM8550 path. Neither
 hardware completions, timing, nor voltage domains can be verified here.
 """
 from pathlib import Path
@@ -63,14 +63,27 @@ def generate(td, kernel, pkg, label, db, log):
         for (unsigned j=0; j<n; j++)
             printf("%05x=%08x/%d\n", cmd[j].addr,cmd[j].data,cmd[j].wait);
     """)
+    if label == "I":
+        core = (pkg / "image-kernel-upper/drivers/pmdomain/core.c").read_text()
+        resume = fn(core, "genpd_runtime_resume")
+        assert resume.index("genpd_unlock(genpd)") < resume.index("genpd_start_dev(") < resume.index(
+            "salami_mm0_domain_resume(genpd, dev)") < resume.index("goto err_stop")
+        assert "salami_mm0_domain_resume" not in fn(core, "genpd_runtime_suspend")
+        code = code.replace("struct device { void *data; };",
+                            "struct device { void *data; struct {int runtime_status;} power; };")
+        power = (HERE / "test-phb110-mm0-domain.c").read_text()
+        level = (kernel / "include/dt-bindings/power/qcom,rpmhpd.h").read_text()
+        nom = re.search(r"^#define RPMH_REGULATOR_LEVEL_NOM\s+256$", level, re.M)[0]
+        code += nom + "\n" + power.replace("/* GENPD */", fn(core, "salami_mm0_domain_resume"))
     return code + (HERE / "test-phb110-mm0-split.c").read_text()
 
 
 def main():
     if not __debug__:
         raise RuntimeError("Assertions required")
-    kernel, db, g, h, log = (Path(s).resolve() for s in sys.argv[1:])
-    for label, pkg in (("G", g), ("H", h)):
+    kernel, db, g, h, log, *extra = (Path(s).resolve() for s in sys.argv[1:])
+    assert len(extra) <= 1
+    for label, pkg in zip("GHI", (g, h, *extra)):
         with tempfile.TemporaryDirectory() as raw:
             td = Path(raw)
             src = generate(td, kernel, pkg, label, db.read_text(), log.read_text())
@@ -78,7 +91,10 @@ def main():
             sp.run(["aarch64-linux-gnu-gcc", "-O2", "-static", "-std=gnu11", "-Werror",
                     "-Wno-pointer-sign", "-DLAB_" + label, "-x", "c", "-", "-I", td,
                     "-o", exe], input=src, text=True, check=True)
-            for mode in ("normal", "stall", "memory", "peer", "manual", "blocked", "shape", "withdraw"):
+            modes = ["normal", "stall", "memory", "peer", "manual", "blocked", "shape", "withdraw"]
+            if label == "I":
+                modes += ["raise", "drop", "both", "domain"]
+            for mode in modes:
                 print(label, mode, flush=True)
                 result = sp.check_output(["qemu-aarch64-static", exe, mode])
                 if mode == "normal":
@@ -90,7 +106,8 @@ def main():
                     for line in result.decode().splitlines():
                         if line.startswith("PASS"):
                             print(line, flush=True)
-    print("PASS G/H active words, flags and low-power payloads match after normalizing boundaries")
+    print("PASS", "G/H/I" if extra else "G/H",
+          "active words, flags and low-power payloads match after normalizing boundaries")
 
 
 if __name__ == "__main__":

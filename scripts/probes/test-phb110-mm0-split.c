@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Included after test-phb110-mdss-path.c setup by test-phb110-mm0-split.py. */
+#ifdef LAB_I
+#define LAB_H
+#endif
 #ifdef LAB_H
 #define SPLIT 1
 #else
@@ -110,7 +113,13 @@ int main(int argc, char **argv)
         if (memory || stall)
             fail_at = 3 + (stall && split);
         clock_on = read_attempts = 0;
+#ifdef LAB_I
+        if (domain_fault(mode))
+            return 0;
+        ret = domain_resume(split);
+#else
         ret = mdss_runtime_resume(&display);
+#endif
 #ifdef LAB_H
         assert(!v.mm0_cold);
 #endif

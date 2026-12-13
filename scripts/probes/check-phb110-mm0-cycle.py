@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the CN1/MM0 order from PHB110 lab G/H captures, without device access.
+"""Check the CN1/MM0 order from PHB110 lab G/H/I captures, without device access.
 
 A CN1 result is a batch return, not a per-command IRQ. An independent
 display/PM observation is still required for a successful wake.
@@ -100,7 +100,30 @@ def split_resume(rows, vote, end):
     print(f"memory returned={mem.ns} MM0 alone={solo.ns}", flush=True)
 
 
-def recovery(rows, since, split=False):
+def domain_resume(rows, wake, since, registers=None):
+    up = [r for r in rows if r.event == "domain-up"]
+    drop = [r for r in rows if r.event == "domain-drop"]
+    require(len(up) == 1 and up[0].ns < wake.ns and up[0].pid == wake.pid
+            and (up[0].addr, up[0].a, up[0].b, up[0].ret) == (0, 256, 0, 0),
+            "missing NOM request before MM0")
+    acks = [r for r in rows if r.addr == 0x30080 and r.ns < wake.ns]
+    require(acks and acks[-1].event == "irq-rr" and acks[-1].a == 4
+            and acks[-1].b == 0x10101 and since < acks[-1].published
+            <= acks[-1].ns < up[0].ns, "no preceding MMCX 4 completion")
+    if registers is None:
+        regs = [r for r in rows if r.event == "cn1-result" and r.ns > wake.ns]
+        require(regs and len(drop) == 1 and drop[0].pid == wake.pid
+                and (drop[0].a, drop[0].b, drop[0].ret) == (0, 0, 0)
+                and regs[0].ns < drop[0].ns, "domain release missing or early")
+    else:
+        # The first timeout freezes history. Use the post-callback kernel message.
+        require(not drop and registers.count("Salami MM0 domain NOM resume=-110 release=0") == 1
+                and f"prior-ack addr=0x30080 publish_ns={acks[-1].published} " in registers,
+                "unverified domain release or mismatched prior MMCX response")
+    print(f"MMCX 4 ACK preceded MM0 by {wake.ns - acks[-1].ns} ns, request released")
+
+
+def recovery(rows, since, split=False, domain=False):
     recent = [r for r in rows if r.ns > since]
     votes = [r for r in recent if r.event == "vote" and r.addr == MM0]
     regs = [r for r in recent if r.event == "cn1-result"]
@@ -115,20 +138,22 @@ def recovery(rows, since, split=False):
         split_resume(recent, vote, ack.published)
     validate_register(reg, REG)
     require(reg.pid == vote.pid and reg.ns > done, "CN1 restored before MM0 completion")
+    if domain:
+        domain_resume(recent, vote, since)
     print(f"MM0 on={vote.ns} ack_ns={delay} done={done} CN1 on={reg.ns}", flush=True)
 
 
-def verify(before, after, split=False):
+def verify(before, after, split=False, domain=False):
     start = baseline(before, split)
     require(before == after[:len(before)], "history lost or different boot")
     votes = [i for i, r in enumerate(after) if r.ns > start and r.event == "vote"
              and r.addr == MM0]
     require(len(votes) >= 2, "missing withdrawal or wake")
     end = withdrawal(after[:votes[1]], start, split)
-    recovery(after, end, split)
+    recovery(after, end, split, domain)
 
 
-def verify_timeout(before, snapshot, registers, split=False):
+def verify_timeout(before, snapshot, registers, split=False, domain=False):
     """Require a completed withdrawal followed by the specific missing MM0 response."""
     header, columns, *lines = snapshot.splitlines()
     require(header == f"frozen=1 count={len(lines)}" and lines, "not a frozen capture")
@@ -166,6 +191,8 @@ def verify_timeout(before, snapshot, registers, split=False):
     ack = next(r for r in rows if r.ns > start and r.addr == MM0 and r.event == "irq-rr")
     require(f"prior-ack addr=0x50030 publish_ns={ack.published} " in registers,
             "register log not linked to this withdrawal")
+    if domain:
+        domain_resume([r for r in rows if r.ns > end], wake, end, registers)
     print(f"REPRODUCED MM0 timeout idle_ns={wake.ns - end} "
           f"wait_ns={int(terminal[0]) - wake.ns} ret=-110")
 
@@ -175,12 +202,14 @@ if __name__ == "__main__":
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--split", action="store_true", help="require H markers and solo MM0")
+    parser.add_argument("--domain", action="store_true", help="require I sequencing including split")
     parser.add_argument("--expect-timeout", type=Path, metavar="REGISTERS",
                         help="verify a failed wake against its RPMh register dump")
     args = parser.parse_args()
     before = history(args.before.read_text())
     if args.expect_timeout:
-        verify_timeout(before, args.after.read_text(), args.expect_timeout.read_text(), args.split)
+        verify_timeout(before, args.after.read_text(), args.expect_timeout.read_text(),
+                       args.split or args.domain, args.domain)
     else:
-        verify(before, history(args.after.read_text()), args.split)
+        verify(before, history(args.after.read_text()), args.split or args.domain, args.domain)
         print("PASS CN1/MM0 batch order and full MM0 withdrawal/reacquisition")
