@@ -1,0 +1,13 @@
+--- a/drivers/interconnect/qcom/bcm-voter.c
++++ b/drivers/interconnect/qcom/bcm-voter.c
+@@ -520,7 +520,9 @@
+ 	 * Do not apply that peak to the shared DDR path. No clocks or
+ 	 * register access until both this and the original vote complete.
+ 	 */
+-	tcs_cmd_gen(&first, 0, bcm_div(2500000ULL * 2 * 1000, 1670000),
++	/* Lab L: change only the transient X field to its smallest nonzero
++	 * value. No minimum during suspend or in the steady-state vote. */
++	tcs_cmd_gen(&first, 1, bcm_div(2500000ULL * 2 * 1000, 1670000),
+ 		    cmds[3].addr, true, true);
+ 	salami_mm_note("mm0-peak", first.addr, first.data, 1, 0, 0);
+ 	ret = rpmh_write_batch(voter->dev, RPMH_ACTIVE_ONLY_STATE, &first, sizes);

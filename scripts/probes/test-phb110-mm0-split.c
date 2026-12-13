@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Included after test-phb110-mdss-path.c setup by test-phb110-mm0-split.py. */
+#ifdef LAB_L
+#define LAB_J
+#define PEAK_DATA 0x60004bb2
+#else
+#define PEAK_DATA 0x60000bb2
+#endif
 #ifdef LAB_K
 #define LAB_I
 #define LAB_J
@@ -67,7 +73,7 @@ static void shapes(void)
     assert(!salami_mm0_restore(&v, captured) && active_writes == 2 + PEAK);
     assert(sent[0].count == 4 && sent[1].count == 1);
     if (PEAK)
-        assert(find(1, MM0).data == 0x60000bb2 && find(1, MM0).wait);
+        assert(find(1, MM0).data == PEAK_DATA && find(1, MM0).wait);
     for (int i = 0; i < 5; i++) {
         struct tcs_cmd c = find(i == 3 ? 1 + PEAK : 0, captured[i].addr);
         assert(c.data == captured[i].data && c.wait == captured[i].wait);
@@ -151,8 +157,8 @@ int main(int argc, char **argv)
             if (solo)
                 assert(late[0].addr == MM0);
             if (solo && PEAK) {
-                assert(late[0].data == (settle ? 0x600001df : 0x60000bb2));
-                assert(mm0_wire == (settle ? 0x60000bb2 : 0x40000000));
+                assert(late[0].data == (settle ? 0x600001df : PEAK_DATA));
+                assert(mm0_wire == (settle ? PEAK_DATA : 0x40000000));
             }
             if (memory && split)
                 for (int j = 0; j < late_count; j++)
@@ -168,7 +174,7 @@ int main(int argc, char **argv)
         assert(find(2 + offset, MM0).data == 0x600001df && find(2 + offset, MM0).wait);
         assert(find(3 + offset, CN1).data == 0x6000006b);
         if (PEAK && split) {
-            assert(find(3, MM0).data == 0x60000bb2 && sent[4].count == 1);
+            assert(find(3, MM0).data == PEAK_DATA && sent[4].count == 1);
             assert(mm0_wire == 0x600001df);
         }
         assert(sent[2].count == (split ? 4 : 5));

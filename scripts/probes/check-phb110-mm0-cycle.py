@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the CN1/MM0 order from PHB110 lab G/H/I/J/K captures, without device access.
+"""Check the CN1/MM0 order from PHB110 lab G/H/I/J/K/L captures, without device access.
 
 A CN1 result is a batch return, not a per-command IRQ. An independent
 display/PM observation is still required for a successful wake.
@@ -124,16 +124,17 @@ def domain_resume(rows, wake, since, registers=None):
 
 
 PEAK = 0x60000BB2
+AVG_PEAK = 0x60004BB2
 
 
-def peak_resume(rows, vote, end, failure=False, domain=False):
+def peak_resume(rows, vote, end, failure=False, domain=False, word=PEAK):
     markers = [r for r in rows if r.event in ("mem-result", "mm0-peak", "mm0-only")]
     require(any(r.event == "domain-up" for r in rows) == domain, "wrong domain mode")
     require([r.event for r in markers[:2]] == ["mem-result", "mm0-peak"]
             and len(markers) in (2, 3), "missing or repeated peak")
     mem, peak = markers[:2]
     require(vote.ns < mem.ns < peak.ns < end and mem.addr == 0x50000 and mem.a & (1 << 30)
-            and mem.b == 0x60000008 and (peak.addr, peak.a, peak.b) == (MM0, PEAK, 1)
+            and mem.b == 0x60000008 and (peak.addr, peak.a, peak.b) == (MM0, word, 1)
             and mem.pid == peak.pid == vote.pid and mem.source == peak.source == "mdss",
             "wrong peak value or order")
     irqs = [r for r in rows if r.addr == MM0 and r.event.startswith("irq-") and r.ns < end]
@@ -143,13 +144,13 @@ def peak_resume(rows, vote, end, failure=False, domain=False):
     require(markers[2].event == "mm0-only" and len(irqs) == (1 if failure else 2),
             "wrong number of peak and restore responses")
     ack = irqs[0]
-    require(ack.event == "irq-rr" and (ack.a, ack.b) == (PEAK, 0x10101)
+    require(ack.event == "irq-rr" and (ack.a, ack.b) == (word, 0x10101)
             and peak.ns <= ack.published <= ack.ns < markers[2].ns, "wrong peak ACK")
     split_resume(rows, vote, end if failure else irqs[1].published)
     return ack
 
 
-def recovery(rows, since, split=False, domain=False, peak=False):
+def recovery(rows, since, split=False, domain=False, peak=False, word=PEAK):
     recent = [r for r in rows if r.ns > since]
     votes = [r for r in recent if r.event == "vote" and r.addr == MM0]
     regs = [r for r in recent if r.event == "cn1-result"]
@@ -159,7 +160,7 @@ def recovery(rows, since, split=False, domain=False, peak=False):
             and all(r.a == r.b and r.a & (1 << 29) for r in votes), "unexpected resume")
     require(vote.ns - since >= 2_000_000_000, "less than two seconds after withdrawal")
     if peak:
-        first = peak_resume([r for r in recent if r.ns < reg.ns], vote, reg.ns, domain=domain)
+        first = peak_resume([r for r in recent if r.ns < reg.ns], vote, reg.ns, domain=domain, word=word)
         # Validate the second response against the original 400 MB/s vote.
         delay, done = receipt([r for r in rows if r is not first], vote, 0)
     else:
@@ -184,13 +185,13 @@ def continuation(previous, current):
     return previous + current[len(overlap):]
 
 
-def repeat_baseline(rows, domain=False):
-    """A repeat is allowed only after a verified J wake in the same boot."""
+def repeat_baseline(rows, domain=False, word=PEAK):
+    """A repeat is allowed only after a verified peak wake in the same boot."""
     peaks = [r for r in rows if r.event == "mm0-peak"]
     require(peaks, "no preceding peak in history")
     off = [r for r in rows if r.event == "mm0-off"]
     require(off and off[-1].ns < peaks[-1].ns, "last withdrawal was not followed by a peak")
-    recovery(rows, off[-1].ns, split=True, peak=True, domain=domain)
+    recovery(rows, off[-1].ns, split=True, peak=True, domain=domain, word=word)
     require(not any(r.addr == MM1 and r.ns > off[-1].ns for r in rows),
             "unexpected MM1 activity since previous wake")
     vote = [r for r in rows if r.event == "vote" and r.addr == MM0][-1]
@@ -200,30 +201,30 @@ def repeat_baseline(rows, domain=False):
     return rows[-1].ns
 
 
-def verify_repeat(previous, before, after, domain=False):
+def verify_repeat(previous, before, after, domain=False, word=PEAK):
     full = continuation(previous, before)
-    start = repeat_baseline(full, domain)
+    start = repeat_baseline(full, domain, word)
     combined = continuation(full, after)
     votes = [i for i, r in enumerate(combined) if r.ns > start and r.event == "vote"
              and r.addr == MM0]
     require(len(votes) >= 2, "missing repeated withdrawal or wake")
     end = withdrawal(combined[:votes[1]], start, True)
-    recovery(combined, end, split=True, peak=True, domain=domain)
+    recovery(combined, end, split=True, peak=True, domain=domain, word=word)
     require(not any(r.addr == MM1 and r.ns > start for r in combined), "MM1 changed")
     return combined
 
 
-def verify(before, after, split=False, domain=False, peak=False):
+def verify(before, after, split=False, domain=False, peak=False, word=PEAK):
     start = baseline(before, split)
     require(before == after[:len(before)], "history lost or different boot")
     votes = [i for i, r in enumerate(after) if r.ns > start and r.event == "vote"
              and r.addr == MM0]
     require(len(votes) >= 2, "missing withdrawal or wake")
     end = withdrawal(after[:votes[1]], start, split)
-    recovery(after, end, split, domain, peak)
+    recovery(after, end, split, domain, peak, word)
 
 
-def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=False):
+def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=False, word=PEAK):
     """Require a completed withdrawal followed by the specific missing MM0 response."""
     header, columns, *lines = snapshot.splitlines()
     require(header == f"frozen=1 count={len(lines)}" and lines, "not a frozen capture")
@@ -245,7 +246,7 @@ def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=
             and int(terminal[0]) > wake.ns, "wrong resume request")
     prior = None
     if peak:
-        prior = peak_resume([r for r in rows if r.ns > end], wake, int(terminal[0]), True, domain)
+        prior = peak_resume([r for r in rows if r.ns > end], wake, int(terminal[0]), True, domain, word)
     else:
         require(not any(r.addr == MM0 and r.event.startswith("irq-")
                         for r in rows[votes[1]:]), "unexpected MM0 IRQ")
@@ -255,7 +256,7 @@ def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=
     if split:
         if not peak:
             split_resume([r for r in rows if r.ns > end], wake, int(terminal[0]))
-        expected = PEAK if peak and not prior else ACTIVE
+        expected = word if peak and not prior else ACTIVE
         require(cmds == [(0, MM0, expected, 0x10108, 0x101)], "not a solo MM0 timeout")
         print(f"unacknowledged MM0={expected:#x}")
     else:
@@ -281,14 +282,19 @@ if __name__ == "__main__":
     parser.add_argument("--split", action="store_true", help="require H markers and solo MM0")
     parser.add_argument("--domain", action="store_true", help="require I domain sequence, with --peak for K")
     parser.add_argument("--peak", action="store_true", help="require J peak then normal vote, with --domain for K")
+    parser.add_argument("--average", action="store_true", help="require L peak with X=1")
     parser.add_argument("--expect-timeout", type=Path, metavar="REGISTERS",
                         help="verify a failed wake against its RPMh register dump")
     args = parser.parse_args()
     before = history(args.before.read_text())
-    split = args.split or args.domain or args.peak
+    if args.average and (args.domain or args.peak):
+        parser.error("--average selects L alone")
+    peak = args.peak or args.average
+    word = AVG_PEAK if args.average else PEAK
+    split = args.split or args.domain or peak
     if args.expect_timeout:
         verify_timeout(before, args.after.read_text(), args.expect_timeout.read_text(),
-                       split, args.domain, args.peak)
+                       split, args.domain, peak, word)
     else:
-        verify(before, history(args.after.read_text()), split, args.domain, args.peak)
+        verify(before, history(args.after.read_text()), split, args.domain, peak, word)
         print("PASS CN1/MM0 batch order and full MM0 withdrawal/reacquisition")

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the D timeout or E success through D, E and optionally F, G, H, I, J, K on ARM64.
+"""Replay the D timeout or E success through D, E and optionally F, G, H, I, J, K, L on ARM64.
 Only the MM part of each active batch is reproduced. Responses are injected.
 """
 from pathlib import Path
@@ -108,10 +108,10 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Assertions required")
     kernel, d, e, history, *extra = map(Path, sys.argv[1:])
-    assert len(extra) <= 6
+    assert len(extra) <= 7
     harness = events(history)
     lab["test_voter"].__globals__["run"] = replay
-    for label, pkg in zip("DEFGHIJK", (d, e, *extra)):
+    for label, pkg in zip("DEFGHIJKL", (d, e, *extra)):
         assert (pkg / f"lab-{label}/boot.img").is_file()
         print(label, flush=True)
         subprocess.run(["sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS"], cwd=pkg, check=True)

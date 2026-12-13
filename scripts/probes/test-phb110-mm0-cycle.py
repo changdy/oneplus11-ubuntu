@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic regression checks for the lab J and K history parser. No device access."""
+"""Synthetic regression checks for the lab J, K and L history parser. No device access."""
 import contextlib
 import io
 from pathlib import Path
@@ -48,13 +48,27 @@ class Peak(unittest.TestCase):
     def setUp(self):
         self.before = V["history"](capture(BASE))
 
-    def success(self, events):
-        V["verify"](self.before, V["history"](capture(events)), split=True, peak=True)
+    def success(self, events, word=V["PEAK"]):
+        V["verify"](self.before, V["history"](capture(events)), split=True, peak=True, word=word)
 
-    def failure(self, events, data, prior):
+    def failure(self, events, data, prior, word=V["PEAK"]):
         registers = (f"MM boot registers cmd=0 addr=0x50030 data={data} msgid=0x10108 status=0x101\n"
                      f"MM boot prior-ack addr=0x50030 publish_ns={prior} irq_ns=0\n")
-        V["verify_timeout"](self.before, capture(events + ERROR, 1), registers, split=True, peak=True)
+        V["verify_timeout"](self.before, capture(events + ERROR, 1), registers, split=True, peak=True, word=word)
+
+    def test_transient_average(self):
+        def average(events):
+            return events.replace("0x60000bb2", "0x60004bb2")
+        word = V["AVG_PEAK"]
+        self.success(average(OK), word)
+        self.failure(average(START), "0x60004bb2", 180000000030, word)
+        self.failure(average(SECOND), "0x600001df", 183000000040, word)
+        with self.assertRaises(RuntimeError):
+            self.success(OK, word)
+        with self.assertRaises(RuntimeError):
+            self.success(average(OK))
+        with self.assertRaises(RuntimeError):
+            self.failure(average(START), "0x60000bb2", 180000000030, word)
 
     def test_order(self):
         self.success(OK)

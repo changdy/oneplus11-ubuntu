@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit saved PHB110 J or K windows in boot order. No SSH, reboot or device writes.
+"""Audit saved PHB110 J, K or L windows in boot order. No SSH, reboot or device writes.
 
 Pass each trial directory as SECONDS=DIR. Use --series for a first boot and
 three or four consecutive reboots followed by an installed-kernel return.
@@ -20,6 +20,8 @@ BOOT = "329c80a105c10ecb04589eafc0c92187b4304a1c80defb64785a3538b0f725bf"
 NOTES = "a3c61c46aa3cb2f53b86e3d94bc7ccf5ea7cb33f1c679446da87adbd6a5c51c8"
 K_BOOT = "1f76556790cabfb8be7143ba928c773843af01e63e4c94f0a9134cd04de7d575"
 K_NOTES = "32cc9d6cedd030ae93c4dfe260fe80db5a8e5e548fa47ffaa8dd3787798b758e"
+L_BOOT = "1c2a621ecdb3d70c98a1134938ed8182e510b329715831baf9888157acc48d0c"
+L_NOTES = "8f7849fd3f5e42a9b5e6e378e2cdec3344791edd3b2852c0380215f297c43a27"
 ON = r"dpms=On enabled=enabled light=[1-9]\d* control=on pm=active class=greeter greetd=active phoc=1 phrog=1"
 OFF = "dpms=Off enabled=disabled"
 
@@ -34,8 +36,11 @@ def boot_id(directory, name="boot-id"):
     return raw
 
 
-def audit(d, seconds, expected, repeats=(), domain=False):
+def audit(d, seconds, expected, repeats=(), domain=False, average=False):
     label, boot, notes = ("K", K_BOOT, K_NOTES) if domain else ("J", BOOT, NOTES)
+    if average:
+        label, boot, notes = "L", L_BOOT, L_NOTES
+    word = cycle["AVG_PEAK"] if average else cycle["PEAK"]
     result_pattern = rf"^PASS {label} suspended_ms=(\d+) kms=(\d+) dsi=(\d+) brightness=(\d+) control=on$"
     ident = boot_id(d)
     require(ident != boot_id(d, "original-id") and ident == read(d, "passed"), "boot changed or incomplete")
@@ -68,7 +73,7 @@ def audit(d, seconds, expected, repeats=(), domain=False):
     require(duration >= seconds * 1000 and min(kms, dsi, light) > 0, "PM duration or counters")
     before, after = (cycle["history"](read(d, name + ".log")) for name in ("before", "after"))
     with contextlib.redirect_stdout(io.StringIO()):
-        cycle["verify"](before, after, split=True, peak=True, domain=domain)
+        cycle["verify"](before, after, split=True, peak=True, domain=domain, word=word)
     recent = after[len(before):]
     off, = [r for r in recent if r.event == "mm0-off"]
     peak, = [r for r in recent if r.event == "mm0-peak"]
@@ -89,7 +94,7 @@ def audit(d, seconds, expected, repeats=(), domain=False):
         require(read(trial, "passed") == ident, "repeat boot changed")
         pre, post = (cycle["history"](read(trial, key + ".log")) for key in ("before", "after"))
         with contextlib.redirect_stdout(io.StringIO()):
-            after = cycle["verify_repeat"](after, pre, post, domain=domain)
+            after = cycle["verify_repeat"](after, pre, post, domain=domain, word=word)
         off = [r for r in after if r.event == "mm0-off"][-1]
         peak = [r for r in after if r.event == "mm0-peak"][-1]
         vote = next(r for r in after if r.event == "vote" and r.addr == cycle["MM0"] and r.ns > off.ns)
@@ -118,7 +123,9 @@ def audit(d, seconds, expected, repeats=(), domain=False):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--domain", action="store_true", help="verify K image and domain sequence instead of J")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--average", action="store_true", help="verify L image and transient X=1")
+    mode.add_argument("--domain", action="store_true", help="verify K image and domain sequence instead of J")
     ap.add_argument("--series", action="store_true")
     ap.add_argument("--repeat", type=int, action="append", default=[], metavar="SECONDS",
                     help="additional wake in again-N on the last boot, repeatable")
@@ -136,7 +143,8 @@ def main():
         require(seconds >= 2, "invalid duration")
         if args.series:
             require(boot_id(d, "original-id") == last, "nonconsecutive boots")
-        last = audit(d, seconds, expected, args.repeat if i == len(trials)-1 else (), domain=args.domain)
+        last = audit(d, seconds, expected, args.repeat if i == len(trials)-1 else (),
+                     domain=args.domain, average=args.average)
         require(last not in seen, "reused boot")
         seen.add(last)
     if args.series:
