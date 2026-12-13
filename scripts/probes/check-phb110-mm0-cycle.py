@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the CN1/MM0 order from PHB110 lab G/H/I/J/K/L captures, without device access.
+"""Check the CN1/MM0 order from PHB110 lab G/H/I/J/K/L/M captures, without device access.
 
 A CN1 result is a batch return, not a per-command IRQ. An independent
 display/PM observation is still required for a successful wake.
@@ -20,7 +20,39 @@ def validate_register(row, value):
             and (row.a, row.b, row.ret) == (value, 1, 0), "CN1 batch not confirmed")
 
 
-def baseline(rows, split=False):
+def deferred_mm1(rows, expired=False):
+    """Verify the last effective MM1 boot command and exclude newer owners."""
+    markers = [r for r in rows if r.event == "mm1-defer"]
+    require(len(markers) == 1, "missing or repeated MM1 deferral")
+    marker = markers[0]
+    mm1 = [r for r in rows if r.addr == MM1]
+    if expired:
+        require(marker in mm1, "invalid MM1 marker")
+        late = mm1[mm1.index(marker) + 1:]
+        require(len(late) == 2, "expected one MM1 withdrawal after deferral")
+        zero, done = late
+        require(zero.event == "irq-rr" and (zero.a, zero.b) == (ZERO, 0x10101)
+                and 599_000_000_000 <= zero.published - marker.ns <= 660_000_000_000
+                and zero.published <= zero.ns < done.ns and done.event == "mm1-expire"
+                and (done.a, done.b) == (2, 0), "MM1 timer or completion mismatch")
+        deferred_mm1(rows[:rows.index(marker)+1])
+        return marker, zero
+    require(len(mm1) >= 3 and mm1[-1] == marker and (marker.a, marker.b) == (2, 600)
+            and 0 <= rows[-1].ns - marker.ns < 600_000_000_000,
+            "wrong or expired MM1 window, or MM1 changed")
+    vote, ack = mm1[-3:-1]
+    require(vote.event == "vote" and vote.source == "sync"
+            and (vote.a, vote.b) == (ZERO, 0x60000001)
+            and ack.event == "irq-rr" and (ack.a, ack.b) == (vote.b, 0x10101)
+            and vote.ns <= ack.published <= ack.ns < marker.ns, "missing real MM1 floor ACK")
+    results = [r for r in rows if r.event == "result" and r.pid == vote.pid
+               and vote.ns < r.ns < marker.ns]
+    require(results and results[0].ns >= ack.ns and results[0].source == vote.source
+            and (results[0].a, results[0].b) == (2, 2), "MM1 floor did not complete")
+    return marker, ack
+
+
+def baseline(rows, split=False, defer=False, expired=False):
     releases = [r for r in rows if r.event == "release"]
     require(len(releases) == 1, "missing or ambiguous handoff")
     release = releases[0]
@@ -32,14 +64,19 @@ def baseline(rows, split=False):
         flag = ready[0]
         require(flag.ns > release.ns and flag.pid == release.pid and
                 (flag.addr, flag.a, flag.b) == (MM0, 1, 1), "wrong readiness marker")
-    require(release.ns >= 120_000_000_000 and (release.a, release.b) == (2, 1)
+    require(release.ns >= 120_000_000_000 and (release.a, release.b) == (0 if defer else 2, 1)
             and not any(r.event in ("runtime-ready", "idle-begin", "cn1-block")
                         for r in rows), "wrong handoff or protected experiment")
     frames = [r.ns for r in rows if r.event == "dsi-frame" and r.addr == MM0]
     require(frames and frames[0] < release.ns, "no DSI frame before handoff")
     acks = [r for r in rows if r.event == "irq-rr" and r.addr == MM1
             and r.a == ZERO and 120_000_000_000 <= r.published <= r.ns < release.ns]
-    require(len(acks) == 1 and acks[0].b == 0x10101, "missing MM1 handoff ACK")
+    if defer:
+        marker, _ = deferred_mm1(rows, expired)
+        require(split and not acks and marker.pid == release.pid
+                and release.ns < marker.ns < ready[0].ns, "wrong MM1 deferral order")
+    else:
+        require(len(acks) == 1 and acks[0].b == 0x10101, "missing MM1 handoff ACK")
     regs = [r for r in rows if r.event == "cn1-result"]
     require(regs, "no CN1 baseline")
     last = regs[-1]
@@ -61,7 +98,8 @@ def baseline(rows, split=False):
             and votes[-1].a == ACTIVE and votes[-1].source == "mdss",
             "not a first unmodified blank")
     _, done = receipt(rows, votes[-1], 0)
-    require(done < acks[0].published or votes[-1].ns > release.ns, "handoff overlap")
+    cutoff = release.ns if defer else acks[0].published
+    require(done < cutoff or votes[-1].ns > release.ns, "handoff overlap")
     return max(r.ns for r in rows)
 
 
@@ -214,17 +252,19 @@ def verify_repeat(previous, before, after, domain=False, word=PEAK):
     return combined
 
 
-def verify(before, after, split=False, domain=False, peak=False, word=PEAK):
-    start = baseline(before, split)
+def verify(before, after, split=False, domain=False, peak=False, word=PEAK, defer=False, expired=False):
+    start = baseline(before, split, defer, expired)
     require(before == after[:len(before)], "history lost or different boot")
     votes = [i for i, r in enumerate(after) if r.ns > start and r.event == "vote"
              and r.addr == MM0]
     require(len(votes) >= 2, "missing withdrawal or wake")
     end = withdrawal(after[:votes[1]], start, split)
+    if defer:
+        deferred_mm1(after, expired)
     recovery(after, end, split, domain, peak, word)
 
 
-def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=False, word=PEAK):
+def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=False, word=PEAK, defer=False, expired=False):
     """Require a completed withdrawal followed by the specific missing MM0 response."""
     header, columns, *lines = snapshot.splitlines()
     require(header == f"frozen=1 count={len(lines)}" and lines, "not a frozen capture")
@@ -235,7 +275,7 @@ def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=
             "expected an unmodified MM0 resume timeout")
     rows = history("\n".join([f"frozen=0 count={len(lines)}", columns, *lines]))
     require(before == rows[:len(before)], "lost prefix or different boot")
-    start = baseline(before, split)
+    start = baseline(before, split, defer, expired)
     votes = [i for i, r in enumerate(rows) if r.ns > start and r.event == "vote"
              and r.addr == MM0]
     require(len(votes) == 2, "expected one withdrawal and one resume")
@@ -244,6 +284,10 @@ def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=
     require(wake.a == wake.b == ACTIVE and wake.source == "mdss"
             and wake.pid == int(terminal[1]) and wake.ns - end >= 2_000_000_000
             and int(terminal[0]) > wake.ns, "wrong resume request")
+    if defer:
+        _, ack1 = deferred_mm1(rows, expired)
+        require(f"prior-ack addr=0x50034 publish_ns={ack1.published} " in registers,
+                "MM1 snapshot does not match last verified completion")
     prior = None
     if peak:
         prior = peak_resume([r for r in rows if r.ns > end], wake, int(terminal[0]), True, domain, word)
@@ -282,6 +326,9 @@ if __name__ == "__main__":
     parser.add_argument("--split", action="store_true", help="require H markers and solo MM0")
     parser.add_argument("--domain", action="store_true", help="require I domain sequence, with --peak for K")
     parser.add_argument("--peak", action="store_true", help="require J peak then normal vote, with --domain for K")
+    mm1 = parser.add_mutually_exclusive_group()
+    mm1.add_argument("--expired-mm1", action="store_true", help="M control after automatic MM1 release")
+    mm1.add_argument("--defer-mm1", action="store_true", help="M delayed MM1 release with H wake")
     parser.add_argument("--average", action="store_true", help="require L peak with X=1")
     parser.add_argument("--expect-timeout", type=Path, metavar="REGISTERS",
                         help="verify a failed wake against its RPMh register dump")
@@ -289,12 +336,15 @@ if __name__ == "__main__":
     before = history(args.before.read_text())
     if args.average and (args.domain or args.peak):
         parser.error("--average selects L alone")
+    defer = args.defer_mm1 or args.expired_mm1
+    if defer and (args.domain or args.peak or args.average):
+        parser.error("MM1 options select M alone")
     peak = args.peak or args.average
     word = AVG_PEAK if args.average else PEAK
-    split = args.split or args.domain or peak
+    split = args.split or args.domain or peak or defer
     if args.expect_timeout:
         verify_timeout(before, args.after.read_text(), args.expect_timeout.read_text(),
-                       split, args.domain, peak, word)
+                       split, args.domain, peak, word, defer, args.expired_mm1)
     else:
-        verify(before, history(args.after.read_text()), split, args.domain, peak, word)
+        verify(before, history(args.after.read_text()), split, args.domain, peak, word, defer, args.expired_mm1)
         print("PASS CN1/MM0 batch order and full MM0 withdrawal/reacquisition")

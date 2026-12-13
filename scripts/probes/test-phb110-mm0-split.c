@@ -10,7 +10,7 @@
 #define LAB_I
 #define LAB_J
 #endif
-#if defined(LAB_I) || defined(LAB_J)
+#if defined(LAB_I) || defined(LAB_J) || defined(LAB_M)
 #define LAB_H
 #endif
 #ifdef LAB_J
@@ -32,9 +32,14 @@ static void begin(void)
     salami_mm_frame_done();
     assert(salami_mm_handed_off());
     v.mm_floor_armed = true;
+    mm1_wire = 0x60000001; /* boot floor already on the simulated wire */
     v.mm_floor_sent = v.mm_floor_idle = BIT(1);
     salami_mm_floor_release(&v.mm_floor_work.work);
+#ifdef LAB_M
+    assert(!v.mm_floor_armed && v.mm1_deferred && mm1_wire == 0x60000001);
+#else
     assert(!v.mm_floor_armed && mm1_wire == 0x40000000);
+#endif
 #ifdef LAB_H
     assert(v.mm0_split && !v.mm0_cold);
 #endif

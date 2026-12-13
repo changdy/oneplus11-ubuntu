@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic regression checks for the lab J, K and L history parser. No device access."""
+"""Synthetic regression checks for the lab J, K, L and M history parser. No device access."""
 import contextlib
 import io
 from pathlib import Path
@@ -69,6 +69,63 @@ class Peak(unittest.TestCase):
             self.success(average(OK))
         with self.assertRaises(RuntimeError):
             self.failure(average(START), "0x60000bb2", 180000000030, word)
+
+    def test_deferred_mm1(self):
+        earlier = """\
+350 7 sync vote 0x50034 0x40000000 0x60000001 0 0
+380 0 other irq-rr 0x50034 0x60000001 0x10101 0 370
+390 7 sync result 0 2 2 0 0
+"""
+        handoff = """\
+120000000050 3 other release 0 0 1 0 0
+120000000055 3 other mm1-defer 0x50034 2 600 0 0
+120000000060 3 other split-ready 0x50030 1 1 0 0
+"""
+        base = BASE.split("120000000040")[0] + earlier + handoff
+        before = V["history"](capture(base))
+        resume = START[len(BASE):].split("183000000030")[0] + SECOND.splitlines()[-1] + "\n"
+        good = base + resume + OK[len(SECOND):]
+        V["verify"](before, V["history"](capture(good)), split=True, defer=True)
+        registers = ("MM boot registers cmd=0 addr=0x50030 data=0x600001df msgid=0x10108 status=0x101\n"
+                     "MM boot prior-ack addr=0x50030 publish_ns=180000000030 irq_ns=0\n"
+                     "MM boot prior-ack addr=0x50034 publish_ns=370 irq_ns=380\n")
+        expiry = """\
+720000100000 0 other irq-rr 0x50034 0x40000000 0x10101 0 720000090000
+720000200000 8 other mm1-expire 0x50034 2 0 0 0
+"""
+        expired = V["history"](capture(base + expiry))
+        def shift(events):
+            return events.replace("180000000", "780000000").replace(
+                "183000000", "783000000").replace("193000000", "793000000")
+        late = V["history"](capture(base + expiry + shift(good[len(base):])))
+        V["verify"](expired, late, split=True, defer=True, expired=True)
+        frozen = capture(base + expiry + shift(resume + ERROR), 1)
+        after_drop = shift(registers).replace("370", "720000090000")
+        V["verify_timeout"](expired, frozen, after_drop, split=True, defer=True, expired=True)
+        with self.assertRaises(RuntimeError):
+            V["verify_timeout"](expired, frozen, shift(registers), split=True, defer=True, expired=True)
+        with self.assertRaises(RuntimeError):
+            V["verify"](expired, late, split=True, defer=True)
+        with self.assertRaises(RuntimeError):
+            V["verify"](before, V["history"](capture(good)), split=True, defer=True, expired=True)
+        for old, new in (("720000090000", "710000090000"), ("mm1-expire", "missing"),
+                         ("0x10101", "0x101"), ("0x40000000", "0x60000001")):
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                V["baseline"](V["history"](capture(base + expiry.replace(old, new))), True, True, True)
+        snapshot = capture(base + resume + ERROR, 1)
+        V["verify_timeout"](before, snapshot, registers, split=True, defer=True)
+        with self.assertRaises(RuntimeError):
+            V["verify_timeout"](before, snapshot, registers.replace("370", "366"), split=True, defer=True)
+        with self.assertRaises(RuntimeError):
+            V["baseline"](before, True)
+        for old, new in (("mm1-defer", "missing"), ("2 600", "2 60"), ("2 2 0", "2 0 0"),
+                         ("0x60000001", "0x40000000"), ("370", "330"), ("release 0 0", "release 0 2")):
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                V["baseline"](V["history"](capture(base.replace(old, new))), True, True)
+        for extra in ("184000000000 5 sync vote 0x50034 0x40000000 0x40000000 0 0\n",
+                      "721000000000 5 mdss request 0 0 0 0 0\n"):
+            with self.assertRaises(RuntimeError):
+                V["verify"](before, V["history"](capture(good + extra)), split=True, defer=True)
 
     def test_order(self):
         self.success(OK)

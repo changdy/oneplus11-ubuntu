@@ -5,13 +5,13 @@ set -euo pipefail
 umask 077
 export LC_ALL=C TZ=Asia/Shanghai
 lab=none
-if [[ $# == 5 && $4 == --lab && $5 =~ ^[ABCDEFGHIJKL]$ ]]; then
+if [[ $# == 5 && $4 == --lab && $5 =~ ^[ABCDEFGHIJKLM]$ ]]; then
     lab=$5
 elif [[ $# != 3 ]]; then
     lab=invalid
 fi
 if [[ $lab == invalid || $EUID != 0 ]]; then
-    echo 'Usage (Linux root): rebuild-phb110-boot.sh BASE AOSP_TOOLS NEW_OUTPUT [--lab A|B|C|D|E|F|G|H|I|J|K|L]' >&2
+    echo 'Usage (Linux root): rebuild-phb110-boot.sh BASE AOSP_TOOLS NEW_OUTPUT [--lab A|B|C|D|E|F|G|H|I|J|K|L|M]' >&2
     exit 2
 fi
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -99,8 +99,8 @@ git -C "$src" diff --binary --abbrev=9 HEAD > "$out/modules.patch"
 if [[ $lab != none ]]; then
     apply salami-mm-history
     if [[ $lab != A ]]; then apply salami-mdss-checked-resume; fi
-    if [[ $lab == [DEFGHIJKL] ]]; then apply salami-msm-checked-commit; fi
-    if [[ $lab == [GHIJKL] ]]; then apply salami-mdss-reg-first; fi
+    if [[ $lab == [DEFGHIJKLM] ]]; then apply salami-msm-checked-commit; fi
+    if [[ $lab == [GHIJKLM] ]]; then apply salami-mdss-reg-first; fi
     git -C "$src" add -N -- include/soc/qcom/salami-mm.h
     git -C "$src" diff --binary --abbrev=9 HEAD > "$out/lab-modules.patch"
     # modpost reads vmlinux.o even on a modules-only build. Refresh the
@@ -153,11 +153,12 @@ if [[ $lab != none ]]; then
     if [[ $lab == C ]]; then apply salami-mm-frame-handoff; fi
     if [[ $lab == E ]]; then apply salami-mm0-idle-window; fi
     if [[ $lab == F ]]; then apply salami-mm0-runtime-min; fi
-    if [[ $lab == [GHIJKL] ]]; then apply salami-mm-history-cn1; fi
-    if [[ $lab == [HIJKL] ]]; then apply salami-mm0-split-wake; fi
+    if [[ $lab == [GHIJKLM] ]]; then apply salami-mm-history-cn1; fi
+    if [[ $lab == [HIJKLM] ]]; then apply salami-mm0-split-wake; fi
     if [[ $lab == [IK] ]]; then apply salami-mm0-domain-resume; fi
     if [[ $lab == [JKL] ]]; then apply salami-mm0-peak-resume; fi
     if [[ $lab == L ]]; then apply salami-mm0-transient-average; fi
+    if [[ $lab == M ]]; then apply salami-mm1-defer; fi
     git -C "$src" add -N -- include/soc/qcom/salami-mm.h
     git -C "$src" diff --binary --abbrev=9 HEAD > "$out/lab-kernel.patch"
 fi
