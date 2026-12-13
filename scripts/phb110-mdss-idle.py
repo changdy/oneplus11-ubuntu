@@ -5,7 +5,6 @@ The caller checks the paired device, boot image, workload and phone calls.
 Run under a transient unit. Never blank the panel or change the boot floor.
 """
 import argparse
-import fcntl
 import hashlib
 from pathlib import Path
 import re
@@ -21,6 +20,7 @@ PM = Path("/sys/bus/platform/devices/ae00000.display-subsystem/power")
 TRACE = Path("/sys/kernel/debug/interconnect/salami_mm_history")
 BOOT = Path("/proc/sys/kernel/random/boot_id")
 MM0, ZERO, MINIMUM, RESUME = 0x50030, 0x40000000, 0x60004001, 0x600001DF
+MM1 = 0x50034
 
 
 def require(ok, reason):
@@ -67,7 +67,7 @@ def receipt(rows, vote, floored):
         if row.event == "result" and row.pid == vote.pid:
             require(irq and row.ns >= irq.ns and row.source == vote.source
                     and row.a == 1 and row.b == floored, "MM0 result mismatch")
-            return irq.ns - irq.published
+            return irq.ns - irq.published, row.ns
     raise RuntimeError("incomplete MM0 transaction")
 
 
@@ -79,19 +79,27 @@ def ready(rows):
     require(rel.ns >= 120_000_000_000 and (rel.addr, rel.a, rel.b) == (0, 2, 1)
             and mark.ns > rel.ns and mark.pid == rel.pid
             and (mark.addr, mark.a, mark.b) == (MM0, 1, 1), "wrong F handoff")
-    require(any(r.event == "dsi-frame" and r.addr == MM0 and r.ns < rel.ns
-                for r in rows), "no confirmed frame")
+    frames = [r.ns for r in rows if r.event == "dsi-frame" and r.addr == MM0]
+    require(frames and frames[0] < rel.ns, "no confirmed frame")
+    # The greeter's idle timer is independent of the kernel's boot floor.
+    # MM1 alone can be withdrawn after the panel has already gone dark.
+    acks = [r for r in rows if r.event == "irq-rr" and r.addr == MM1
+            and r.a == ZERO and 120_000_000_000 <= r.published <= r.ns < rel.ns]
+    require(len(acks) == 1 and acks[0].b == 0x10101, "no unique MM1 release ACK")
     votes = [r for r in rows if r.event == "vote" and r.addr == MM0]
     prior = [r for r in votes if r.ns < rel.ns]
     require(prior and prior[-1].a & (1 << 29) and prior[-1].a == prior[-1].b,
             "no real MM0 vote before handoff")
-    recent = [r for r in votes if r.ns > rel.ns]
-    require(recent and all(r.a == r.b and r.a & (1 << 29) for r in recent),
-            "unexpected vote or already exercised this boot")
-    last = recent[-1]
-    require(last.ns > mark.ns and last.source == "mdss" and last.a == RESUME,
+    require(all(r.a == r.b and r.a & (1 << 29) for r in votes if r.ns > frames[0]),
+            "unexpected MM0 vote since first frame")
+    last = votes[-1]
+    require(last.ns > frames[0] and last.source == "mdss" and last.a == RESUME,
             "missing idle panel vote")
-    receipt(rows, last, 0)
+    _, completed = receipt(rows, last, 0)
+    require(completed < acks[0].published or last.ns > mark.ns,
+            "panel vote overlaps handoff")
+    print("F1.1 panel blank", "before" if last.ns < rel.ns else "after", "handoff",
+          flush=True)
     return max(r.ns for r in rows)
 
 
@@ -102,7 +110,7 @@ def transition(rows, since, suspend):
     expected = (ZERO, MINIMUM) if suspend else (RESUME, RESUME)
     require(vote.source == "mdss" and (vote.a, vote.b) == expected, "wrong MM0 transition")
     require(all(v.a == v.b and v.a & (1 << 29) for v in votes[1:]), "unexpected rewrite")
-    delay = receipt(rows, vote, int(suspend))
+    delay, _ = receipt(rows, vote, int(suspend))
     print(f"MM0 t={vote.ns} {vote.a:#x}->{vote.b:#x} ack_ns={delay}", flush=True)
     return vote.ns
 
@@ -222,7 +230,7 @@ def window(boot, test_wake):
     require(read(BOOT) == boot and read(control) == "on" and read(status) == "active"
             and panel_is(True) and greeter.power() == "i 0" and elapsed > 0
             and min(delta) > 0, "resume verification failed")
-    print(f"PASS F1 suspended_ms={elapsed} kms={delta[0]} dsi={delta[1]} "
+    print(f"PASS F1.1 suspended_ms={elapsed} kms={delta[0]} dsi={delta[1]} "
           f"brightness={read(lamp)} control=on")
 
 
@@ -231,6 +239,8 @@ def interrupted(signum, _frame):
 
 
 if __name__ == "__main__":
+    import fcntl
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("boot_id", type=uuid.UUID)
     parser.add_argument("--test-wake", action="store_true",
