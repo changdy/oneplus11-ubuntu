@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the CN1/MM0 order from PHB110 lab G/H/I captures, without device access.
+"""Check the CN1/MM0 order from PHB110 lab G/H/I/J captures, without device access.
 
 A CN1 result is a batch return, not a per-command IRQ. An independent
 display/PM observation is still required for a successful wake.
@@ -25,7 +25,7 @@ def baseline(rows, split=False):
     require(len(releases) == 1, "missing or ambiguous handoff")
     release = releases[0]
     ready = [r for r in rows if r.event == "split-ready"]
-    require(not any(r.event in ("mm0-off", "mem-result", "mm0-only") for r in rows),
+    require(not any(r.event in ("mm0-off", "mem-result", "mm0-only", "mm0-peak") for r in rows),
             "already exercised the split path")
     require(len(ready) == int(split), "wrong split mode")
     if split:
@@ -123,7 +123,33 @@ def domain_resume(rows, wake, since, registers=None):
     print(f"MMCX 4 ACK preceded MM0 by {wake.ns - acks[-1].ns} ns, request released")
 
 
-def recovery(rows, since, split=False, domain=False):
+PEAK = 0x60000BB2
+
+
+def peak_resume(rows, vote, end, failure=False):
+    markers = [r for r in rows if r.event in ("mem-result", "mm0-peak", "mm0-only")]
+    require(not any(r.event == "domain-up" for r in rows), "combined domain experiment")
+    require([r.event for r in markers[:2]] == ["mem-result", "mm0-peak"]
+            and len(markers) in (2, 3), "missing or repeated peak")
+    mem, peak = markers[:2]
+    require(vote.ns < mem.ns < peak.ns < end and mem.addr == 0x50000 and mem.a & (1 << 30)
+            and mem.b == 0x60000008 and (peak.addr, peak.a, peak.b) == (MM0, PEAK, 1)
+            and mem.pid == peak.pid == vote.pid and mem.source == peak.source == "mdss",
+            "wrong peak value or order")
+    irqs = [r for r in rows if r.addr == MM0 and r.event.startswith("irq-") and r.ns < end]
+    if len(markers) == 2:
+        require(failure and not irqs, "peak not confirmed or restore missing")
+        return None
+    require(markers[2].event == "mm0-only" and len(irqs) == (1 if failure else 2),
+            "wrong number of peak and restore responses")
+    ack = irqs[0]
+    require(ack.event == "irq-rr" and (ack.a, ack.b) == (PEAK, 0x10101)
+            and peak.ns <= ack.published <= ack.ns < markers[2].ns, "wrong peak ACK")
+    split_resume(rows, vote, end if failure else irqs[1].published)
+    return ack
+
+
+def recovery(rows, since, split=False, domain=False, peak=False):
     recent = [r for r in rows if r.ns > since]
     votes = [r for r in recent if r.event == "vote" and r.addr == MM0]
     regs = [r for r in recent if r.event == "cn1-result"]
@@ -132,8 +158,13 @@ def recovery(rows, since, split=False, domain=False):
     require(vote.a == vote.b == ACTIVE and vote.source == "mdss"
             and all(r.a == r.b and r.a & (1 << 29) for r in votes), "unexpected resume")
     require(vote.ns - since >= 2_000_000_000, "less than two seconds after withdrawal")
-    delay, done = receipt(rows, vote, 0)
-    if split:
+    if peak:
+        first = peak_resume([r for r in recent if r.ns < reg.ns], vote, reg.ns)
+        # Validate the second response against the original 400 MB/s vote.
+        delay, done = receipt([r for r in rows if r is not first], vote, 0)
+    else:
+        delay, done = receipt(rows, vote, 0)
+    if split and not peak:
         ack = next(r for r in recent if r.event == "irq-rr" and r.addr == MM0)
         split_resume(recent, vote, ack.published)
     validate_register(reg, REG)
@@ -143,17 +174,56 @@ def recovery(rows, since, split=False, domain=False):
     print(f"MM0 on={vote.ns} ack_ns={delay} done={done} CN1 on={reg.ns}", flush=True)
 
 
-def verify(before, after, split=False, domain=False):
+def continuation(previous, current):
+    """Join adjacent reads of MM_HISTORY. Require overlap even at wrap."""
+    require(0 < len(current) <= 256 and previous, "invalid ring length")
+    overlap = [r for r in current if r.ns <= previous[-1].ns]
+    require(overlap and overlap == previous[-len(overlap):], "ring gap or different history")
+    require(len(overlap) == min(256, len(previous)) or len(current) == 256,
+            "lost rows before ring wrap")
+    return previous + current[len(overlap):]
+
+
+def repeat_baseline(rows):
+    """A repeat is allowed only after a verified J wake in the same boot."""
+    peaks = [r for r in rows if r.event == "mm0-peak"]
+    require(peaks, "no preceding peak in history")
+    off = [r for r in rows if r.event == "mm0-off"]
+    require(off and off[-1].ns < peaks[-1].ns, "last withdrawal was not followed by a peak")
+    recovery(rows, off[-1].ns, split=True, peak=True)
+    require(not any(r.addr == MM1 and r.ns > off[-1].ns for r in rows),
+            "unexpected MM1 activity since previous wake")
+    vote = [r for r in rows if r.event == "vote" and r.addr == MM0][-1]
+    require(vote.ns > peaks[-1].ns and vote.source == "mdss" and vote.a == vote.b == ACTIVE,
+            "wait for a fresh natural blank after the previous wake")
+    receipt(rows, vote, 0)
+    return rows[-1].ns
+
+
+def verify_repeat(previous, before, after):
+    full = continuation(previous, before)
+    start = repeat_baseline(full)
+    combined = continuation(full, after)
+    votes = [i for i, r in enumerate(combined) if r.ns > start and r.event == "vote"
+             and r.addr == MM0]
+    require(len(votes) >= 2, "missing repeated withdrawal or wake")
+    end = withdrawal(combined[:votes[1]], start, True)
+    recovery(combined, end, split=True, peak=True)
+    require(not any(r.addr == MM1 and r.ns > start for r in combined), "MM1 changed")
+    return combined
+
+
+def verify(before, after, split=False, domain=False, peak=False):
     start = baseline(before, split)
     require(before == after[:len(before)], "history lost or different boot")
     votes = [i for i, r in enumerate(after) if r.ns > start and r.event == "vote"
              and r.addr == MM0]
     require(len(votes) >= 2, "missing withdrawal or wake")
     end = withdrawal(after[:votes[1]], start, split)
-    recovery(after, end, split, domain)
+    recovery(after, end, split, domain, peak)
 
 
-def verify_timeout(before, snapshot, registers, split=False, domain=False):
+def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=False):
     """Require a completed withdrawal followed by the specific missing MM0 response."""
     header, columns, *lines = snapshot.splitlines()
     require(header == f"frozen=1 count={len(lines)}" and lines, "not a frozen capture")
@@ -173,14 +243,21 @@ def verify_timeout(before, snapshot, registers, split=False, domain=False):
     require(wake.a == wake.b == ACTIVE and wake.source == "mdss"
             and wake.pid == int(terminal[1]) and wake.ns - end >= 2_000_000_000
             and int(terminal[0]) > wake.ns, "wrong resume request")
-    require(not any(r.addr == MM0 and r.event.startswith("irq-")
-                    for r in rows[votes[1]:]), "unexpected MM0 IRQ")
+    prior = None
+    if peak:
+        prior = peak_resume([r for r in rows if r.ns > end], wake, int(terminal[0]), True)
+    else:
+        require(not any(r.addr == MM0 and r.event.startswith("irq-")
+                        for r in rows[votes[1]:]), "unexpected MM0 IRQ")
     matches = re.findall(r"MM boot registers cmd=(\d+) addr=(0x\w+) data=(0x\w+) "
                          r"msgid=(0x\w+) status=(0x\w+)", registers)
     cmds = [tuple(int(x, 0) for x in fields) for fields in matches]
     if split:
-        split_resume([r for r in rows if r.ns > end], wake, int(terminal[0]))
-        require(cmds == [(0, MM0, ACTIVE, 0x10108, 0x101)], "not a solo MM0 timeout")
+        if not peak:
+            split_resume([r for r in rows if r.ns > end], wake, int(terminal[0]))
+        expected = PEAK if peak and not prior else ACTIVE
+        require(cmds == [(0, MM0, expected, 0x10108, 0x101)], "not a solo MM0 timeout")
+        print(f"unacknowledged MM0={expected:#x}")
     else:
         require([r[0] for r in cmds] == list(range(5))
                 and [r[1] for r in cmds] == [0x50000, 0x50008, 0x50004, MM0, 0x50068]
@@ -188,9 +265,9 @@ def verify_timeout(before, snapshot, registers, split=False, domain=False):
         require([r[3] for r in cmds] == [0x10108, 0x10008, 0x10108, 0x10108, 0x10108]
                 and [r[4] for r in cmds] == [0x10101, 0x101, 0x10101, 0x101, 0x10101],
                 "unexpected response bits")
-    ack = next(r for r in rows if r.ns > start and r.addr == MM0 and r.event == "irq-rr")
+    ack = prior or next(r for r in rows if r.ns > start and r.addr == MM0 and r.event == "irq-rr")
     require(f"prior-ack addr=0x50030 publish_ns={ack.published} " in registers,
-            "register log not linked to this withdrawal")
+            "register log not linked to the preceding MM0 completion")
     if domain:
         domain_resume([r for r in rows if r.ns > end], wake, end, registers)
     print(f"REPRODUCED MM0 timeout idle_ns={wake.ns - end} "
@@ -202,14 +279,17 @@ if __name__ == "__main__":
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--split", action="store_true", help="require H markers and solo MM0")
-    parser.add_argument("--domain", action="store_true", help="require I sequencing including split")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--domain", action="store_true", help="require I sequencing including split")
+    mode.add_argument("--peak", action="store_true", help="require J peak then normal vote")
     parser.add_argument("--expect-timeout", type=Path, metavar="REGISTERS",
                         help="verify a failed wake against its RPMh register dump")
     args = parser.parse_args()
     before = history(args.before.read_text())
+    split = args.split or args.domain or args.peak
     if args.expect_timeout:
         verify_timeout(before, args.after.read_text(), args.expect_timeout.read_text(),
-                       args.split or args.domain, args.domain)
+                       split, args.domain, args.peak)
     else:
-        verify(before, history(args.after.read_text()), args.split or args.domain, args.domain)
+        verify(before, history(args.after.read_text()), split, args.domain, args.peak)
         print("PASS CN1/MM0 batch order and full MM0 withdrawal/reacquisition")

@@ -30,7 +30,7 @@ def generate(kernel, pkg, label):
     assert "funcs->atomic_commit_tail(state);" in fn(drm, "commit_tail")
     tail = fn(atomic, "msm_atomic_commit_tail")
     assert tail.index("->enable_commit(kms)") < tail.index("->wait_flush(kms, crtc_mask)")
-    assert ("salami_atomic_commit" in kms) == (label in {"D", "E", "F", "G", "H", "I"})
+    assert ("salami_atomic_commit" in kms) == (label in {"D", "E", "F", "G", "H", "I", "J"})
     # Extend the existing MDSS fixture with a real PM parent/child relationship.
     mock = lab["MDSS_MOCK"].replace("int runtime_status,disable_depth;", """
         int runtime_status, disable_depth, runtime_error, last_status, request;
@@ -46,7 +46,7 @@ def generate(kernel, pkg, label):
         code.append(fn(pm, name))
     code += [DRM, fn(dpu, "dpu_kms_enable_commit"), fn(dpu, "dpu_kms_disable_commit"),
              TAIL, tail, fn(drm, "drm_atomic_helper_commit")]
-    if label in {"D", "E", "F", "G", "H", "I"}:
+    if label in {"D", "E", "F", "G", "H", "I", "J"}:
         init = fn(kms, "msm_drm_kms_init")
         assert "if (msm_mdss_is_salami(dev->parent))" in init
         assert "funcs = &salami_config_funcs;" in init and "helper_private = &salami_helper_funcs;" in init
@@ -294,9 +294,9 @@ if __name__ == "__main__":
         raise RuntimeError("Assertions required")
     kernel, control, *candidates = map(Path, sys.argv[1:])
     if not candidates:
-        raise ValueError("Supply a B control and at least one D, E, F, G, H or I candidate")
+        raise ValueError("Supply a B control and at least one D, E, F, G, H, I or J candidate")
     for pkg in [control, *candidates]:
-        name, = [v for v in "BDEFGHI" if (pkg / f"lab-{v}/boot.img").is_file()]
+        name, = [v for v in "BDEFGHIJ" if (pkg / f"lab-{v}/boot.img").is_file()]
         assert (name == "B") == (pkg == control)
         print("Testing", name, flush=True)
         subprocess.run(["sha256sum", "--quiet", "--strict", "-c", "SHA256SUMS"], cwd=pkg, check=True)

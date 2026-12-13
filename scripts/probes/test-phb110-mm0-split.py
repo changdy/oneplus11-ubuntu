@@ -2,7 +2,7 @@
 """Exercise G/H from MDSS to BCM with one simulated stalled TCS, ARM64/QEMU.
 
 Arguments: pristine kernel, PHB110 command-db dump, G and H rebuild directories,
-G failure log, optional I rebuild. CPU is a synthetic client of the actual SM8550 path. Neither
+G failure log, optional I then J rebuilds. CPU is a synthetic client of the actual SM8550 path. Neither
 hardware completions, timing, nor voltage domains can be verified here.
 """
 from pathlib import Path
@@ -82,8 +82,8 @@ def main():
     if not __debug__:
         raise RuntimeError("Assertions required")
     kernel, db, g, h, log, *extra = (Path(s).resolve() for s in sys.argv[1:])
-    assert len(extra) <= 1
-    for label, pkg in zip("GHI", (g, h, *extra)):
+    assert len(extra) <= 2
+    for label, pkg in zip("GHIJ", (g, h, *extra)):
         with tempfile.TemporaryDirectory() as raw:
             td = Path(raw)
             src = generate(td, kernel, pkg, label, db.read_text(), log.read_text())
@@ -94,6 +94,8 @@ def main():
             modes = ["normal", "stall", "memory", "peer", "manual", "blocked", "shape", "withdraw"]
             if label == "I":
                 modes += ["raise", "drop", "both", "domain"]
+            if label == "J":
+                modes.append("settle")
             for mode in modes:
                 print(label, mode, flush=True)
                 result = sp.check_output(["qemu-aarch64-static", exe, mode])
@@ -106,8 +108,10 @@ def main():
                     for line in result.decode().splitlines():
                         if line.startswith("PASS"):
                             print(line, flush=True)
-    print("PASS", "G/H/I" if extra else "G/H",
-          "active words, flags and low-power payloads match after normalizing boundaries")
+    print("PASS", "/".join("GHIJ"[:2+len(extra)]),
+          "steady words, flags and low-power payloads match after normalizing boundaries")
+    if len(extra) == 2:
+        print("PASS J separate 0x60000bb2, restore 0x600001df, faults at each submission")
 
 
 if __name__ == "__main__":

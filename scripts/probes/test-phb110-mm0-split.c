@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Included after test-phb110-mdss-path.c setup by test-phb110-mm0-split.py. */
-#ifdef LAB_I
+#if defined(LAB_I) || defined(LAB_J)
 #define LAB_H
+#endif
+#ifdef LAB_J
+#define PEAK 1
+#else
+#define PEAK 0
 #endif
 #ifdef LAB_H
 #define SPLIT 1
@@ -55,10 +60,12 @@ static void shapes(void)
     mm_source = "rollback";
     assert(!salami_mm0_data_batch(captured, 5, one));
     mm_source = "mdss";
-    assert(!salami_mm0_restore(&v, captured) && active_writes == 2);
+    assert(!salami_mm0_restore(&v, captured) && active_writes == 2 + PEAK);
     assert(sent[0].count == 4 && sent[1].count == 1);
+    if (PEAK)
+        assert(find(1, MM0).data == 0x60000bb2 && find(1, MM0).wait);
     for (int i = 0; i < 5; i++) {
-        struct tcs_cmd c = find(i == 3, captured[i].addr);
+        struct tcs_cmd c = find(i == 3 ? 1 + PEAK : 0, captured[i].addr);
         assert(c.data == captured[i].data && c.wait == captured[i].wait);
     }
     puts("PASS captured AMC request, malformed groups, waits, commit flags and rollback");
@@ -76,6 +83,7 @@ int main(int argc, char **argv)
     }
     bool manual = !strcmp(mode, "manual"), peer_active = !strcmp(mode, "peer");
     bool normal = !strcmp(mode, "normal"), stall = !strcmp(mode, "stall");
+    bool settle = PEAK && !strcmp(mode, "settle");
     bool memory = !strcmp(mode, "memory"), conflict = !strcmp(mode, "blocked");
     bool withdraw = !strcmp(mode, "withdraw");
     if (manual) {
@@ -112,6 +120,8 @@ int main(int argc, char **argv)
         }
         if (memory || stall)
             fail_at = 3 + (stall && split);
+        if (settle)
+            fail_at = 5;
         clock_on = read_attempts = 0;
 #ifdef LAB_I
         if (domain_fault(mode))
@@ -123,7 +133,7 @@ int main(int argc, char **argv)
 #ifdef LAB_H
         assert(!v.mm0_cold);
 #endif
-        if (memory || stall || conflict) {
+        if (memory || stall || settle || conflict) {
             assert(ret == -ETIMEDOUT && !clock_on && !read_attempts);
             assert(!data.reqs[0].peak_bw && !regs.reqs[0].peak_bw);
             if (conflict) {
@@ -132,10 +142,14 @@ int main(int argc, char **argv)
                 return 0;
             }
             assert(active_writes == fail_at);
-            bool solo = split && stall;
+            bool solo = split && (stall || settle);
             assert(late_count == (solo ? 1 : split ? 4 : 5));
             if (solo)
                 assert(late[0].addr == MM0);
+            if (solo && PEAK) {
+                assert(late[0].data == (settle ? 0x600001df : 0x60000bb2));
+                assert(mm0_wire == (settle ? 0x60000bb2 : 0x40000000));
+            }
             if (memory && split)
                 for (int j = 0; j < late_count; j++)
                     assert(late[j].addr != MM0);
@@ -145,9 +159,14 @@ int main(int argc, char **argv)
             printf("PASS MDSS=-110 clock=0 read=0 pending=%u cpu=%d\n", late_count, cpu_ret);
             return 0;
         }
-        assert(!ret && clock_on && active_writes == 4 + split);
-        assert(find(2 + split, MM0).data == 0x600001df);
-        assert(find(3 + split, CN1).data == 0x6000006b);
+        int offset = split ? 1 + PEAK : 0;
+        assert(!ret && clock_on && active_writes == 4 + offset);
+        assert(find(2 + offset, MM0).data == 0x600001df && find(2 + offset, MM0).wait);
+        assert(find(3 + offset, CN1).data == 0x6000006b);
+        if (PEAK && split) {
+            assert(find(3, MM0).data == 0x60000bb2 && sent[4].count == 1);
+            assert(mm0_wire == 0x600001df);
+        }
         assert(sent[2].count == (split ? 4 : 5));
         if (split)
             assert(sent[3].count == 1 && sent[3].cmd[0].wait);
@@ -155,8 +174,8 @@ int main(int argc, char **argv)
         if (normal) {
             dump(0); dump(1);
             for (int j = 0; j < ARRAY_SIZE(captured); j++)
-                show(find(2 + (split && j == 3), captured[j].addr));
-            dump(3 + split);
+                show(find(2 + (j == 3 ? offset : 0), captured[j].addr));
+            dump(3 + offset);
             printf("lp=%u\n", low_power_writes);
         }
     }
