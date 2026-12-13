@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Included after test-phb110-mdss-path.c setup by test-phb110-mm0-split.py. */
+#ifdef LAB_K
+#define LAB_I
+#define LAB_J
+#endif
 #if defined(LAB_I) || defined(LAB_J)
 #define LAB_H
 #endif

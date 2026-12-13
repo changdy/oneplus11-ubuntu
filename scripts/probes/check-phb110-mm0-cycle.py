@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the CN1/MM0 order from PHB110 lab G/H/I/J captures, without device access.
+"""Check the CN1/MM0 order from PHB110 lab G/H/I/J/K captures, without device access.
 
 A CN1 result is a batch return, not a per-command IRQ. An independent
 display/PM observation is still required for a successful wake.
@@ -126,9 +126,9 @@ def domain_resume(rows, wake, since, registers=None):
 PEAK = 0x60000BB2
 
 
-def peak_resume(rows, vote, end, failure=False):
+def peak_resume(rows, vote, end, failure=False, domain=False):
     markers = [r for r in rows if r.event in ("mem-result", "mm0-peak", "mm0-only")]
-    require(not any(r.event == "domain-up" for r in rows), "combined domain experiment")
+    require(any(r.event == "domain-up" for r in rows) == domain, "wrong domain mode")
     require([r.event for r in markers[:2]] == ["mem-result", "mm0-peak"]
             and len(markers) in (2, 3), "missing or repeated peak")
     mem, peak = markers[:2]
@@ -159,7 +159,7 @@ def recovery(rows, since, split=False, domain=False, peak=False):
             and all(r.a == r.b and r.a & (1 << 29) for r in votes), "unexpected resume")
     require(vote.ns - since >= 2_000_000_000, "less than two seconds after withdrawal")
     if peak:
-        first = peak_resume([r for r in recent if r.ns < reg.ns], vote, reg.ns)
+        first = peak_resume([r for r in recent if r.ns < reg.ns], vote, reg.ns, domain=domain)
         # Validate the second response against the original 400 MB/s vote.
         delay, done = receipt([r for r in rows if r is not first], vote, 0)
     else:
@@ -184,13 +184,13 @@ def continuation(previous, current):
     return previous + current[len(overlap):]
 
 
-def repeat_baseline(rows):
+def repeat_baseline(rows, domain=False):
     """A repeat is allowed only after a verified J wake in the same boot."""
     peaks = [r for r in rows if r.event == "mm0-peak"]
     require(peaks, "no preceding peak in history")
     off = [r for r in rows if r.event == "mm0-off"]
     require(off and off[-1].ns < peaks[-1].ns, "last withdrawal was not followed by a peak")
-    recovery(rows, off[-1].ns, split=True, peak=True)
+    recovery(rows, off[-1].ns, split=True, peak=True, domain=domain)
     require(not any(r.addr == MM1 and r.ns > off[-1].ns for r in rows),
             "unexpected MM1 activity since previous wake")
     vote = [r for r in rows if r.event == "vote" and r.addr == MM0][-1]
@@ -200,15 +200,15 @@ def repeat_baseline(rows):
     return rows[-1].ns
 
 
-def verify_repeat(previous, before, after):
+def verify_repeat(previous, before, after, domain=False):
     full = continuation(previous, before)
-    start = repeat_baseline(full)
+    start = repeat_baseline(full, domain)
     combined = continuation(full, after)
     votes = [i for i, r in enumerate(combined) if r.ns > start and r.event == "vote"
              and r.addr == MM0]
     require(len(votes) >= 2, "missing repeated withdrawal or wake")
     end = withdrawal(combined[:votes[1]], start, True)
-    recovery(combined, end, split=True, peak=True)
+    recovery(combined, end, split=True, peak=True, domain=domain)
     require(not any(r.addr == MM1 and r.ns > start for r in combined), "MM1 changed")
     return combined
 
@@ -245,7 +245,7 @@ def verify_timeout(before, snapshot, registers, split=False, domain=False, peak=
             and int(terminal[0]) > wake.ns, "wrong resume request")
     prior = None
     if peak:
-        prior = peak_resume([r for r in rows if r.ns > end], wake, int(terminal[0]), True)
+        prior = peak_resume([r for r in rows if r.ns > end], wake, int(terminal[0]), True, domain)
     else:
         require(not any(r.addr == MM0 and r.event.startswith("irq-")
                         for r in rows[votes[1]:]), "unexpected MM0 IRQ")
@@ -279,9 +279,8 @@ if __name__ == "__main__":
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--split", action="store_true", help="require H markers and solo MM0")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--domain", action="store_true", help="require I sequencing including split")
-    mode.add_argument("--peak", action="store_true", help="require J peak then normal vote")
+    parser.add_argument("--domain", action="store_true", help="require I domain sequence, with --peak for K")
+    parser.add_argument("--peak", action="store_true", help="require J peak then normal vote, with --domain for K")
     parser.add_argument("--expect-timeout", type=Path, metavar="REGISTERS",
                         help="verify a failed wake against its RPMh register dump")
     args = parser.parse_args()

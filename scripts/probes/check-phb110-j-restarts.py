@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit saved PHB110 J windows in boot order. No SSH, reboot or device writes.
+"""Audit saved PHB110 J or K windows in boot order. No SSH, reboot or device writes.
 
 Pass each trial directory as SECONDS=DIR. Use --series for a first boot and
 three or four consecutive reboots followed by an installed-kernel return.
@@ -18,6 +18,8 @@ cycle = runpy.run_path(str(Path(__file__).with_name("check-phb110-mm0-cycle.py")
 require = cycle["require"]
 BOOT = "329c80a105c10ecb04589eafc0c92187b4304a1c80defb64785a3538b0f725bf"
 NOTES = "a3c61c46aa3cb2f53b86e3d94bc7ccf5ea7cb33f1c679446da87adbd6a5c51c8"
+K_BOOT = "1f76556790cabfb8be7143ba928c773843af01e63e4c94f0a9134cd04de7d575"
+K_NOTES = "32cc9d6cedd030ae93c4dfe260fe80db5a8e5e548fa47ffaa8dd3787798b758e"
 ON = r"dpms=On enabled=enabled light=[1-9]\d* control=on pm=active class=greeter greetd=active phoc=1 phrog=1"
 OFF = "dpms=Off enabled=disabled"
 
@@ -32,10 +34,12 @@ def boot_id(directory, name="boot-id"):
     return raw
 
 
-def audit(d, seconds, expected, repeats=()):
+def audit(d, seconds, expected, repeats=(), domain=False):
+    label, boot, notes = ("K", K_BOOT, K_NOTES) if domain else ("J", BOOT, NOTES)
+    result_pattern = rf"^PASS {label} suspended_ms=(\d+) kms=(\d+) dsi=(\d+) brightness=(\d+) control=on$"
     ident = boot_id(d)
     require(ident != boot_id(d, "original-id") and ident == read(d, "passed"), "boot changed or incomplete")
-    require(read(d, "boot-attempt") == BOOT, "unexpected temporary boot digest")
+    require(read(d, "boot-attempt") == boot, "unexpected temporary boot digest")
     for fname in ("pre-readback.log", "readback.log"):
         require(read(d, fname).splitlines() == expected, f"changed readback in {fname}")
     displays = read(d, "display.log")
@@ -43,7 +47,7 @@ def audit(d, seconds, expected, repeats=()):
     require(re.search(ON, displays) and all(row.split()[1] == ident[:8] for row in displays.splitlines()),
             "initial display not confirmed")
     for snapshot in (initial, health):
-        require(snapshot.splitlines()[0] == ident and snapshot.splitlines()[1].split()[0] == NOTES,
+        require(snapshot.splitlines()[0] == ident and snapshot.splitlines()[1].split()[0] == notes,
                 "mismatched kernel or session")
     require(OFF in initial and "control=on pm=active class=greeter" in initial,
             "no natural blank under hold")
@@ -57,14 +61,14 @@ def audit(d, seconds, expected, repeats=()):
     require(read(d, "before-errors.log") == read(d, "after-errors.log"), "new wake errors")
     differences = sorted(set(read(d, "boot-errors.log").splitlines()) -
                          set(read(d, "prev-errors.log").splitlines()))
-    results = re.findall(r"^PASS J suspended_ms=(\d+) kms=(\d+) dsi=(\d+) brightness=(\d+) control=on$",
+    results = re.findall(result_pattern,
                          read(d, "unit.log"), re.M)
     require(len(results) == 1, "missing or repeated PM result")
     duration, kms, dsi, light = map(int, results[0])
     require(duration >= seconds * 1000 and min(kms, dsi, light) > 0, "PM duration or counters")
     before, after = (cycle["history"](read(d, name + ".log")) for name in ("before", "after"))
     with contextlib.redirect_stdout(io.StringIO()):
-        cycle["verify"](before, after, split=True, peak=True)
+        cycle["verify"](before, after, split=True, peak=True, domain=domain)
     recent = after[len(before):]
     off, = [r for r in recent if r.event == "mm0-off"]
     peak, = [r for r in recent if r.event == "mm0-peak"]
@@ -85,7 +89,7 @@ def audit(d, seconds, expected, repeats=()):
         require(read(trial, "passed") == ident, "repeat boot changed")
         pre, post = (cycle["history"](read(trial, key + ".log")) for key in ("before", "after"))
         with contextlib.redirect_stdout(io.StringIO()):
-            after = cycle["verify_repeat"](after, pre, post)
+            after = cycle["verify_repeat"](after, pre, post, domain=domain)
         off = [r for r in after if r.event == "mm0-off"][-1]
         peak = [r for r in after if r.event == "mm0-peak"][-1]
         vote = next(r for r in after if r.event == "vote" and r.addr == cycle["MM0"] and r.ns > off.ns)
@@ -96,13 +100,13 @@ def audit(d, seconds, expected, repeats=()):
         require(OFF in initial and re.search(ON, health) and "readonly_ufs_probe=65536 bytes" in health
                 and "'failed_units': []" in health and "'dstate_threads': []" in health, "repeat health")
         for state in (initial, health):
-            require(state.splitlines()[0] == ident and state.splitlines()[1].split()[0] == NOTES,
+            require(state.splitlines()[0] == ident and state.splitlines()[1].split()[0] == notes,
                     "mismatched repeat session")
         require(read(d, "after-errors.log") == read(trial, "before-errors.log")
                 == read(trial, "after-errors.log"), "new repeat errors")
         require(read(trial, "before-alerts.log") == read(trial, "after-alerts.log") == "clear",
                 "kernel alert in repeat")
-        result, = re.findall(r"^PASS J suspended_ms=(\d+) kms=(\d+) dsi=(\d+) brightness=(\d+) control=on$",
+        result, = re.findall(result_pattern,
                              read(trial, "unit.log"), re.M)
         duration, kms, dsi, light = map(int, result)
         require(duration >= minimum * 1000 and min(kms, dsi, light) > 0, "bad repeat counters")
@@ -114,6 +118,7 @@ def audit(d, seconds, expected, repeats=()):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--domain", action="store_true", help="verify K image and domain sequence instead of J")
     ap.add_argument("--series", action="store_true")
     ap.add_argument("--repeat", type=int, action="append", default=[], metavar="SECONDS",
                     help="additional wake in again-N on the last boot, repeatable")
@@ -131,7 +136,7 @@ def main():
         require(seconds >= 2, "invalid duration")
         if args.series:
             require(boot_id(d, "original-id") == last, "nonconsecutive boots")
-        last = audit(d, seconds, expected, args.repeat if i == len(trials)-1 else ())
+        last = audit(d, seconds, expected, args.repeat if i == len(trials)-1 else (), domain=args.domain)
         require(last not in seen, "reused boot")
         seen.add(last)
     if args.series:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synthetic regression checks for the lab J history parser. No device access."""
+"""Synthetic regression checks for the lab J and K history parser. No device access."""
 import contextlib
 import io
 from pathlib import Path
@@ -92,6 +92,33 @@ class Peak(unittest.TestCase):
             V["verify_repeat"](rows, start, tail)
         with self.assertRaises(RuntimeError):
             V["verify_repeat"](rows, start, end[1:])
+
+    def test_combined_require_both_receipts_and_release(self):
+        up = ("182999999980 0 other irq-rr 0x30080 4 0x10101 0 182999999970\n"
+              "182999999990 5 other domain-up 0 256 0 0 0\n")
+        drop = "183000000110 5 other domain-drop 0 0 0 0 0\n"
+        def combined(events):
+            return events.replace("183000000010 5 mdss", up + "183000000010 5 mdss")
+        def check(events):
+            V["verify"](self.before, V["history"](capture(events)),
+                        split=True, domain=True, peak=True)
+        successful = combined(OK) + drop
+        check(successful)
+        for events in (OK, combined(OK), successful.replace("0x30080 4", "0x30080 1"),
+                       successful.replace("mm0-peak", "missing")):
+            with self.assertRaises(RuntimeError):
+                check(events)
+        with self.assertRaises(RuntimeError):
+            self.success(successful)
+        frozen = capture(combined(START) + ERROR, 1)
+        registers = ("MM boot registers cmd=0 addr=0x50030 data=0x60000bb2 msgid=0x10108 status=0x101\n"
+                     "MM boot prior-ack addr=0x50030 publish_ns=180000000030 irq_ns=0\n"
+                     "MM boot prior-ack addr=0x30080 publish_ns=182999999970 irq_ns=0\n"
+                     "Salami MM0 domain NOM resume=-110 release=0\n")
+        V["verify_timeout"](self.before, frozen, registers, True, True, True)
+        with self.assertRaises(RuntimeError):
+            V["verify_timeout"](self.before, frozen, registers.replace("release=0", "release=-5"),
+                                True, True, True)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 """Exercise G/H from MDSS to BCM with one simulated stalled TCS, ARM64/QEMU.
 
 Arguments: pristine kernel, PHB110 command-db dump, G and H rebuild directories,
-G failure log, optional I then J rebuilds. CPU is a synthetic client of the actual SM8550 path. Neither
+G failure log, optional I, J then K rebuilds. CPU is a synthetic client of the actual SM8550 path. Neither
 hardware completions, timing, nor voltage domains can be verified here.
 """
 from pathlib import Path
@@ -63,7 +63,7 @@ def generate(td, kernel, pkg, label, db, log):
         for (unsigned j=0; j<n; j++)
             printf("%05x=%08x/%d\n", cmd[j].addr,cmd[j].data,cmd[j].wait);
     """)
-    if label == "I":
+    if label in ("I", "K"):
         core = (pkg / "image-kernel-upper/drivers/pmdomain/core.c").read_text()
         resume = fn(core, "genpd_runtime_resume")
         assert resume.index("genpd_unlock(genpd)") < resume.index("genpd_start_dev(") < resume.index(
@@ -82,8 +82,8 @@ def main():
     if not __debug__:
         raise RuntimeError("Assertions required")
     kernel, db, g, h, log, *extra = (Path(s).resolve() for s in sys.argv[1:])
-    assert len(extra) <= 2
-    for label, pkg in zip("GHIJ", (g, h, *extra)):
+    assert len(extra) <= 3
+    for label, pkg in zip("GHIJK", (g, h, *extra)):
         with tempfile.TemporaryDirectory() as raw:
             td = Path(raw)
             src = generate(td, kernel, pkg, label, db.read_text(), log.read_text())
@@ -92,9 +92,9 @@ def main():
                     "-Wno-pointer-sign", "-DLAB_" + label, "-x", "c", "-", "-I", td,
                     "-o", exe], input=src, text=True, check=True)
             modes = ["normal", "stall", "memory", "peer", "manual", "blocked", "shape", "withdraw"]
-            if label == "I":
+            if label in ("I", "K"):
                 modes += ["raise", "drop", "both", "domain"]
-            if label == "J":
+            if label in ("J", "K"):
                 modes.append("settle")
             for mode in modes:
                 print(label, mode, flush=True)
@@ -108,9 +108,9 @@ def main():
                     for line in result.decode().splitlines():
                         if line.startswith("PASS"):
                             print(line, flush=True)
-    print("PASS", "/".join("GHIJ"[:2+len(extra)]),
+    print("PASS", "/".join("GHIJK"[:2+len(extra)]),
           "steady words, flags and low-power payloads match after normalizing boundaries")
-    if len(extra) == 2:
+    if len(extra) >= 2:
         print("PASS J separate 0x60000bb2, restore 0x600001df, faults at each submission")
 
 
