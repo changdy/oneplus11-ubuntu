@@ -1,0 +1,116 @@
+--- a/drivers/interconnect/qcom/bcm-voter.c
++++ b/drivers/interconnect/qcom/bcm-voter.c
+@@ -25,7 +25,7 @@
+ 
+ static bool salami_mm_boot_floor;
+ module_param(salami_mm_boot_floor, bool, 0444);
+-MODULE_PARM_DESC(salami_mm_boot_floor, "Salami boot-only minimum MM0/MM1 active votes");
++MODULE_PARM_DESC(salami_mm_boot_floor, "Salami boot floor and single MM0 idle experiment");
+ 
+ /* Both resources are in VCD 4 on the verified Salami command database. */
+ static const u32 salami_mm_addrs[] = { 0x50030, 0x50034 };
+@@ -40,11 +40,14 @@
+  * @ws_list: list containing bcms that have different wake/sleep votes
+  * @voter_node: list of bcm voters
+  * @tcs_wait: mask for which buckets require TCS completion
+- * @mm_floor_work: one-shot release of the temporary Salami active votes
++ * @mm_floor_work: release temporary active votes under the voter lock
+  * @mm_floor_deadline: latest time at which a new floor can be applied
+  * @mm_floor_idle: resources whose latest aggregated active vote was zero
+  * @mm_floor_sent: floors possibly on hardware after a submission attempt
+  * @mm_floor_armed: Salami floor can apply and has a release scheduled
++ * @mm0_opt_out: an explicit early release also disables the lab test
++ * @mm0_test_ready: permit one MM0 idle interval after verified handoff
++ * @mm0_test_used: switch the one-shot work to MM0 only, never rearm
+  */
+ struct bcm_voter {
+ 	struct device *dev;
+@@ -59,6 +62,9 @@
+ 	unsigned int mm_floor_idle;
+ 	unsigned int mm_floor_sent;
+ 	bool mm_floor_armed;
++	bool mm0_opt_out;
++	bool mm0_test_ready;
++	bool mm0_test_used;
+ };
+ 
+ static int cmp_vcd(void *priv, const struct list_head *a, const struct list_head *b)
+@@ -191,6 +197,9 @@
+ 				break;
+ 		}
+ 		if (mm == ARRAY_SIZE(salami_mm_addrs))
++			continue;
++
++		if (voter->mm0_test_used && mm != 0)
+ 			continue;
+ 
+ 		*touched |= BIT(mm);
+@@ -242,6 +251,19 @@
+ 			ret = rpmh_write_batch(voter->dev, RPMH_ACTIVE_ONLY_STATE,
+ 					       cmds, count);
+ 	}
++	if (voter->mm0_test_used) {
++		salami_mm_note("idle-end", 0, idle, 0, ret, 0);
++		if (ret)
++			dev_warn(voter->dev, "Salami MM0 idle release failed (%d)\n", ret);
++		goto unlock;
++	}
++
++	/* Match the observed boot: only idle MM1 was successfully released,
++	 * and the DSI frame followed an acknowledged real MDSS vote.
++	 */
++	if (!ret && !voter->mm0_opt_out && idle == BIT(1) &&
++	    !(voter->mm_floor_idle & BIT(0)) && salami_mm_handed_off())
++		voter->mm0_test_ready = true;
+ 	salami_mm_note("release", 0, idle, salami_mm_handed_off(), ret, 0);
+ 	if (ret)
+ 		dev_warn(voter->dev, "Salami MM boot floor ended, zero vote failed (%d), mask=%#x\n",
+@@ -264,6 +286,8 @@
+ 		return -EINVAL;
+ 
+ 	mutex_lock(&voter->lock);
++	voter->mm0_opt_out = true;
++	voter->mm0_test_ready = false;
+ 	if (voter->mm_floor_armed) {
+ 		voter->mm_floor_deadline = jiffies;
+ 		mod_delayed_work(system_wq, &voter->mm_floor_work, 0);
+@@ -519,6 +543,24 @@
+ 				salami_mm_vote_begin(mm_raw[mm]);
+ 		}
+ 	}
++	/* Lab E: cover just the first post-boot MM0 idle interval. Only
++	 * change AMC data, preserving the command order, VCD tail and wait.
++	 * Do not extend the deadline on duplicate withdrawals.
++	 */
++	if (voter->mm0_test_ready && (mm_mask & BIT(0)) &&
++	    !(mm_raw[0] & BCM_TCS_CMD_VALID_MASK)) {
++		voter->mm0_test_ready = false;
++		if (mm_mask == BIT(0) && mm_raw[0] == BCM_TCS_CMD_COMMIT_MASK) {
++			voter->mm0_test_used = true;
++			voter->mm_floor_sent = 0;
++			voter->mm_floor_idle = 0;
++			voter->mm_floor_deadline = jiffies + 10 * HZ;
++			voter->mm_floor_armed = true;
++			mod_delayed_work(system_wq, &voter->mm_floor_work, 10 * HZ);
++			salami_mm_note("idle-begin", salami_mm_addrs[0], 10, 0, 0, 0);
++		}
++	}
++
+ 	if (voter->mm_floor_armed)
+ 		floored = salami_mm_floor_apply(voter, cmds, num_cmds, &touched);
+ 	if (mm_mask) {
+@@ -559,6 +601,14 @@
+ 		goto out;
+ 	}
+ 	voter->mm_floor_sent &= ~(touched & ~floored);
++	if (voter->mm0_test_used && voter->mm_floor_armed &&
++	    (touched & BIT(0)) && !(floored & BIT(0))) {
++		/* A real vote (or a zero after expiry) has superseded the
++		 * minimum. The pending work will see an unarmed voter.
++		 */
++		voter->mm_floor_armed = false;
++		salami_mm_note("idle-end", salami_mm_addrs[0], 0, mm_raw[0], 0, 0);
++	}
+ 
+ 	list_for_each_entry_safe(bcm, bcm_tmp, &voter->commit_list, list)
+ 		list_del_init(&bcm->list);

@@ -1,0 +1,104 @@
+--- a/drivers/interconnect/qcom/bcm-voter.c
++++ b/drivers/interconnect/qcom/bcm-voter.c
+@@ -25,7 +25,7 @@
+ 
+ static bool salami_mm_boot_floor;
+ module_param(salami_mm_boot_floor, bool, 0444);
+-MODULE_PARM_DESC(salami_mm_boot_floor, "Salami boot-only minimum MM0/MM1 active votes");
++MODULE_PARM_DESC(salami_mm_boot_floor, "Salami boot floor and experimental MM0 runtime minimum");
+ 
+ /* Both resources are in VCD 4 on the verified Salami command database. */
+ static const u32 salami_mm_addrs[] = { 0x50030, 0x50034 };
+@@ -45,6 +45,8 @@
+  * @mm_floor_idle: resources whose latest aggregated active vote was zero
+  * @mm_floor_sent: floors possibly on hardware after a submission attempt
+  * @mm_floor_armed: Salami floor can apply and has a release scheduled
++ * @mm0_opt_out: do not start the test after an explicit release
++ * @mm0_runtime_min: apply a minimum to standalone idle MM0 active votes
+  */
+ struct bcm_voter {
+ 	struct device *dev;
+@@ -59,6 +61,8 @@
+ 	unsigned int mm_floor_idle;
+ 	unsigned int mm_floor_sent;
+ 	bool mm_floor_armed;
++	bool mm0_opt_out;
++	bool mm0_runtime_min;
+ };
+ 
+ static int cmp_vcd(void *priv, const struct list_head *a, const struct list_head *b)
+@@ -242,7 +246,19 @@
+ 			ret = rpmh_write_batch(voter->dev, RPMH_ACTIVE_ONLY_STATE,
+ 					       cmds, count);
+ 	}
+-	salami_mm_note("release", 0, idle, salami_mm_handed_off(), ret, 0);
++	/* Lab F starts only in the handoff state observed on PHB110: a
++	 * confirmed display frame, a real MM0 vote, and only MM1 released.
++	 * Sample handoff once so the history records the exact decision.
++	 */
++	{
++		bool ready = salami_mm_handed_off();
++
++		voter->mm0_runtime_min = !ret && !voter->mm0_opt_out && ready &&
++			idle == BIT(1) && !(voter->mm_floor_idle & BIT(0));
++		salami_mm_note("release", 0, idle, ready, ret, 0);
++		if (voter->mm0_runtime_min)
++			salami_mm_note("runtime-ready", salami_mm_addrs[0], 1, 1, 0, 0);
++	}
+ 	if (ret)
+ 		dev_warn(voter->dev, "Salami MM boot floor ended, zero vote failed (%d), mask=%#x\n",
+ 			 ret, idle);
+@@ -264,6 +280,11 @@
+ 		return -EINVAL;
+ 
+ 	mutex_lock(&voter->lock);
++	/* An explicit request opts out of future minimum votes. Never send
++	 * an unsolicited withdrawal across another client's active vote.
++	 */
++	voter->mm0_opt_out = true;
++	voter->mm0_runtime_min = false;
+ 	if (voter->mm_floor_armed) {
+ 		voter->mm_floor_deadline = jiffies;
+ 		mod_delayed_work(system_wq, &voter->mm_floor_work, 0);
+@@ -473,6 +494,7 @@
+ 	int commit_idx[MAX_VCD + 1];
+ 	struct tcs_cmd cmds[MAX_BCMS];
+ 	unsigned int touched = 0, floored = 0;
++	bool runtime_min = false;
+ 	u32 mm_raw[2] = {};
+ 	unsigned int mm_mask = 0;
+ 	size_t n;
+@@ -519,8 +541,22 @@
+ 				salami_mm_vote_begin(mm_raw[mm]);
+ 		}
+ 	}
+-	if (voter->mm_floor_armed)
++	if (voter->mm_floor_armed) {
+ 		floored = salami_mm_floor_apply(voter, cmds, num_cmds, &touched);
++	} else if (voter->mm0_runtime_min && mm_mask == BIT(0) &&
++		   mm_raw[0] == BCM_TCS_CMD_COMMIT_MASK) {
++		/* Repeat E's minimum for each matching idle request without
++		 * rearming a timer. Preserve actual requests, order, commit and
++		 * wait flags. Never touch shared MM0/MM1 or WAKE/SLEEP batches.
++		 */
++		for (n = 0; n < num_cmds; n++) {
++			if (cmds[n].addr == salami_mm_addrs[0] &&
++			    cmds[n].data == BCM_TCS_CMD_COMMIT_MASK) {
++				cmds[n].data |= BCM_TCS_CMD(0, 1, 1, 1);
++				runtime_min = true;
++			}
++		}
++	}
+ 	if (mm_mask) {
+ 		for (n = 0; n < num_cmds; n++) {
+ 			for (mm = 0; mm < ARRAY_SIZE(salami_mm_addrs); mm++)
+@@ -553,7 +589,8 @@
+ 	if (mm_mask & BIT(0))
+ 		salami_mm_vote_end(ret);
+ 	if (mm_mask)
+-		salami_mm_note("result", 0, mm_mask, floored, ret, 0);
++		salami_mm_note("result", 0, mm_mask,
++			       runtime_min ? BIT(0) : floored, ret, 0);
+ 	if (ret) {
+ 		pr_err("Error sending AMC RPMH requests (%d)\n", ret);
+ 		goto out;

@@ -36,6 +36,10 @@ def pad(data, size=4):
 
 
 def assemble(archive, modules, handoff):
+    return checked(compose(archive, modules, handoff), FIXED)
+
+
+def compose(archive, modules, handoff):
     checked(archive, BASE)
     additions = b""
     for index, name in enumerate(("msm.ko", "qcom-iris.ko")):
@@ -61,7 +65,7 @@ def assemble(archive, modules, handoff):
                 raise ValueError("wrong " + source)
         if name == b"bin/userdata-root":
             record = header[:54] + ("%08x" % len(handoff)).encode() + archive[offset+62:start]
-            return checked(pad(archive[:offset] + additions + record + pad(handoff) + archive[end:], 512), FIXED)
+            return pad(archive[:offset] + additions + record + pad(handoff) + archive[end:], 512)
         offset = end
     raise ValueError("no userdata handoff")
 

@@ -33,7 +33,11 @@ def once(text, old, new):
 
 
 def render(package, modules, config):
-    for name, digest in (("msm.ko", MSM), ("qcom-iris.ko", IRIS)):
+    return render_pair(package, modules, config, MSM)
+
+
+def render_pair(package, modules, config, msm_digest):
+    for name, digest in (("msm.ko", msm_digest), ("qcom-iris.ko", IRIS)):
         verified(modules / name, digest)
     lines = config.read_text().splitlines()
     command, = [s for s in lines if s.startswith("CONFIG_CMDLINE=")]
@@ -57,7 +61,7 @@ def render(package, modules, config):
     stage = once(stage, "for input in /sys/kernel/notes ",
                  f"for input in /proc/cmdline {msm_path} ")
     stage = once(stage, STOCK_NOTES + "  /sys/kernel/notes",
-                 f"{CMDLINE}  /proc/cmdline\n{MSM}  {msm_path}")
+                 f"{CMDLINE}  /proc/cmdline\n{msm_digest}  {msm_path}")
     # udev checks the loaded module's GNU note independently of the file.
     # Keep every device, boot ID and vendor check from the verified helper.
     identify = once(files[BASE + "/identify"].decode("ascii"),
@@ -70,7 +74,7 @@ def render(package, modules, config):
     for key, value in (("V3_CHECKS", checks), ("CMDLINE_SHA", CMDLINE),
                        ("STAGE_SHA", sha(stage.encode())), ("STAGE", stage.rstrip("\n"))):
         template = once(template, f"__{key}__", value)
-    template = template.replace("__MSM_SHA__", MSM).replace("__IRIS_SHA__", IRIS)
+    template = template.replace("__MSM_SHA__", msm_digest).replace("__IRIS_SHA__", IRIS)
     before, after = template.split("# __REMOUNT__\n")
     root = (HERE / "userdata-root.sh").read_text()
     root = once(root, "umount /newroot\nenable_userdata", before + "umount /newroot\nenable_userdata")

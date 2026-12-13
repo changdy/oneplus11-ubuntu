@@ -1,0 +1,31 @@
+
+# Stage only in initramfs tmpfs. Never replace a file on the installed system.
+salami_match() {
+    test -f "$1" && test ! -L "$1" && actual=$(sha256sum "$1") && test "${actual%% *}" = "$2"
+}
+salami_stage() {
+    target=60-persistent-v4l.rules
+    for d in /newroot/etc/udev/rules.d /newroot/usr/local/lib/udev/rules.d /run/udev/rules.d; do
+        if [ -e "$d/$target" ] || [ -L "$d/$target" ]; then return 1; fi
+    done
+    grep -q ' /run tmpfs ' /proc/mounts || return 1
+    salami_match "/newroot/usr/lib/udev/rules.d/$target" __VENDOR__ || return 1
+    salami_match /newroot/usr/lib/udev/v4l_id __HELPER__ || return 1
+    salami_match /newroot/usr/lib/modules/7.3.5-salami-phosh-adsp-rpmh-trial/kernel/drivers/media/platform/qcom/iris/qcom-iris.ko __MODULE__ || return 1
+    mkdir -p /run/udev/rules.d || return 1
+    mkdir /run/salami-iris-udev || return 1
+    cat > /run/salami-iris-udev/identify <<'END_SALAMI_HELPER'
+__IDENTIFY__END_SALAMI_HELPER
+    salami_match /run/salami-iris-udev/identify __IDENTIFY_HASH__ || return 1
+    chmod 0755 /run/salami-iris-udev/identify || return 1
+    cat /proc/sys/kernel/random/boot_id > /run/salami-iris-udev/boot-id || return 1
+    cat > /run/udev/iris-candidate <<'END_SALAMI_V4L'
+__RULE__END_SALAMI_V4L
+    salami_match /run/udev/iris-candidate __DIGEST__ || return 1
+    mv /run/udev/iris-candidate "/run/udev/rules.d/$target" || return 1
+}
+if salami_stage; then
+    report "IRIS one-boot rule ready __DIGEST__"
+else
+    report "IRIS one-boot rule skipped, keeping original udev probe"
+fi

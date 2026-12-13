@@ -1,0 +1,15 @@
+--- a/drivers/interconnect/qcom/bcm-voter.c
++++ b/drivers/interconnect/qcom/bcm-voter.c
+@@ -200,7 +200,11 @@
+ 		}
+ 
+ 		voter->mm_floor_idle |= BIT(mm);
+-		if (!before_deadline)
++		/* Never manufacture a zero here. Stop shielding future MM0
++		 * withdrawals only after a real, confirmed MDSS vote and DSI frame.
++		 * MM1 retains its own timer. No display means the original cutoff.
++		 */
++		if (!before_deadline || (!mm && salami_mm_handed_off()))
+ 			continue;
+ 
+ 		/* MM0 has numeric X/Y. MM1 enables using the one-hot Y bit. */

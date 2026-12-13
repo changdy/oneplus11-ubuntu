@@ -1,0 +1,24 @@
+    # Only the user WirePlumber service sees the extra XDG directory.
+    # Publish the unit drop-in last, with the normal /etc/xdg search path.
+    salami_camera_filter() (
+        umask 022
+__WP_CHECKS__
+        conf=/run/salami-iris-udev/conf/wireplumber/wireplumber.conf.d
+        unit=/run/systemd/user/wireplumber.service.d
+        test ! -e "$unit" && test ! -L "$unit" || exit 1
+        mkdir -p "$conf" "$unit" || exit 1
+        cat > "$conf/99-salami-iris.conf" <<'END_SALAMI_WP'
+__WP_RULE__END_SALAMI_WP
+        salami_match "$conf/99-salami-iris.conf" __WP_RULE_SHA__ || exit 1
+        cat > "$unit/iris-candidate" <<'END_SALAMI_UNIT'
+[Service]
+Environment=XDG_CONFIG_DIRS=/run/salami-iris-udev/conf:/etc/xdg
+END_SALAMI_UNIT
+        salami_match "$unit/iris-candidate" __WP_UNIT_SHA__ || exit 1
+        mv "$unit/iris-candidate" "$unit/99-salami-iris.conf"
+    )
+    if salami_camera_filter; then
+        report "Iris camera enumeration filter ready"
+    else
+        report "Iris camera enumeration filter skipped, keeping original WirePlumber policy"
+    fi

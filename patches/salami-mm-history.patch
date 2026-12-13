@@ -1,0 +1,253 @@
+diff --git a/include/soc/qcom/salami-mm.h b/include/soc/qcom/salami-mm.h
+new file mode 100644
+--- /dev/null
++++ b/include/soc/qcom/salami-mm.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef __SALAMI_MM_H
++#define __SALAMI_MM_H
++#include <linux/types.h>
++
++/* Built-in ICC + RPMh on PHB110. Only the frame notification crosses a module boundary. */
++void salami_mm_note(const char *what, u32 addr, u32 a, u32 b, int ret, u64 published);
++void salami_mm_frame_done(void);
++void salami_mm_start(void);
++void salami_mm_vote_begin(u32 raw);
++void salami_mm_vote_end(int ret);
++void salami_mm_ack(u32 data, bool complete);
++bool salami_mm_handed_off(void);
++#endif
+--- a/drivers/interconnect/core.c
++++ b/drivers/interconnect/core.c
+@@ -8,6 +8,9 @@
+ 
+ #include <linux/debugfs.h>
+ #include <linux/device.h>
++#include <soc/qcom/salami-mm.h>
++#include <linux/interrupt.h>
++#include <linux/ktime.h>
+ #include <linux/idr.h>
+ #include <linux/init.h>
+ #include <linux/interconnect.h>
+@@ -32,6 +35,139 @@
+ static DEFINE_MUTEX(icc_lock);
+ static DEFINE_MUTEX(icc_bw_lock);
+ static struct dentry *icc_debugfs_dir;
++
++/* Bounded trace for the PHB110 lab images. No allocation or printk in IRQ context.
++ * The raw lock is innermost. Readers snapshot the ring before formatting it.
++ */
++#define MM_HISTORY 256
++struct salami_mm_event {
++	u64 ns, published;
++	const char *what, *origin;
++	int pid, ret;
++	u32 addr, a, b;
++};
++
++static struct salami_mm_event mm_events[MM_HISTORY];
++static DEFINE_RAW_SPINLOCK(mm_log_lock);
++static unsigned int mm_next, mm_count;
++static bool mm_on, mm_frozen;
++static struct task_struct *mm_owner;
++static const char *mm_source;
++static bool mm_rollback;
++
++/* Only set and queried in the synchronous ICC call chain under icc_bw_lock.
++ * IRQ records are correlated by publish_ns, never by the interrupted task.
++ */
++static const char *mm_origin(void)
++{
++	if (in_interrupt() || current != READ_ONCE(mm_owner))
++		return "other";
++	return mm_rollback ? "rollback" : mm_source;
++}
++
++void salami_mm_note(const char *what, u32 addr, u32 a, u32 b, int ret, u64 published)
++{
++	unsigned long flags;
++
++	if (!READ_ONCE(mm_on) || READ_ONCE(mm_frozen))
++		return;
++	raw_spin_lock_irqsave(&mm_log_lock, flags);
++	if (!mm_frozen) {
++		mm_events[mm_next] = (struct salami_mm_event) {
++			.ns = ktime_get_ns(), .published = published,
++			.what = what, .origin = mm_origin(), .pid = current->pid,
++			.addr = addr, .a = a, .b = b, .ret = ret,
++		};
++		mm_next = (mm_next + 1) % MM_HISTORY;
++		mm_count = min(mm_count + 1, (unsigned int)MM_HISTORY);
++		if (ret == -ETIMEDOUT)
++			WRITE_ONCE(mm_frozen, true);
++	}
++	raw_spin_unlock_irqrestore(&mm_log_lock, flags);
++}
++
++static int salami_mm_history_show(struct seq_file *s, void *unused)
++{
++	struct salami_mm_event *copy, *e;
++	unsigned long flags;
++	unsigned int next, count, i;
++	bool frozen;
++
++	copy = kmalloc(sizeof(mm_events), GFP_KERNEL);
++	if (!copy)
++		return -ENOMEM;
++	raw_spin_lock_irqsave(&mm_log_lock, flags);
++	next = mm_next;
++	count = mm_count;
++	frozen = mm_frozen;
++	memcpy(copy, mm_events, sizeof(mm_events));
++	raw_spin_unlock_irqrestore(&mm_log_lock, flags);
++	seq_printf(s, "frozen=%d count=%u\n", frozen, count);
++	seq_puts(s, "ns pid origin event addr a b ret published_ns\n");
++	for (i = 0; i < count; i++) {
++		e = &copy[(next + MM_HISTORY - count + i) % MM_HISTORY];
++		seq_printf(s, "%llu %d %s %s %#x %#x %#x %d %llu\n", e->ns, e->pid,
++			   e->origin, e->what, e->addr, e->a, e->b, e->ret, e->published);
++	}
++	kfree(copy);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(salami_mm_history);
++
++enum { MM_IDLE, MM_SENDING, MM_ACKED, MM_WAIT_FRAME, MM_DONE };
++static atomic_t mm_stage = ATOMIC_INIT(MM_IDLE);
++
++void salami_mm_start(void)
++{
++	atomic_set(&mm_stage, MM_IDLE);
++	WRITE_ONCE(mm_on, true);
++	salami_mm_note("armed", 0, 0, 0, 0, 0);
++}
++
++/* The one verified apps voter serializes submissions. Disarm before a
++ * conflicting request. Synthetic floors and initial saturated votes do not qualify.
++ */
++void salami_mm_vote_begin(u32 raw)
++{
++	int old = atomic_read(&mm_stage);
++
++	if (old == MM_DONE || !READ_ONCE(mm_on))
++		return;
++	if (atomic_cmpxchg(&mm_stage, old, MM_IDLE) == MM_DONE)
++		return;
++	if ((raw & BIT(29)) && (raw & GENMASK(27, 0)) != GENMASK(27, 0) &&
++	    !strcmp(mm_origin(), "mdss"))
++		atomic_set(&mm_stage, MM_SENDING);
++}
++
++void salami_mm_ack(u32 data, bool complete)
++{
++	if (complete && (data & BIT(29)))
++		atomic_cmpxchg(&mm_stage, MM_SENDING, MM_ACKED);
++}
++
++void salami_mm_vote_end(int ret)
++{
++	if (ret)
++		atomic_cmpxchg(&mm_stage, MM_ACKED, MM_IDLE);
++	else
++		atomic_cmpxchg(&mm_stage, MM_ACKED, MM_WAIT_FRAME);
++	atomic_cmpxchg(&mm_stage, MM_SENDING, MM_IDLE);
++}
++
++void salami_mm_frame_done(void)
++{
++	if (atomic_read(&mm_stage) == MM_WAIT_FRAME &&
++	    atomic_cmpxchg(&mm_stage, MM_WAIT_FRAME, MM_DONE) == MM_WAIT_FRAME)
++		salami_mm_note("dsi-frame", 0x50030, 0, 0, 0, 0);
++}
++EXPORT_SYMBOL_GPL(salami_mm_frame_done);
++
++bool salami_mm_handed_off(void)
++{
++	return atomic_read(&mm_stage) == MM_DONE;
++}
++
+ 
+ static void icc_summary_show_one(struct seq_file *s, struct icc_node *n)
+ {
+@@ -727,6 +863,19 @@
+ 
+ 	mutex_lock(&icc_bw_lock);
+ 
++	if (READ_ONCE(mm_on)) {
++		struct device *client = path->reqs[0].dev;
++
++		mm_source = "client";
++		if (client && !strcmp(dev_name(client), "ae00000.display-subsystem"))
++			mm_source = "mdss";
++		else if (client && !strcmp(dev_name(client), "aa00000.video-codec"))
++			mm_source = "iris";
++		WRITE_ONCE(mm_owner, current);
++		if (strcmp(mm_source, "client"))
++			salami_mm_note("request", 0, avg_bw, peak_bw, 0, 0);
++	}
++
+ 	old_avg = path->reqs[0].avg_bw;
+ 	old_peak = path->reqs[0].peak_bw;
+ 
+@@ -754,8 +903,11 @@
+ 			path->reqs[i].peak_bw = old_peak;
+ 			aggregate_requests(node);
+ 		}
++		mm_rollback = true;
+ 		apply_constraints(path);
+-	}
++		mm_rollback = false;
++	}
++	WRITE_ONCE(mm_owner, NULL);
+ 
+ 	mutex_unlock(&icc_bw_lock);
+ 
+@@ -1228,6 +1380,9 @@
+ 
+ 	mutex_lock(&icc_lock);
+ 	mutex_lock(&icc_bw_lock);
++	mm_source = "sync";
++	WRITE_ONCE(mm_owner, current);
++	salami_mm_note("sync-begin", 0, 0, 0, 0, 0);
+ 	synced_state = true;
+ 	list_for_each_entry(p, &icc_providers, provider_list) {
+ 		dev_dbg(p->dev, "interconnect provider is in synced state\n");
+@@ -1240,6 +1395,8 @@
+ 			}
+ 		}
+ 	}
++	salami_mm_note("sync-end", 0, 0, 0, 0, 0);
++	WRITE_ONCE(mm_owner, NULL);
+ 	mutex_unlock(&icc_bw_lock);
+ 	mutex_unlock(&icc_lock);
+ }
+@@ -1265,6 +1422,9 @@
+ 	debugfs_create_file("interconnect_graph", 0444,
+ 			    icc_debugfs_dir, NULL, &icc_graph_fops);
+ 
++	if (of_machine_is_compatible("oneplus,salami"))
++		debugfs_create_file("salami_mm_history", 0400, icc_debugfs_dir,
++				    NULL, &salami_mm_history_fops);
+ 	icc_debugfs_client_init(icc_debugfs_dir);
+ 
+ 	return 0;
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -8,6 +8,7 @@
+  */
+ 
+ #define pr_fmt(fmt)	"[drm:%s:%d] " fmt, __func__, __LINE__
++#include <soc/qcom/salami-mm.h>
+ #include <linux/debugfs.h>
+ #include <linux/kthread.h>
+ #include <linux/seq_file.h>
+@@ -1598,6 +1599,9 @@
+ 			dpu_encoder_resource_control(drm_enc,
+ 					DPU_ENC_RC_EVENT_FRAME_DONE);
+ 
++			if (dpu_enc->crtc && event == DPU_ENCODER_FRAME_EVENT_DONE &&
++			    dpu_enc->disp_info.intf_type == INTF_DSI)
++				salami_mm_frame_done();
+ 			if (dpu_enc->crtc)
+ 				dpu_crtc_frame_event_cb(dpu_enc->crtc, event);
+ 		}

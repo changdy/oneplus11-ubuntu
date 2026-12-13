@@ -1,0 +1,28 @@
+--- a/drivers/gpu/drm/msm/msm_mdss.c
++++ b/drivers/gpu/drm/msm/msm_mdss.c
+@@ -318,16 +318,24 @@
+ 
+ static int msm_mdss_disable(struct msm_mdss *msm_mdss)
+ {
++	bool reg_first = msm_mdss_is_salami(msm_mdss->dev) &&
++			 READ_ONCE(msm_mdss->kms_ready) && msm_mdss->reg_bus_path;
+ 	int i, ret, first = 0;
+ 
+ 	clk_bulk_disable_unprepare(msm_mdss->num_clocks, msm_mdss->clocks);
++
++	/* Lab G: undo the register vote before the data vote, as in
++	 * enable's clock failure unwind. Keep the probe order unchanged.
++	 */
++	if (reg_first)
++		first = icc_set_bw(msm_mdss->reg_bus_path, 0, 0);
+ 
+ 	for (i = 0; i < msm_mdss->num_mdp_paths; i++) {
+ 		ret = icc_set_bw(msm_mdss->mdp_path[i], 0, 0);
+ 		if (ret && !first)
+ 			first = ret;
+ 	}
+-	if (msm_mdss->reg_bus_path) {
++	if (!reg_first && msm_mdss->reg_bus_path) {
+ 		ret = icc_set_bw(msm_mdss->reg_bus_path, 0, 0);
+ 		if (ret && !first)
+ 			first = ret;

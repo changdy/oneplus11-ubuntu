@@ -1,0 +1,136 @@
+--- a/drivers/gpu/drm/msm/msm_kms.c
++++ b/drivers/gpu/drm/msm/msm_kms.c
+@@ -29,6 +29,49 @@
+ 
+ static const struct drm_mode_config_helper_funcs mode_config_helper_funcs = {
+ 	.atomic_commit_tail = msm_atomic_commit_tail,
++};
++
++/*
++ * A failed MDSS resume leaves its DPU child suspended. enable_commit()
++ * cannot report this once DRM has swapped state. Acquire a checked DPU
++ * reference while the commit is still fallible, including for queued work.
++ */
++static int salami_atomic_commit(struct drm_device *dev,
++				struct drm_atomic_commit *state, bool nonblock)
++{
++	bool inline_update = state->async_update;
++	int ret;
++
++	ret = pm_runtime_resume_and_get(dev->dev);
++	if (ret < 0) {
++		dev_err_ratelimited(dev->dev, "DPU resume blocked before commit (%d)\n", ret);
++		return ret;
++	}
++
++	ret = drm_atomic_helper_commit(dev, state, nonblock);
++	/* Inline plane updates bypass commit_tail, even on success. */
++	if (ret || inline_update)
++		pm_runtime_put_sync(dev->dev);
++
++	return ret;
++}
++
++static void salami_atomic_commit_tail(struct drm_atomic_commit *state)
++{
++	struct device *dev = state->dev->dev;
++
++	msm_atomic_commit_tail(state);
++	pm_runtime_put_sync(dev);
++}
++
++static const struct drm_mode_config_funcs salami_config_funcs = {
++	.fb_create = msm_framebuffer_create,
++	.atomic_check = msm_atomic_check,
++	.atomic_commit = salami_atomic_commit,
++};
++
++static const struct drm_mode_config_helper_funcs salami_helper_funcs = {
++	.atomic_commit_tail = salami_atomic_commit_tail,
+ };
+ 
+ static irqreturn_t msm_irq(int irq, void *arg)
+@@ -301,8 +344,13 @@
+ 	/* Enable normalization of plane zpos */
+ 	ddev->mode_config.normalize_zpos = true;
+ 
+-	ddev->mode_config.funcs = &mode_config_funcs;
+-	ddev->mode_config.helper_private = &mode_config_helper_funcs;
++	if (msm_mdss_is_salami(dev->parent)) {
++		ddev->mode_config.funcs = &salami_config_funcs;
++		ddev->mode_config.helper_private = &salami_helper_funcs;
++	} else {
++		ddev->mode_config.funcs = &mode_config_funcs;
++		ddev->mode_config.helper_private = &mode_config_helper_funcs;
++	}
+ 
+ 	kms->dev = ddev;
+ 	ret = kms->funcs->hw_init(kms);
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -58,13 +58,23 @@
+ static int dpu_kms_hw_init(struct msm_kms *kms);
+ static void _dpu_kms_mmu_destroy(struct dpu_kms *dpu_kms);
+ 
++/* Diagnostic reads must not touch suspended hardware after an ICC error. */
++static int dpu_diagnostic_get(struct device *dev)
++{
++	if (msm_mdss_is_salami(dev->parent))
++		return pm_runtime_resume_and_get(dev);
++
++	pm_runtime_get_sync(dev);
++	return 0;
++}
++
+ #ifdef CONFIG_DEBUG_FS
+ static int _dpu_danger_signal_status(struct seq_file *s,
+ 		bool danger_status)
+ {
+ 	struct dpu_danger_safe_status status;
+ 	struct dpu_kms *kms = s->private;
+-	int i;
++	int i, ret;
+ 
+ 	if (!kms->hw_mdp) {
+ 		DPU_ERROR("invalid arg(s)\n");
+@@ -73,7 +83,10 @@
+ 
+ 	memset(&status, 0, sizeof(struct dpu_danger_safe_status));
+ 
+-	pm_runtime_get_sync(&kms->pdev->dev);
++	ret = dpu_diagnostic_get(&kms->pdev->dev);
++	if (ret)
++		return ret;
++
+ 	if (danger_status) {
+ 		seq_puts(s, "\nDanger signal status:\n");
+ 		if (kms->hw_mdp->ops.get_danger_status)
+@@ -205,6 +218,7 @@
+ 	struct dpu_kms *dpu_kms = regset->dpu_kms;
+ 	void __iomem *base;
+ 	uint32_t i, addr;
++	int ret;
+ 
+ 	if (!dpu_kms->mmio)
+ 		return 0;
+@@ -218,7 +232,9 @@
+ 			seq_puts(s, "         ");
+ 	}
+ 
+-	pm_runtime_get_sync(&dpu_kms->pdev->dev);
++	ret = dpu_diagnostic_get(&dpu_kms->pdev->dev);
++	if (ret)
++		return ret;
+ 
+ 	/* main register output */
+ 	for (i = 0; i < regset->blk_len; i += 4) {
+@@ -949,7 +965,8 @@
+ 
+ 	cat = dpu_kms->catalog;
+ 
+-	pm_runtime_get_sync(&dpu_kms->pdev->dev);
++	if (dpu_diagnostic_get(&dpu_kms->pdev->dev))
++		return;
+ 
+ 	/* dump CTL sub-blocks HW regs info */
+ 	for (i = 0; i < cat->ctl_count; i++)

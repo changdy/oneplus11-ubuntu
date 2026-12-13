@@ -1,0 +1,37 @@
+        # Only the inspected greeter account inherits the alternate registry.
+        # Keep every module except the one that probes V4L2 during discovery.
+        salami_greeter_plugins() (
+            umask 022
+            grep -q '^_greetd:[^:]*:100:[^:]*:[^:]*:/var/lib/greetd:' /newroot/etc/passwd || exit 1
+            salami_match /newroot/etc/greetd/phrog.toml 1942f3083619033af02aea945708f6a27f0ebfbe1cedfb4a44e51cafd0183a4e || exit 1
+            salami_match /newroot/usr/lib/systemd/system/user@.service 3e64dd11e1f9f5b39e31b689adecebf6f2e79153d271acd4c55172002e468236 || exit 1
+            lib=/usr/lib/aarch64-linux-gnu/gstreamer-1.0
+            salami_match "/newroot$lib/libgstvideo4linux2.so" 96a29d0c2f0d6a8462f9c6852772ea7b3243d18c8a0e6dddcb489a702ce8f29f || exit 1
+            salami_match /newroot/usr/lib/aarch64-linux-gnu/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner 2855f46b406b1a7dd7b5bfa1fe99ab4c97ae797f624485a5b5605d77dc7dce6c || exit 1
+            view=/run/salami-iris-udev/gst
+            service=/run/systemd/system/user@100.service.d
+            test ! -e "$service" && test ! -L "$service" || exit 1
+            mkdir "$view" || exit 1
+            for plugin in "/newroot$lib"/*; do
+                test -f "$plugin" || exit 1
+                case "${plugin##*/}" in
+                    libgstvideo4linux2.so) continue ;;
+                    *.so) /bin/busybox ln -s "${plugin#/newroot}" "$view/${plugin##*/}" || exit 1 ;;
+                    *) exit 1 ;;
+                esac
+            done
+            test -L "$view/libgstcoreelements.so" && test -L "$view/libgstaudioconvert.so" || exit 1
+            mkdir -p "$service" || exit 1
+            cat > "$service/iris-candidate" <<'END_SALAMI_GST'
+[Service]
+Environment=GST_PLUGIN_SYSTEM_PATH_1_0=/run/salami-iris-udev/gst
+Environment=GST_REGISTRY_1_0=/run/user/100/salami-greeter-gst.bin
+END_SALAMI_GST
+            salami_match "$service/iris-candidate" __GST_UNIT_SHA__ || exit 1
+            mv "$service/iris-candidate" "$service/99-salami-iris.conf"
+        )
+        if salami_greeter_plugins; then
+            report "Iris greeter plugin view ready"
+        else
+            report "Iris greeter filter skipped, keeping original GStreamer search path"
+        fi

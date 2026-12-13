@@ -17,17 +17,24 @@ audio_commit=d6bb205aca5f4b8fa6b2f44cf8b5f6a081cbf037
 voice_reference_commit=d52d8c6c818c28a68c31a22e41fa967e073d089b
 voice_audio=${SALAMI_VOICE_AUDIO:-0}
 rpmh_trial=${SALAMI_RPMH_TRIAL:-0}
+rpmh_mm_stall_ufs=0
+rpmh_mm_boot=0
 rpmh_hung_task_timeout=20
 rpmh_extra_patches=()
 
 case $rpmh_trial in
     0|1) ;;
-    bounded|mm0|mdss|mdss-icc|mdss-panel|mdss-panel-fhd)
+    bounded|mm0|mdss|mdss-icc|mdss-panel|mdss-panel-fhd|mm-stall-ufs|mm-boot)
         rpmh_extra_patches=(salami-rpmh-request-lifetime salami-rpmh-bounded-claim)
         case $rpmh_trial in
             mm0) rpmh_extra_patches+=(salami-mm0-keepalive) ;;
             mdss) rpmh_extra_patches+=(salami-mdss-runtime-hold) ;;
-            mdss-icc|mdss-panel|mdss-panel-fhd)
+            mm-boot)
+                # Keep only the interconnect hunk of the older display trial.
+                rpmh_mm_boot=1
+                rpmh_extra_patches+=(salami-mdss-icc-errors salami-mdss-dsi-boot-fix salami-iris-icc-confirmed-vote)
+                ;;
+            mdss-icc|mdss-panel|mdss-panel-fhd|mm-stall-ufs)
                 rpmh_extra_patches+=(salami-mdss-runtime-hold salami-mdss-icc-errors salami-mdss-probe-resume)
                 if [[ $rpmh_trial == mdss-panel* ]]; then
                     rpmh_extra_patches+=(salami-panel-power-readback salami-panel-model-id)
@@ -37,9 +44,17 @@ case $rpmh_trial in
                 fi
                 ;;
         esac
+        if [[ $rpmh_trial == mm-stall-ufs || $rpmh_mm_boot == 1 ]]; then
+            rpmh_mm_stall_ufs=1
+            rpmh_extra_patches+=(salami-ufs-boot-guard salami-ufs-runtime-guard
+                salami-rpmh-mm-stall-guard salami-rpmh-bcm-stall-preflight)
+        fi
+        if [[ $rpmh_mm_boot == 1 ]]; then
+            rpmh_extra_patches+=(salami-rpmh-mm-boot-retry salami-mm-boot-continuity)
+        fi
         rpmh_trial=1
         ;;
-    *) echo 'Set SALAMI_RPMH_TRIAL to 0, 1, bounded, mm0, mdss, mdss-icc, mdss-panel or mdss-panel-fhd.' >&2; exit 2 ;;
+    *) echo 'Set SALAMI_RPMH_TRIAL to 0, 1, bounded, mm0, mdss, mdss-icc, mdss-panel, mdss-panel-fhd, mm-stall-ufs or mm-boot.' >&2; exit 2 ;;
 esac
 
 if [[ $(uname -s) != Linux ]]; then
@@ -227,6 +242,20 @@ if [[ $rpmh_trial == 1 ]]; then
     # evidence there when a storage stall interrupts the journal or SSH.
     early_config+=(CONFIG_PSTORE=y CONFIG_PSTORE_CONSOLE=y CONFIG_DETECT_HUNG_TASK=y)
 fi
+if [[ $rpmh_mm_stall_ufs == 1 ]]; then
+    if [[ $rpmh_mm_boot == 1 ]]; then
+        # The installed Iris v3 handoff requires the original module directory.
+        # Keep a distinct build ID even when the release must match.
+        if [[ $variant != phosh-adsp-rpmh-trial ]]; then
+            variant=$variant-mm-boot
+        fi
+        early_config+=(CONFIG_INTERCONNECT_QCOM_BCM_VOTER=y)
+    else
+        variant=$variant-mm-stall-ufs
+    fi
+    early_config+=(CONFIG_SCSI_UFSHCD=y CONFIG_SCSI_UFSHCD_PLATFORM=y CONFIG_SCSI_UFS_QCOM=y
+        CONFIG_QCOM_COMMAND_DB=y CONFIG_QCOM_RPMH=y CONFIG_CMDLINE_FORCE=y)
+fi
 if [[ $voice_audio == 1 ]]; then
     voice_adsp_sha=$(sha256sum -- "$work/delivery/ADSP-SHA256SUMS" | cut -d ' ' -f 1)
     if [[ $voice_adsp_sha != 97e92fe1bc28926c19419061d0932aa71a5ea264e739b39c0618cbad45ec36ab ]]; then
@@ -330,6 +359,16 @@ if [[ $profile == phosh ]]; then
     # The reference build copies the staged DTS into the kernel tree.
     git -C "$stage" apply "$project/patches/phosh-torch-name.patch"
 fi
+if [[ $rpmh_mm_stall_ufs == 1 ]]; then
+    rpmh_cmdline=$("$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" --state CMDLINE)
+    rpmh_cmdline+=' ufs_qcom.salami_no_clk_scaling=1 ufs_qcom.salami_no_clk_gating=1'
+    rpmh_cmdline+=' ufs_qcom.salami_no_runtime_pm=1 qcom_rpmh.salami_mm_stall_guard=1'
+    if [[ $rpmh_mm_boot == 1 ]]; then
+        rpmh_cmdline+=' salami_rpmh_mm_diag=1 qcom_rpmh.salami_mm_late_probe_retry=1'
+        rpmh_cmdline+=' icc_bcm_voter.salami_mm_boot_floor=1'
+    fi
+    "$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" --set-str CMDLINE "$rpmh_cmdline"
+fi
 sh "$stage/tools/apply-kernel-patches.sh" "$work/kernel"
 git -C "$work/kernel" apply "$project/patches/salami-torch-enable-rollback.patch"
 if [[ $profile == phosh || $rpmh_trial == 1 ]]; then
@@ -347,7 +386,14 @@ if [[ $rpmh_trial == 1 ]]; then
     git -C "$work/kernel" apply "$project/patches/salami-rpmh-tcs.patch"
     git -C "$work/kernel" apply "$project/patches/salami-rpmh-irq-drain.patch"
     for patch in "${rpmh_extra_patches[@]}"; do
-        git -C "$work/kernel" apply "$project/patches/$patch.patch"
+        if [[ $rpmh_mm_boot == 1 && $patch == salami-mdss-icc-errors ]]; then
+            git -C "$work/kernel" apply --include=drivers/interconnect/qcom/icc-rpmh.c \
+                "$project/patches/$patch.patch"
+            grep -Fq 'ret = qcom_icc_bcm_voter_commit(qp->voter);' \
+                "$work/kernel/drivers/interconnect/qcom/icc-rpmh.c"
+        else
+            git -C "$work/kernel" apply "$project/patches/$patch.patch"
+        fi
     done
 fi
 if [[ $voice_audio == 1 ]]; then
@@ -379,6 +425,9 @@ if [[ -d $extra ]]; then
 fi
 build_stamp=$(date -u +%Y%m%dT%H%M%SZ)
 build_id="${variant}-${reference_commit:0:8}-${build_stamp}"
+if [[ $rpmh_mm_boot == 1 && $variant == phosh-adsp-rpmh-trial ]]; then
+    build_id="${variant}-mm-boot-${reference_commit:0:8}-${build_stamp}"
+fi
 kernel_package_version="1+salami${build_stamp}"
 sh "$stage/tools/build-ramfs.sh" "$work/initramfs/busybox" "$work/initramfs/gen_init_cpio" \
     "$work/initramfs" "$build_id" "${ramfs_args[@]}"
@@ -401,6 +450,10 @@ for config in "${early_config[@]}"; do
         exit 1
     fi
 done
+if [[ $rpmh_mm_stall_ufs == 1 ]] && ! grep -Fxq "CONFIG_CMDLINE=\"$rpmh_cmdline\"" "$work/kernel-package/kernel.config"; then
+    echo 'Missing the UFS and RPMh trial boot arguments in the packaged kernel config.' >&2
+    exit 1
+fi
 if [[ $profile == phosh || $rpmh_trial == 1 ]]; then
     grep -Fxq "CONFIG_DEFAULT_HUNG_TASK_TIMEOUT=$rpmh_hung_task_timeout" "$work/kernel-package/kernel.config"
     grep -Fxq 'CONFIG_BOOTPARAM_HUNG_TASK_PANIC=0' "$work/kernel-package/kernel.config"

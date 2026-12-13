@@ -1,0 +1,112 @@
+--- a/drivers/soc/qcom/rpmh-rsc.c
++++ b/drivers/soc/qcom/rpmh-rsc.c
+@@ -6,6 +6,7 @@
+ 
+ #define pr_fmt(fmt) "%s " fmt, KBUILD_MODNAME
+ 
++#include <soc/qcom/salami-mm.h>
+ #include <linux/atomic.h>
+ #include <linux/cpu_pm.h>
+ #include <linux/delay.h>
+@@ -536,9 +537,15 @@
+ 		diag->last_mmcx = done[MM_BOOT_MMCX];
+ 
+ 	for (res = 0; res < MM_BOOT_COUNT; res++) {
++		if (done[res].publish_ns)
++			salami_mm_note(done[res].rr ? "irq-rr" : "irq-async",
++				       diag->addr[res], done[res].data, done[res].status,
++				       0, done[res].publish_ns);
+ 		if (!done[res].rr || !(done[res].status & CMD_STATUS_ISSUED) ||
+ 		    !(done[res].status & CMD_STATUS_COMPL))
+ 			continue;
++		if (res == MM_BOOT_MM0)
++			salami_mm_ack(done[res].data, true);
+ 		if (!diag->last_ack[res].publish_ns)
+ 			first |= BIT(res);
+ 		diag->last_ack[res] = done[res];
+--- a/drivers/interconnect/qcom/bcm-voter.c
++++ b/drivers/interconnect/qcom/bcm-voter.c
+@@ -12,6 +12,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/workqueue.h>
+ 
++#include <soc/qcom/salami-mm.h>
+ #include <soc/qcom/cmd-db.h>
+ #include <soc/qcom/rpmh.h>
+ #include <soc/qcom/tcs.h>
+@@ -241,6 +242,7 @@
+ 			ret = rpmh_write_batch(voter->dev, RPMH_ACTIVE_ONLY_STATE,
+ 					       cmds, count);
+ 	}
++	salami_mm_note("release", 0, idle, salami_mm_handed_off(), ret, 0);
+ 	if (ret)
+ 		dev_warn(voter->dev, "Salami MM boot floor ended, zero vote failed (%d), mask=%#x\n",
+ 			 ret, idle);
+@@ -334,6 +336,7 @@
+ 
+ 	mutex_lock(&voter->lock);
+ 	voter->mm_floor_deadline = jiffies + SALAMI_MM_FLOOR_SECONDS * HZ;
++	salami_mm_start();
+ 	voter->mm_floor_armed = true;
+ 	schedule_delayed_work(&voter->mm_floor_work, SALAMI_MM_FLOOR_SECONDS * HZ);
+ 	mutex_unlock(&voter->lock);
+@@ -470,6 +473,10 @@
+ 	int commit_idx[MAX_VCD + 1];
+ 	struct tcs_cmd cmds[MAX_BCMS];
+ 	unsigned int touched = 0, floored = 0;
++	u32 mm_raw[2] = {};
++	unsigned int mm_mask = 0;
++	size_t n;
++	int mm;
+ 	size_t num_cmds;
+ 	int ret = 0;
+ 
+@@ -502,8 +509,26 @@
+ 	if (!commit_idx[0])
+ 		goto out;
+ 
++	for (n = 0; n < num_cmds; n++) {
++		for (mm = 0; mm < ARRAY_SIZE(salami_mm_addrs); mm++) {
++			if (cmds[n].addr != salami_mm_addrs[mm])
++				continue;
++			mm_mask |= BIT(mm);
++			mm_raw[mm] = cmds[n].data;
++			if (!mm)
++				salami_mm_vote_begin(mm_raw[mm]);
++		}
++	}
+ 	if (voter->mm_floor_armed)
+ 		floored = salami_mm_floor_apply(voter, cmds, num_cmds, &touched);
++	if (mm_mask) {
++		for (n = 0; n < num_cmds; n++) {
++			for (mm = 0; mm < ARRAY_SIZE(salami_mm_addrs); mm++)
++				if (cmds[n].addr == salami_mm_addrs[mm])
++					salami_mm_note("vote", cmds[n].addr, mm_raw[mm],
++						       cmds[n].data, 0, 0);
++		}
++	}
+ 
+ 	/*
+ 	 * RPMh has already reported the stalled transfer. Reject the
+@@ -511,6 +536,10 @@
+ 	 * RPMh checks again when submitting the new request.
+ 	 */
+ 	if (rpmh_active_batch_stalled(voter->dev, cmds, num_cmds)) {
++		if (mm_mask & BIT(0))
++			salami_mm_vote_end(-ETIMEDOUT);
++		if (mm_mask)
++			salami_mm_note("blocked", 0, mm_mask, 0, -ETIMEDOUT, 0);
+ 		ret = -ETIMEDOUT;
+ 		goto out;
+ 	}
+@@ -521,6 +550,10 @@
+ 	voter->mm_floor_sent |= floored;
+ 	ret = rpmh_write_batch(voter->dev, RPMH_ACTIVE_ONLY_STATE,
+ 			       cmds, commit_idx);
++	if (mm_mask & BIT(0))
++		salami_mm_vote_end(ret);
++	if (mm_mask)
++		salami_mm_note("result", 0, mm_mask, floored, ret, 0);
+ 	if (ret) {
+ 		pr_err("Error sending AMC RPMH requests (%d)\n", ret);
+ 		goto out;

@@ -1,0 +1,43 @@
+--- a/drivers/interconnect/qcom/bcm-voter.c
++++ b/drivers/interconnect/qcom/bcm-voter.c
+@@ -475,6 +475,7 @@
+ 	unsigned int touched = 0, floored = 0;
+ 	u32 mm_raw[2] = {};
+ 	unsigned int mm_mask = 0;
++	const struct tcs_cmd *cn1 = NULL;
+ 	size_t n;
+ 	int mm;
+ 	size_t num_cmds;
+@@ -510,6 +511,11 @@
+ 		goto out;
+ 
+ 	for (n = 0; n < num_cmds; n++) {
++		/* CN1 is the display register bus in the PHB110 command DB.
++		 * Capture the active batch only. Never change its wait flag.
++		 */
++		if (cmds[n].addr == 0x50020)
++			cn1 = &cmds[n];
+ 		for (mm = 0; mm < ARRAY_SIZE(salami_mm_addrs); mm++) {
+ 			if (cmds[n].addr != salami_mm_addrs[mm])
+ 				continue;
+@@ -536,6 +542,9 @@
+ 	 * RPMh checks again when submitting the new request.
+ 	 */
+ 	if (rpmh_active_batch_stalled(voter->dev, cmds, num_cmds)) {
++		if (cn1)
++			salami_mm_note("cn1-block", cn1->addr, cn1->data,
++				       cn1->wait, -ETIMEDOUT, 0);
+ 		if (mm_mask & BIT(0))
+ 			salami_mm_vote_end(-ETIMEDOUT);
+ 		if (mm_mask)
+@@ -550,6 +559,10 @@
+ 	voter->mm_floor_sent |= floored;
+ 	ret = rpmh_write_batch(voter->dev, RPMH_ACTIVE_ONLY_STATE,
+ 			       cmds, commit_idx);
++	/* This is the batch return code, not a per-command IRQ. */
++	if (cn1)
++		salami_mm_note("cn1-result", cn1->addr, cn1->data,
++			       cn1->wait, ret, 0);
+ 	if (mm_mask & BIT(0))
+ 		salami_mm_vote_end(ret);
+ 	if (mm_mask)

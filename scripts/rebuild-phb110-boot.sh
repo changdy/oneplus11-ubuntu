@@ -4,8 +4,14 @@
 set -euo pipefail
 umask 077
 export LC_ALL=C TZ=Asia/Shanghai
-if [[ $# != 3 || $EUID != 0 ]]; then
-    echo 'Usage (Linux root): rebuild-phb110-boot.sh BASE AOSP_TOOLS NEW_OUTPUT' >&2
+lab=none
+if [[ $# == 5 && $4 == --lab && $5 =~ ^[ABCDEFG]$ ]]; then
+    lab=$5
+elif [[ $# != 3 ]]; then
+    lab=invalid
+fi
+if [[ $lab == invalid || $EUID != 0 ]]; then
+    echo 'Usage (Linux root): rebuild-phb110-boot.sh BASE AOSP_TOOLS NEW_OUTPUT [--lab A|B|C|D|E|F|G]' >&2
     exit 2
 fi
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -40,8 +46,8 @@ SUMS
 )
 # Use separate private overlays: the modules were built at the original
 # absolute paths while the final Image was relinked at the userdata paths.
-unshare --mount --propagation private bash -eu -o pipefail -s -- "$work" "$base" "$repo" "$out" <<'BUILD'
-work=$1 base=$2 repo=$3 out=$4
+unshare --mount --propagation private bash -eu -o pipefail -s -- "$work" "$base" "$repo" "$out" "$lab" <<'BUILD'
+work=$1 base=$2 repo=$3 out=$4 lab=$5
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BUILD_USER=root
 KBUILD_BUILD_HOST=$(cat "$base/build-host")
 [[ $KBUILD_BUILD_HOST =~ ^[a-zA-Z0-9.-]+$ ]]
@@ -67,6 +73,18 @@ apply() {
     local patch
     for patch in "$@"; do git -C "$src" apply "$repo/patches/$patch.patch"; done
 }
+check_symbols() {
+    local expected=$1 actual=$2
+    if [[ $lab == none ]]; then
+        cmp "$expected" "$actual"
+        return
+    fi
+    # One additional GPL notification from DPU to built-in ICC, no other ABI changes.
+    awk -F '\t' '$2 == "salami_mm_frame_done" {
+        if ($3 != "vmlinux" || $4 != "EXPORT_SYMBOL_GPL") exit 1
+        n++; next
+    } { print } END {if (n != 1) exit 1}' "$actual" | cmp "$expected" -
+}
 overlay modules
 [[ $(git -C "$src" rev-parse HEAD^{tree}) == 96b2b129a6d82954c843d89fb82fee214516cb0b ]]
 git -C "$src" diff --binary --abbrev=9 HEAD > "$out/base.patch"
@@ -78,11 +96,26 @@ done
 apply salami-mdss-dsi-boot-fix salami-iris-icc-confirmed-vote
 git -C "$src" diff --binary --abbrev=9 HEAD > "$out/modules.patch"
 (cd "$out"; echo '0defb6a5bda34c1ed4ae897461b8b2c3d2be2e4cff7c48c0a5e4a6289f50f3b9  modules.patch' | sha256sum -c -)
+if [[ $lab != none ]]; then
+    apply salami-mm-history
+    if [[ $lab != A ]]; then apply salami-mdss-checked-resume; fi
+    if [[ $lab == [DEFG] ]]; then apply salami-msm-checked-commit; fi
+    if [[ $lab == G ]]; then apply salami-mdss-reg-first; fi
+    git -C "$src" add -N -- include/soc/qcom/salami-mm.h
+    git -C "$src" diff --binary --abbrev=9 HEAD > "$out/lab-modules.patch"
+    # modpost reads vmlinux.o even on a modules-only build. Refresh the
+    # built-in definition before checking the new DPU import.
+    make -C "$src" O="$obj" ARCH=arm64 LOCALVERSION= -j"${JOBS:-8}" vmlinux
+fi
 make -C "$src" O="$obj" ARCH=arm64 LOCALVERSION= -j"${JOBS:-8}" modules
-cmp "$base/work/kernel-build/Module.symvers" "$obj/Module.symvers"
+check_symbols "$base/work/kernel-build/Module.symvers" "$obj/Module.symvers"
+if [[ $lab != none ]]; then cp "$obj/Module.symvers" "$out/Module.symvers"; fi
 for mod in drivers/gpu/drm/msm/msm.ko drivers/media/platform/qcom/iris/qcom-iris.ko; do
     aarch64-linux-gnu-strip --strip-debug -o "$out/modules/${mod##*/}" "$obj/$mod"
 done
+if [[ $lab != none ]]; then
+    (cd "$out"; sha256sum modules/*.ko)
+fi
 umount "$obj" "$src"
 overlay image
 cpio=/tmp/salami-userdata-boot.CFPRLg/userdata.cpio
@@ -100,7 +133,11 @@ link_boot() {
         -j"${JOBS:-8}" Image qcom/sm8550-oneplus-salami.dtb
     gzip -dc "$obj/usr/initramfs_inc_data" | cmp - "$cpio"
     cmp "$base/work/kernel-build/$dtb" "$obj/$dtb"
-    awk '$3 == "vmlinux"' "$base/work/kernel-build/Module.symvers" | cmp - "$obj/vmlinux.symvers"
+    if [[ $1 == baseline || $lab == none ]]; then
+        awk '$3 == "vmlinux"' "$base/work/kernel-build/Module.symvers" | cmp - "$obj/vmlinux.symvers"
+    else
+        awk '$3 == "vmlinux"' "$out/Module.symvers" | cmp - "$obj/vmlinux.symvers"
+    fi
     cat "$obj/arch/arm64/boot/Image" "$obj/$dtb" > "$obj/Image-dtb"
     SALAMI_BOOT_ONLY=1 sh "$out/tools/package-kernel.sh" "$src" "$obj" "$out/$1" "$1"
 }
@@ -111,16 +148,43 @@ apply salami-ufs-boot-guard salami-ufs-runtime-guard salami-rpmh-mm-stall-guard 
 git -C "$src" add -N -- drivers/base/deferred-probe.h
 git -C "$src" diff --binary --abbrev=9 HEAD > "$out/kernel.patch"
 (cd "$out"; echo 'fb242e7ce736dd9beca71bb4f5227c337ae76bca5359dc57b025784dbcf0a776  kernel.patch' | sha256sum -c -)
+if [[ $lab != none ]]; then
+    apply salami-mm-history salami-mm-history-votes
+    if [[ $lab == C ]]; then apply salami-mm-frame-handoff; fi
+    if [[ $lab == E ]]; then apply salami-mm0-idle-window; fi
+    if [[ $lab == F ]]; then apply salami-mm0-runtime-min; fi
+    if [[ $lab == G ]]; then apply salami-mm-history-cn1; fi
+    git -C "$src" add -N -- include/soc/qcom/salami-mm.h
+    git -C "$src" diff --binary --abbrev=9 HEAD > "$out/lab-kernel.patch"
+fi
 cmdline=$(sed -n 's/^CONFIG_CMDLINE="\(.*\)"$/\1/p' "$base/installed.config")
 cmdline+=' ufs_qcom.salami_no_clk_scaling=1 ufs_qcom.salami_no_clk_gating=1'
 cmdline+=' ufs_qcom.salami_no_runtime_pm=1 qcom_rpmh.salami_mm_stall_guard=1'
 cmdline+=' salami_rpmh_mm_diag=1 qcom_rpmh.salami_mm_late_probe_retry=1 icc_bcm_voter.salami_mm_boot_floor=1'
 "$src/scripts/config" --file "$obj/.config" --set-str CMDLINE "$cmdline"
 v3=$repo/config/phb110-iris-v3
-python3 "$repo/scripts/prepare-salami-mm-boot.py" "$v3" "$out/modules" "$obj/.config" "$out/handoff"
+if [[ $lab != none ]]; then
+    python3 "$repo/scripts/prepare-phb110-lab.py" "$lab" "$v3" "$out" "$obj/.config" "$base/stock.cpio"
+else
+    python3 "$repo/scripts/prepare-salami-mm-boot.py" "$v3" "$out/modules" "$obj/.config" "$out/handoff"
+    python3 "$repo/scripts/phb110-initramfs.py" assemble "$base/stock.cpio" "$out/modules" "$out/handoff" "$out/fixed.cpio"
+fi
 sh -n "$out/handoff"
-python3 "$repo/scripts/phb110-initramfs.py" assemble "$base/stock.cpio" "$out/modules" "$out/handoff" "$out/fixed.cpio"
 install -m 0400 "$out/fixed.cpio" "$cpio"
+if [[ $lab != none ]]; then
+    link_boot "lab-$lab"
+    artifact="$out/lab-$lab"
+    [[ $(stat -c %s "$artifact/boot.img") == 201326592 ]]
+    grep -Fq 'boot: Successfully verified' "$artifact/evidence/avb.txt"
+    (cd "$artifact"; echo '642194e76141b0d49d696bd4f4acef56718d575f36fdf14d2edb83bfa4e03349  kernel.config' | sha256sum -c -)
+    aarch64-linux-gnu-objcopy --dump-section .notes="$out/kernel.notes" "$obj/vmlinux" "$out/tmp/vmlinux-copy"
+    cp "$obj/$dtb" "$out/salami.dtb"
+    for elf in "$obj/vmlinux" "$out/modules/msm.ko" "$out/modules/qcom-iris.ko"; do
+        printf '%s ' "${elf##*/}"
+        aarch64-linux-gnu-readelf -n "$elf" | awk '/Build ID:/{print $3}'
+    done > "$out/build-ids"
+    exit 0
+fi
 link_boot repaired
 (cd "$out/repaired"; sha256sum --strict -c - <<'SUMS'
 642194e76141b0d49d696bd4f4acef56718d575f36fdf14d2edb83bfa4e03349  kernel.config
@@ -129,5 +193,11 @@ SUMS
 )
 BUILD
 cd "$out"
+if [[ $lab != none ]]; then
+    sha256sum base.patch modules.patch kernel.patch lab-*.patch modules/*.ko fixed.cpio handoff \
+        Module.symvers kernel.notes build-ids salami.dtb lab-"$lab"/{kernel.config,boot.img} > SHA256SUMS
+    echo "Offline PHB110 experiment $lab (unverified on hardware): $out/lab-$lab/boot.img"
+    exit 0
+fi
 sha256sum base.patch modules.patch kernel.patch modules/*.ko fixed.cpio handoff repaired/{kernel.config,boot.img} > SHA256SUMS
 echo "Verified installed boot_a image: $out/repaired/boot.img"
