@@ -1,0 +1,13 @@
+[Unit]
+Description=Observe the PHB110 cold IMS request and retry its cancelled bearer once
+ConditionPathExists=/run/salami-voice-ram/boot-id
+Wants=salami-voice-ram-return.timer
+After=salami-voice-ram-return.timer ModemManager.service
+
+[Service]
+Type=exec
+Environment=LC_ALL=C
+ExecStart=/bin/sh /usr/lib/salami/field-retake-collect.sh /usr/lib/salami/field-return.sh /usr/lib/salami/retry-cancelled-ims.py
+StandardOutput=truncate:/run/salami-voice-ram/ims-field.log
+StandardError=inherit
+Restart=no

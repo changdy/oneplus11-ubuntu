@@ -1,0 +1,14 @@
+[Unit]
+Description=Salami cellular call audio router
+After=ModemManager.service
+PartOf=ModemManager.service
+ConditionPathExists=/run/salami-userdata-trial/boot-id
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/salami/voice-monitor --all-calls
+KillMode=mixed
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=ModemManager.service

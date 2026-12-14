@@ -1,0 +1,20 @@
+diff --git a/drivers/soc/qcom/rpmh-rsc.c b/drivers/soc/qcom/rpmh-rsc.c
+--- a/drivers/soc/qcom/rpmh-rsc.c
++++ b/drivers/soc/qcom/rpmh-rsc.c
+@@ -1617,6 +1617,8 @@
+ 	if (!drv)
+ 		return -ENOMEM;
+ 
++	drv->dev = &pdev->dev;
++
+ 	ret = of_property_read_u32(dn, "qcom,drv-id", &drv->id);
+ 	if (ret)
+ 		return ret;
+@@ -1709,7 +1711,6 @@
+ 	INIT_LIST_HEAD(&drv->client.batch_cache);
+ 
+ 	dev_set_drvdata(&pdev->dev, drv);
+-	drv->dev = &pdev->dev;
+ 
+ 	return devm_of_platform_populate(&pdev->dev);
+ }

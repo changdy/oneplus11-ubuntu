@@ -1,0 +1,190 @@
+diff --git a/drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c b/drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c
+index efeec4709..5e1876fa1 100644
+--- a/drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c
++++ b/drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c
+@@ -60,6 +60,20 @@ struct eusb2_repeater_cfg {
+ 	int num_vregs;
+ };
+ 
++/* PHB110 22811, COS15 .831 DTBO #1. Device direction only.
++ * The crossover and equalization fields already match the board.
++ * Save the initial values so an OTG host never inherits device tuning.
++ */
++static const struct salami_usb_field {
++	u8 reg, mask, value;
++} salami_device_tuning[] = {
++	{ EUSB2_TUNE_IUSB2,      0x0f, 0x0c },
++	{ EUSB2_TUNE_HSDISC,     0x07, 0x06 },
++	{ EUSB2_TUNE_SQUELCH_U,  0x07, 0x04 },
++	{ EUSB2_TUNE_USB2_SLEW,  0x03, 0x02 },
++	{ EUSB2_TUNE_USB2_PREEM, 0x07, 0x06 },
++};
++
+ struct eusb2_repeater {
+ 	struct device *dev;
+ 	struct regmap *regmap;
+@@ -68,6 +82,9 @@ struct eusb2_repeater {
+ 	const struct eusb2_repeater_cfg *cfg;
+ 	u32 base;
+ 	enum phy_mode mode;
++	bool salami;
++	bool saved;
++	u8 startup[ARRAY_SIZE(salami_device_tuning)];
+ };
+ 
+ static const char * const pm8550b_vreg_l[] = {
+@@ -138,6 +155,57 @@ static int eusb2_repeater_init_vregs(struct eusb2_repeater *rptr)
+ 	return devm_regulator_bulk_get(dev, num, rptr->vregs);
+ }
+ 
++static int salami_set_tuning(struct eusb2_repeater *rptr, enum phy_mode mode)
++{
++	u8 before[ARRAY_SIZE(salami_device_tuning)];
++	unsigned int val, reg, i;
++	int ret;
++
++	if (!rptr->salami)
++		return 0;
++	if (mode != PHY_MODE_USB_DEVICE && !rptr->saved)
++		return 0;
++
++	for (i = 0; i < ARRAY_SIZE(salami_device_tuning); i++) {
++		reg = rptr->base + salami_device_tuning[i].reg;
++		ret = regmap_read(rptr->regmap, reg, &val);
++		if (ret)
++			return ret;
++		before[i] = val & salami_device_tuning[i].mask;
++	}
++	if (!rptr->saved) {
++		memcpy(rptr->startup, before, sizeof(before));
++		rptr->saved = true;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(salami_device_tuning); i++) {
++		const struct salami_usb_field *field = &salami_device_tuning[i];
++		u8 target = mode == PHY_MODE_USB_DEVICE ? field->value : rptr->startup[i];
++
++		reg = rptr->base + field->reg;
++		ret = regmap_update_bits(rptr->regmap, reg, field->mask, target);
++		if (ret)
++			goto rollback;
++		ret = regmap_read(rptr->regmap, reg, &val);
++		if (ret)
++			goto rollback;
++		if ((val & field->mask) != target) {
++			ret = -EIO;
++			goto rollback;
++		}
++	}
++	return 0;
++
++rollback:
++	do {
++		reg = rptr->base + salami_device_tuning[i].reg;
++		if (regmap_update_bits(rptr->regmap, reg, salami_device_tuning[i].mask,
++				       before[i]))
++			dev_err(rptr->dev, "cannot restore repeater register %#x\n", reg);
++	} while (i--);
++	return ret;
++}
++
+ static int eusb2_repeater_init(struct phy *phy)
+ {
+ 	struct eusb2_repeater *rptr = phy_get_drvdata(phy);
+@@ -188,6 +256,11 @@ static int eusb2_repeater_init(struct phy *phy)
+ 				       poll_val & RPTR_OK, 10, 5);
+ 	if (ret)
+ 		dev_err(rptr->dev, "initialization timed-out\n");
++	else if (rptr->salami) {
++		ret = salami_set_tuning(rptr, rptr->mode);
++		if (ret)
++			regulator_bulk_disable(rptr->cfg->num_vregs, rptr->vregs);
++	}
+ 
+ 	return ret;
+ }
+@@ -198,6 +271,7 @@ static int eusb2_repeater_set_mode(struct phy *phy,
+ 	struct eusb2_repeater *rptr = phy_get_drvdata(phy);
+ 	struct regmap *regmap = rptr->regmap;
+ 	u32 base = rptr->base;
++	int ret;
+ 
+ 	switch (mode) {
+ 	case PHY_MODE_USB_HOST:
+@@ -223,6 +297,12 @@ static int eusb2_repeater_set_mode(struct phy *phy,
+ 		return -EINVAL;
+ 	}
+ 
++	ret = salami_set_tuning(rptr, mode);
++	if (ret) {
++		dev_err(rptr->dev, "USB role tuning failed: %d\n", ret);
++		return ret;
++	}
++	rptr->mode = mode;
+ 	return 0;
+ }
+ 
+@@ -269,6 +349,8 @@ static int eusb2_repeater_probe(struct platform_device *pdev)
+ 		return ret;
+ 
+ 	rptr->base = res;
++	rptr->salami = of_machine_is_compatible("oneplus,salami") &&
++		       rptr->cfg == &pm8550b_eusb2_cfg && res == 0xfd00;
+ 
+ 	ret = eusb2_repeater_init_vregs(rptr);
+ 	if (ret < 0) {
+diff --git a/drivers/usb/gadget/udc/core.c b/drivers/usb/gadget/udc/core.c
+index 1baadbe64..4566a3b1f 100644
+--- a/drivers/usb/gadget/udc/core.c
++++ b/drivers/usb/gadget/udc/core.c
+@@ -1810,7 +1810,7 @@ static ssize_t soft_connect_store(struct device *dev,
+ 		struct device_attribute *attr, const char *buf, size_t n)
+ {
+ 	struct usb_udc		*udc = container_of(dev, struct usb_udc, dev);
+-	ssize_t			ret;
++	ssize_t			ret = 0;
+ 
+ 	device_lock(&udc->gadget->dev);
+ 	if (!udc->driver) {
+@@ -1821,24 +1821,33 @@ static ssize_t soft_connect_store(struct device *dev,
+ 
+ 	if (sysfs_streq(buf, "connect")) {
+ 		mutex_lock(&udc->connect_lock);
+-		usb_gadget_udc_start_locked(udc);
+-		usb_gadget_connect_locked(udc->gadget);
++		if (!udc->started)
++			ret = usb_gadget_udc_start_locked(udc);
++		if (!ret)
++			ret = usb_gadget_connect_locked(udc->gadget);
+ 		mutex_unlock(&udc->connect_lock);
+ 	} else if (sysfs_streq(buf, "disconnect")) {
+ 		mutex_lock(&udc->connect_lock);
+-		usb_gadget_disconnect_locked(udc->gadget);
+-		usb_gadget_udc_stop_locked(udc);
++		ret = usb_gadget_disconnect_locked(udc->gadget);
++		if (udc->started)
++			usb_gadget_udc_stop_locked(udc);
++		/*
++		 * A failed pullup(0) can leave connected set even though
++		 * the UDC is now stopped. This explicit disconnect must
++		 * cancel the saved request too. Otherwise the next connect
++		 * skips pullup(1). Still report the original error.
++		 */
++		udc->gadget->connected = false;
+ 		mutex_unlock(&udc->connect_lock);
+ 	} else {
+ 		dev_err(dev, "unsupported command '%s'\n", buf);
+ 		ret = -EINVAL;
+-		goto out;
+ 	}
+-
+-	ret = n;
+ out:
+ 	device_unlock(&udc->gadget->dev);
+-	return ret;
++	if (ret < 0)
++		return ret;
++	return n;
+ }
+ static DEVICE_ATTR_WO(soft_connect);
+ 

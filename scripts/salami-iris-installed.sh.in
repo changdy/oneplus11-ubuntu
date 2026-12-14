@@ -1,0 +1,60 @@
+#!/bin/sh
+# Called once on the installed PHB110 before udev coldplug. Only write to /run.
+set -eu
+umask 022
+export PATH=/usr/bin:/bin
+base=/usr/local/lib/salami-iris-boot
+view=/run/salami-iris-udev
+rules=/run/udev/rules.d
+vendor=60-persistent-v4l.rules
+gpu=/usr/lib/aarch64-linux-gnu/gstreamer-1.0
+
+skip() {
+    echo "Salami Iris skipped, keeping the distribution defaults ($1)"
+    exit 0
+}
+grep -q ' /run tmpfs ' /proc/mounts || skip runtime
+read -r release < /proc/sys/kernel/osrelease
+test "$release" = 7.3.5-salami-phosh-adsp-rpmh-trial || skip release
+printf 'oneplus,salami\000qcom,sm8550\000' | cmp -s - /sys/firmware/devicetree/base/compatible || skip model
+printf 'oplusboot.prjname=22811\000' | cmp -s - /sys/firmware/devicetree/base/chosen/fdt-handoff/stock-bootargs || skip project
+for dir in /etc/udev/rules.d /usr/local/lib/udev/rules.d "$rules"; do
+    test ! -e "$dir/$vendor" && test ! -L "$dir/$vendor" || skip custom-rule
+done
+test ! -e "$view" && test ! -L "$view" || skip already-staged
+grep -q '^_greetd:[^:]*:100:[^:]*:[^:]*:/var/lib/greetd:' /etc/passwd || skip greeter
+# Cold boot is CPU constrained. Check all hashes with one process, before
+# publishing anything. Keep regular-file and symlink checks in the shell.
+for input in __INPUT_PATHS__; do
+    test -f "$input" && test ! -L "$input" || skip "$input"
+done
+sha256sum --quiet --strict -c - <<'SALAMI_INPUTS' || skip checksums
+__INPUT_CHECKS__
+SALAMI_INPUTS
+
+mkdir -p "$rules" "$view/conf/wireplumber/wireplumber.conf.d" "$view/gst"
+install -m 0755 "$base/identify" "$view/identify"
+read -r boot_id < /proc/sys/kernel/random/boot_id
+printf '%s\n' "$boot_id" > "$view/boot-id"
+# Publish the rule once the helper is ready, before building the plugin view.
+install -m 0644 "$base/$vendor" "$view/rule.tmp"
+ln "$view/rule.tmp" "$rules/$vendor"
+rm "$view/rule.tmp"
+echo 'Salami Iris udev rule ready'
+install -m 0644 "$base/cameras.conf" "$view/conf/wireplumber/wireplumber.conf.d/99-salami-iris.conf"
+set --
+for plugin in "$gpu"/*; do
+    test -f "$plugin" || skip plugin-layout
+    case "${plugin##*/}" in
+        libgstvideo4linux2.so) continue ;;
+        *.so) set -- "$@" "$plugin" ;;
+        *) skip plugin-layout ;;
+    esac
+done
+# One process for the whole directory to keep the coldplug delay bounded.
+ln -s -t "$view/gst" -- "$@"
+test -f "$view/gst/libgstcoreelements.so" && test -f "$view/gst/libgstaudioconvert.so" || skip missing-plugins
+
+# The optional environment files are absent on other kernels.
+install -m 0644 "$base/wireplumber.env" "$base/greeter.env" "$view/"
+echo 'Salami Iris ready for this boot, V4L2, WirePlumber and greeter'

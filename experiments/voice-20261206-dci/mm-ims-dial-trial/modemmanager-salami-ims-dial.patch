@@ -1,0 +1,193 @@
+--- a/src/mm-call-qmi.c
++++ b/src/mm-call-qmi.c
+@@ -29,6 +29,7 @@
+ #include "mm-iface-modem.h"
+ #include "mm-iface-modem-voice.h"
+ #include "mm-call-qmi.h"
++#include "mm-salami-ims-dial.h"
+ #include "mm-base-modem.h"
+ #include "mm-log-object.h"
+ #include "mm-bind.h"
+@@ -49,12 +50,10 @@
+                    GAsyncReadyCallback   callback,
+                    gpointer              user_data)
+ {
+-    MMBaseModem *modem = NULL;
+     QmiClient   *client;
+     MMPortQmi   *port;
+ 
+     port = mm_broadband_modem_qmi_peek_port_qmi (MM_BROADBAND_MODEM_QMI (self->priv->modem));
+-    g_object_unref (modem);
+ 
+     if (!port) {
+         g_task_report_new_error (self,
+@@ -137,6 +136,57 @@
+ }
+ 
+ static void
++salami_ims_dial_ready (QmiDevice    *device,
++                       GAsyncResult *res,
++                       GTask        *task)
++{
++    g_autoptr(QmiMessage) output = NULL;
++    GError              *error = NULL;
++    guint8               call_id;
++
++    output = qmi_device_command_full_finish (device, res, &error);
++    if (!output || !mm_salami_ims_dial_read_call_id (output, &call_id, &error)) {
++        g_task_return_error (task, error);
++    } else {
++        mm_base_call_set_index (MM_BASE_CALL (g_task_get_source_object (task)), call_id);
++        g_task_return_boolean (task, TRUE);
++    }
++    g_object_unref (task);
++}
++
++static void
++salami_ims_dial_start (QmiClient   *client,
++                      const gchar *number,
++                      GTask       *task)
++{
++    g_autofree gchar    *compatible = NULL;
++    g_autoptr(QmiMessage) message = NULL;
++    GError              *error = NULL;
++
++    if (!mm_salami_ims_dial_matches (number, number) ||
++        !g_file_get_contents ("/sys/firmware/devicetree/base/compatible", &compatible, NULL, NULL) ||
++        !g_str_equal (compatible, "oneplus,salami")) {
++        g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_INVALID_ARGS,
++                                 "The IMS dial trial requires Salami and an ordinary test number");
++        g_object_unref (task);
++        return;
++    }
++
++    message = mm_salami_ims_dial_message (qmi_client_get_cid (client),
++                                          qmi_client_get_next_transaction_id (client),
++                                          number, &error);
++    if (!message) {
++        g_task_return_error (task, error);
++        g_object_unref (task);
++        return;
++    }
++
++    mm_obj_dbg (g_task_get_source_object (task), "starting the selected IMS dial trial");
++    qmi_device_command_full (QMI_DEVICE (qmi_client_peek_device (client)), message, NULL, 90, NULL,
++                             (GAsyncReadyCallback) salami_ims_dial_ready, task);
++}
++
++static void
+ call_start (MMBaseCall          *self,
+             GCancellable        *cancellable,
+             GAsyncReadyCallback  callback,
+@@ -145,6 +195,8 @@
+     QmiClient                    *client = NULL;
+     GTask                        *task;
+     QmiMessageVoiceDialCallInput *input;
++    const gchar                  *number;
++    const gchar                  *trial_number;
+ 
+     /* Ensure Voice client */
+     if (!ensure_qmi_client (MM_CALL_QMI (self),
+@@ -154,11 +206,15 @@
+ 
+     task = g_task_new (self, NULL, callback, user_data);
+ 
++    number = mm_gdbus_call_get_number (MM_GDBUS_CALL (self));
++    trial_number = g_getenv ("MM_SALAMI_IMS_DIAL_NUMBER");
++    if (trial_number && g_strcmp0 (trial_number, number) == 0) {
++        salami_ims_dial_start (client, number, task);
++        return;
++    }
++
+     input = qmi_message_voice_dial_call_input_new ();
+-    qmi_message_voice_dial_call_input_set_calling_number (
+-        input,
+-        mm_gdbus_call_get_number (MM_GDBUS_CALL (self)),
+-        NULL);
++    qmi_message_voice_dial_call_input_set_calling_number (input, number, NULL);
+ 
+     mm_obj_dbg (self, "starting call");
+     qmi_client_voice_dial_call (QMI_CLIENT_VOICE (client),
+--- /dev/null
++++ b/src/mm-salami-ims-dial.h
+@@ -0,0 +1,80 @@
++/* Wire format from the PHB110 COS15 VOICE v02 Dial Call IDL and QCRIL. */
++#ifndef MM_SALAMI_IMS_DIAL_H
++#define MM_SALAMI_IMS_DIAL_H
++
++#include <string.h>
++#include <libqmi-glib.h>
++
++static inline gboolean
++mm_salami_ims_dial_matches (const gchar *configured, const gchar *number)
++{
++    const gchar *digits;
++    gsize len;
++
++    if (!configured || !number || !g_str_equal (configured, number))
++        return FALSE;
++
++    digits = number[0] == '+' ? number + 1 : number;
++    len = strlen (digits);
++    return len >= 8 && len <= 15 && strspn (digits, "0123456789") == len;
++}
++
++static inline QmiMessage *
++mm_salami_ims_dial_message (guint8       cid,
++                           guint16      transaction,
++                           const gchar *number,
++                           GError     **error)
++{
++    const guint8  call_type = QMI_VOICE_CALL_TYPE_VOICE_IP;
++    const guint64 audio = GUINT64_TO_LE (3); /* TX and RX */
++    const guint64 video = 0;
++    g_autoptr(QmiMessage) message = NULL;
++
++    g_return_val_if_fail (mm_salami_ims_dial_matches (number, number), NULL);
++
++    message = qmi_message_new (QMI_SERVICE_VOICE, cid, transaction, 0x0020);
++    if (!qmi_message_add_raw_tlv (message, 0x01, (const guint8 *) number, strlen (number), error) ||
++        !qmi_message_add_raw_tlv (message, 0x10, &call_type, sizeof (call_type), error) ||
++        !qmi_message_add_raw_tlv (message, 0x18, (const guint8 *) &audio, sizeof (audio), error) ||
++        !qmi_message_add_raw_tlv (message, 0x19, (const guint8 *) &video, sizeof (video), error))
++        return NULL;
++
++    return g_steal_pointer (&message);
++}
++
++static inline gboolean
++mm_salami_ims_dial_read_call_id (QmiMessage *message,
++                                guint8     *call_id,
++                                GError    **error)
++{
++    const guint8 *field;
++    guint16       length;
++    guint16       result_le;
++    guint16       error_le;
++
++    field = qmi_message_get_raw_tlv (message, 0x02, &length);
++    if (!field || length != 4) {
++        g_set_error_literal (error, QMI_CORE_ERROR, QMI_CORE_ERROR_INVALID_MESSAGE, "Invalid Dial Call result");
++        return FALSE;
++    }
++
++    memcpy (&result_le, field, sizeof (result_le));
++    memcpy (&error_le, field + 2, sizeof (error_le));
++    if (GUINT16_FROM_LE (result_le)) {
++        const guint16 code = GUINT16_FROM_LE (error_le);
++
++        g_set_error (error, QMI_PROTOCOL_ERROR, code, "IMS Dial Call returned QMI error %u", (guint) code);
++        return FALSE;
++    }
++
++    field = qmi_message_get_raw_tlv (message, 0x10, &length);
++    if (!field || length != 1 || field[0] == 0) {
++        g_set_error_literal (error, QMI_CORE_ERROR, QMI_CORE_ERROR_INVALID_MESSAGE, "Invalid call index");
++        return FALSE;
++    }
++
++    *call_id = field[0];
++    return TRUE;
++}
++
++#endif

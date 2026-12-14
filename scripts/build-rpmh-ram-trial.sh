@@ -22,6 +22,11 @@ case $trial_reset in
     off|8min) ;;
     *) echo 'Set SALAMI_TRIAL_RESET to off or 8min.' >&2; exit 2 ;;
 esac
+return_action=${SALAMI_TRIAL_RETURN_ACTION:-reboot}
+case $return_action in
+    reboot|poweroff) ;;
+    *) echo 'Set SALAMI_TRIAL_RETURN_ACTION to reboot or poweroff.' >&2; exit 2 ;;
+esac
 base=$(realpath -e -- "$1")
 stock=$(realpath -e -- "$2")
 out=$(realpath -m -- "$3")
@@ -31,8 +36,24 @@ obj=$work/kernel-build
 src=$work/kernel
 base_cpio=$work/initramfs/firstboot.cpio
 release=$(<"$obj/include/config/kernel.release")
-[[ $release == 7.3.5-salami-phosh-adsp-rpmh-trial ]]
+case $release in
+    7.3.5-salami-phosh-adsp-rpmh-trial) return_seconds=180 ;;
+    7.3.5-salami-phosh-adsp-rpmh-trial-voice) return_seconds=360 ;;
+    *) echo "Unsupported Salami trial kernel: $release" >&2; exit 2 ;;
+esac
 grep -Fxq 'CONFIG_INITRAMFS_FORCE=y' "$obj/.config"
+ims_stage=${SALAMI_TRIAL_VOICE_IMS_STAGE:-}
+ims_binary=usr/sbin/ModemManager
+ims_sha=0be962743746506d836d9ef8270260c9b5db42ddd435e889393e8cea351a28dc
+if [[ -n $ims_stage ]]; then
+    if [[ $release != *-voice || $trial_modem != on ]]; then
+        echo 'SALAMI_TRIAL_VOICE_IMS_STAGE requires the voice kernel and modem enabled.' >&2
+        exit 2
+    fi
+    ims_stage=$(realpath -e -- "$ims_stage")
+    [[ $(<"$ims_stage/voice-ims-overlay.sha256") == "$ims_sha  $ims_binary" ]]
+    (cd "$ims_stage" && sha256sum --strict -c voice-ims-overlay.sha256)
+fi
 kernel_package=$work/kernel-package/linux-image-$release.deb
 (cd "$work/kernel-package" && sha256sum --check --strict --quiet SHA256SUMS)
 
@@ -106,6 +127,8 @@ build_id="rpmh-ram-$(date -u +%Y%m%dT%H%M%SZ)"
 printf '%s\n' "$build_id" > "$out/build-id.txt"
 printf '%s\n' "$trial_modem" > "$out/trial-modem.txt"
 printf '%s\n' "$trial_reset" > "$out/trial-reset.txt"
+printf '%s\n' "$return_action" > "$out/trial-return-action.txt"
+printf '%s\n' "$return_seconds" > "$out/trial-return-seconds.txt"
 printf '%s\n' phb110-ubuntu-userdata-20261205T050700Z > "$scratch/base-build"
 if [[ -d $stock ]]; then
     python3 "$project/scripts/make-ufs-trial-layout.py" "$stock" > "$out/ufs-layout"
@@ -141,27 +164,70 @@ for path in fs/overlayfs/overlay drivers/phy/qualcomm/phy-qcom-qmp-ufs; do
     [[ $(modinfo -F vermagic "$module") == "$release "* && -z $(modinfo -F depends "$module") ]]
 done
 units=$payload/etc/systemd/system
+if [[ $release == *-voice ]]; then
+    root=$work/rootfs
+    firmware=usr/lib/firmware/qcom/sm8550
+    voice=usr/lib/salami/voice-audio
+    voice_manifest=$project/config/salami-voice-firmware.sha256
+    (cd "$root/$firmware" && sha256sum --strict --quiet -c "$voice_manifest")
+    voice_sha=$(sed -n 's/^voice-audio-helper-sha256=//p' "$base/artifacts/SOURCES.txt")
+    [[ $voice_sha =~ ^[a-f0-9]{64}$ ]]
+    printf '%s  %s\n' "$voice_sha" "$root/$voice" | sha256sum --strict --quiet -c -
+    for path in salamisnd-tplg.bin salami/vcpm-cal-400c.bin salami/vcpm-cal-400d.bin; do
+        install -D -m 0644 "$root/$firmware/$path" "$payload/$firmware/$path"
+    done
+    voice_tools=(usr/bin/amixer usr/bin/aplay usr/bin/arecord usr/sbin/alsactl)
+    for path in "$voice" "${voice_tools[@]}"; do
+        install -D -m 0755 "$root/$path" "$payload/$path"
+    done
+    voice_files=("$voice" "${voice_tools[@]}" "$firmware/salamisnd-tplg.bin" "$firmware/salami/"vcpm-cal-{400c,400d}.bin)
+    router=usr/lib/salami/voice-monitor
+    router_unit=usr/lib/systemd/system/salami-voice-router.service
+    if [[ -e $root/$router || -e $root/$router_unit ]]; then
+        cmp "$project/scripts/observe-salami-outgoing-call.py" "$root/$router"
+        cmp "$project/config/salami-voice-router.service" "$root/$router_unit"
+        install -D -m 0755 "$root/$router" "$payload/$router"
+        install -D -m 0644 "$root/$router_unit" "$payload/$router_unit"
+        voice_files+=("$router" "$router_unit")
+    fi
+    if [[ $trial_modem == on ]]; then
+        # Start the installed IMS service only in the RAM overlay.
+        install -D -m 0644 "$root/etc/systemd/system/81voltd.service.d/65-salami.conf" \
+            "$units/81voltd.service.d/65-salami.conf"
+        voice_files+=(etc/systemd/system/81voltd.service.d/65-salami.conf)
+        install -d -m 0755 "$units/ModemManager.service.wants"
+        ln -s /usr/lib/systemd/system/81voltd.service "$units/ModemManager.service.wants/81voltd.service"
+    fi
+    if [[ -n $ims_stage ]]; then
+        install -d -m 0755 "$payload/usr/sbin"
+        install -m 0755 "$ims_stage/$ims_binary" "$payload/$ims_binary"
+        install -m 0644 "$ims_stage/voice-ims-overlay.sha256" "$out/voice-ims-overlay.sha256"
+        (cd "$payload" && sha256sum --strict -c "$out/voice-ims-overlay.sha256")
+        voice_files+=("$ims_binary")
+    fi
+    (cd "$payload" && sha256sum "${voice_files[@]}") > "$out/voice-overlay.sha256"
+fi
 if [[ $trial_modem == off ]]; then
     # On PHB110 rmtfs starts the modem remote processor. Mask it in the RAM
     # overlay for a cold-boot comparison with the same firmware and modules.
     ln -s /dev/null "$units/rmtfs.service"
 fi
-cat > "$units/salami-rpmh-trial-return.service" <<'EOF'
+cat > "$units/salami-rpmh-trial-return.service" <<EOF
 [Unit]
-Description=Return from the temporary Salami RPMh trial
+Description=End the temporary Salami RPMh trial
 ConditionPathExists=/run/salami-userdata-trial/boot-id
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/systemctl --no-block reboot
+ExecStart=/usr/bin/systemctl --no-block $return_action
 EOF
-cat > "$units/salami-rpmh-trial-return.timer" <<'EOF'
+cat > "$units/salami-rpmh-trial-return.timer" <<EOF
 [Unit]
 Description=Return to the installed Salami boot
 ConditionPathExists=/run/salami-userdata-trial/boot-id
 
 [Timer]
-OnBootSec=180s
+OnBootSec=${return_seconds}s
 AccuracySec=1s
 
 [Install]

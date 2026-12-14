@@ -1,0 +1,7 @@
+[Unit]
+Description=Return to the installed Ubuntu boot after the Salami voice trial
+ConditionPathExists=/run/salami-voice-ram/boot-id
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --no-block reboot

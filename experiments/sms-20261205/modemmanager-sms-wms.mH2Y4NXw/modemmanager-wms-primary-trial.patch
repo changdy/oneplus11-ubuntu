@@ -1,0 +1,147 @@
+--- a/src/mm-broadband-modem-qmi.c
++++ b/src/mm-broadband-modem-qmi.c
+@@ -7762,6 +7762,131 @@
+     return g_task_propagate_boolean (G_TASK (res), error);
+ }
+ 
++#if QMI_QRTR_SUPPORTED
++
++enum {
++    WMS_SET_PRIMARY_CLIENT = 0x0045,
++    WMS_GET_TRANSPORT_LAYER_INFO = 0x0048,
++    WMS_GET_TRANSPORT_NETWORK_REGISTRATION = 0x004a,
++};
++
++typedef struct {
++    QmiClient *client;
++    gboolean set_primary;
++    guint step;
++} WmsPrimaryTrial;
++
++static const guint16 wms_primary_trial_commands[] = {
++    WMS_GET_TRANSPORT_LAYER_INFO,
++    WMS_GET_TRANSPORT_NETWORK_REGISTRATION,
++    WMS_SET_PRIMARY_CLIENT,
++    WMS_GET_TRANSPORT_LAYER_INFO,
++    WMS_GET_TRANSPORT_NETWORK_REGISTRATION,
++};
++
++static void wms_primary_trial_step (GTask *task);
++
++static void
++wms_primary_trial_free (WmsPrimaryTrial *trial)
++{
++    g_object_unref (trial->client);
++    g_free (trial);
++}
++
++static void
++wms_primary_trial_ready (QmiDevice *device,
++                         GAsyncResult *res,
++                         GTask *task)
++{
++    MMBroadbandModemQmi *self = g_task_get_source_object (task);
++    WmsPrimaryTrial *trial = g_task_get_task_data (task);
++    const guint16 command = wms_primary_trial_commands[trial->step];
++    const gchar *phase = trial->step < 2 ? "before" : trial->step == 2 ? "set" : "after";
++    g_autoptr(GError) error = NULL;
++    g_autoptr(QmiMessage) response = NULL;
++    const guint8 *result;
++    guint16 length;
++
++    response = qmi_device_command_full_finish (device, res, &error);
++    result = response ? qmi_message_get_raw_tlv (response, 0x02, &length) : NULL;
++    if (!result || length != 4)
++        mm_obj_info (self, "WMS primary trial %s 0x%04x: %s", phase, command,
++                     error ? error->message : "invalid result TLV");
++    else
++        mm_obj_info (self, "WMS primary trial %s 0x%04x: result=%u error=%u", phase, command,
++                     result[0] | (result[1] << 8), result[2] | (result[3] << 8));
++
++    trial->step++;
++    wms_primary_trial_step (task);
++}
++
++static void
++wms_primary_trial_step (GTask *task)
++{
++    WmsPrimaryTrial *trial = g_task_get_task_data (task);
++    const guint limit = trial->set_primary ? G_N_ELEMENTS (wms_primary_trial_commands) : 2;
++    g_autoptr(QmiMessage) request = NULL;
++    QmiDevice *device;
++    guint16 command;
++    const guint8 primary = 1;
++
++    device = QMI_DEVICE (qmi_client_peek_device (trial->client));
++    if (trial->step == limit || !device || !qmi_device_is_open (device)) {
++        g_task_return_boolean (task, TRUE);
++        g_object_unref (task);
++        return;
++    }
++
++    command = wms_primary_trial_commands[trial->step];
++    request = qmi_message_new (QMI_SERVICE_WMS,
++                               qmi_client_get_cid (trial->client),
++                               qmi_client_get_next_transaction_id (trial->client),
++                               command);
++    if (command == WMS_SET_PRIMARY_CLIENT &&
++        !qmi_message_add_raw_tlv (request, 0x01, &primary, sizeof (primary), NULL)) {
++        MMBroadbandModemQmi *self = g_task_get_source_object (task);
++
++        mm_obj_warn (self, "couldn't encode WMS Set Primary Client");
++        g_task_return_boolean (task, TRUE);
++        g_object_unref (task);
++        return;
++    }
++
++    qmi_device_command_full (device, request, NULL, 3, NULL,
++                             (GAsyncReadyCallback) wms_primary_trial_ready, task);
++}
++
++static gboolean
++wms_primary_trial_start (MMBroadbandModemQmi *self,
++                          GTask *task)
++{
++    const gchar *mode = g_getenv ("MM_SALAMI_SMS_WMS_TRIAL");
++    WmsPrimaryTrial *trial;
++    QmiClient *client;
++    QmiDevice *device;
++
++    if (g_strcmp0 (mode, "inspect") && g_strcmp0 (mode, "set-primary"))
++        return FALSE;
++
++    client = mm_shared_qmi_peek_client (MM_SHARED_QMI (self), QMI_SERVICE_WMS,
++                                        MM_PORT_QMI_FLAG_DEFAULT, NULL);
++    if (!client)
++        return FALSE;
++
++    device = QMI_DEVICE (qmi_client_peek_device (client));
++    if (!device || !qmi_device_peek_node (device))
++        return FALSE;
++
++    trial = g_new0 (WmsPrimaryTrial, 1);
++    trial->client = g_object_ref (client);
++    trial->set_primary = !g_strcmp0 (mode, "set-primary");
++    g_task_set_task_data (task, trial, (GDestroyNotify) wms_primary_trial_free);
++    wms_primary_trial_step (task);
++    return TRUE;
++}
++
++#endif
++
+ static void
+ modem_messaging_setup_sms_format (MMIfaceModemMessaging *_self,
+                                   GAsyncReadyCallback callback,
+@@ -7775,8 +7900,11 @@
+         return iface_modem_messaging_parent->setup_sms_format (_self, callback, user_data);
+     }
+ 
+-    /* noop */
+     task = g_task_new (self, NULL, callback, user_data);
++#if QMI_QRTR_SUPPORTED
++    if (wms_primary_trial_start (self, task))
++        return;
++#endif
+     g_task_return_boolean (task, TRUE);
+     g_object_unref (task);
+ }

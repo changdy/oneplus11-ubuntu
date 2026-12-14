@@ -1,0 +1,273 @@
+--- a/drivers/interconnect/qcom/bcm-voter.c
++++ b/drivers/interconnect/qcom/bcm-voter.c
+@@ -5,11 +5,14 @@
+ 
+ #include <asm/div64.h>
+ #include <linux/interconnect-provider.h>
++#include <linux/jiffies.h>
+ #include <linux/list_sort.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/workqueue.h>
+ 
++#include <soc/qcom/cmd-db.h>
+ #include <soc/qcom/rpmh.h>
+ #include <soc/qcom/tcs.h>
+ 
+@@ -19,6 +22,14 @@
+ static LIST_HEAD(bcm_voters);
+ static DEFINE_MUTEX(bcm_voter_lock);
+ 
++static bool salami_mm_boot_floor;
++module_param(salami_mm_boot_floor, bool, 0444);
++MODULE_PARM_DESC(salami_mm_boot_floor, "Salami boot-only minimum MM0/MM1 active votes");
++
++/* Both resources are in VCD 4 on the verified Salami command database. */
++static const u32 salami_mm_addrs[] = { 0x50030, 0x50034 };
++#define SALAMI_MM_FLOOR_SECONDS	120
++
+ /**
+  * struct bcm_voter - Bus Clock Manager voter
+  * @dev: reference to the device that communicates with the BCM
+@@ -28,6 +39,11 @@
+  * @ws_list: list containing bcms that have different wake/sleep votes
+  * @voter_node: list of bcm voters
+  * @tcs_wait: mask for which buckets require TCS completion
++ * @mm_floor_work: one-shot release of the temporary Salami active votes
++ * @mm_floor_deadline: latest time at which a new floor can be applied
++ * @mm_floor_idle: resources whose latest aggregated active vote was zero
++ * @mm_floor_sent: floors possibly on hardware after a submission attempt
++ * @mm_floor_armed: Salami floor can apply and has a release scheduled
+  */
+ struct bcm_voter {
+ 	struct device *dev;
+@@ -37,6 +53,11 @@
+ 	struct list_head ws_list;
+ 	struct list_head voter_node;
+ 	u32 tcs_wait;
++	struct delayed_work mm_floor_work;
++	unsigned long mm_floor_deadline;
++	unsigned int mm_floor_idle;
++	unsigned int mm_floor_sent;
++	bool mm_floor_armed;
+ };
+ 
+ static int cmp_vcd(void *priv, const struct list_head *a, const struct list_head *b)
+@@ -153,6 +174,173 @@
+ 	cmd->wait = wait;
+ }
+ 
++/* Called with voter->lock, only on the generated AMC commands. */
++static unsigned int salami_mm_floor_apply(struct bcm_voter *voter,
++					 struct tcs_cmd *cmds, size_t count,
++					 unsigned int *touched)
++{
++	bool before_deadline = time_before(jiffies, voter->mm_floor_deadline);
++	unsigned int floored = 0;
++	size_t i;
++	int mm;
++
++	for (i = 0; i < count; i++) {
++		for (mm = 0; mm < ARRAY_SIZE(salami_mm_addrs); mm++) {
++			if (cmds[i].addr == salami_mm_addrs[mm])
++				break;
++		}
++		if (mm == ARRAY_SIZE(salami_mm_addrs))
++			continue;
++
++		*touched |= BIT(mm);
++		if (cmds[i].data & BCM_TCS_CMD_VALID_MASK) {
++			voter->mm_floor_idle &= ~BIT(mm);
++			continue;
++		}
++
++		voter->mm_floor_idle |= BIT(mm);
++		if (!before_deadline)
++			continue;
++
++		/* MM0 has numeric X/Y. MM1 enables using the one-hot Y bit. */
++		cmds[i].data |= BCM_TCS_CMD(0, 1, mm == 0, 1);
++		floored |= BIT(mm);
++	}
++
++	return floored;
++}
++
++static void salami_mm_floor_release(struct work_struct *work)
++{
++	struct bcm_voter *voter = container_of(to_delayed_work(work),
++					      struct bcm_voter, mm_floor_work);
++	struct tcs_cmd cmds[ARRAY_SIZE(salami_mm_addrs)];
++	unsigned int idle;
++	u32 count[2] = {};
++	int mm, ret = 0;
++
++	mutex_lock(&voter->lock);
++	if (!voter->mm_floor_armed)
++		goto unlock;
++
++	voter->mm_floor_armed = false;
++	idle = voter->mm_floor_sent & voter->mm_floor_idle;
++	for (mm = 0; mm < ARRAY_SIZE(salami_mm_addrs); mm++) {
++		if (idle & BIT(mm))
++			tcs_cmd_gen(&cmds[count[0]++], 0, 0, salami_mm_addrs[mm],
++				    false, false);
++	}
++	if (count[0]) {
++		/* MM0 and MM1 share a VCD. Commit once and wait at its tail. */
++		cmds[count[0] - 1].data |= BCM_TCS_CMD_COMMIT_MASK;
++		cmds[count[0] - 1].wait = true;
++		/* Preserve the existing WAKE/SLEEP cache and in-flight owners. */
++		if (rpmh_active_batch_stalled(voter->dev, cmds, count[0]))
++			ret = -ETIMEDOUT;
++		else
++			ret = rpmh_write_batch(voter->dev, RPMH_ACTIVE_ONLY_STATE,
++					       cmds, count);
++	}
++	if (ret)
++		dev_warn(voter->dev, "Salami MM boot floor ended, zero vote failed (%d), mask=%#x\n",
++			 ret, idle);
++	else
++		dev_info(voter->dev, "Salami MM boot floor released, zero mask=%#x\n", idle);
++
++unlock:
++	mutex_unlock(&voter->lock);
++}
++
++static ssize_t salami_mm_floor_release_store(struct device *dev,
++					     struct device_attribute *attr,
++					     const char *buf, size_t count)
++{
++	struct bcm_voter *voter = dev_get_drvdata(dev);
++	bool release;
++
++	if (kstrtobool(buf, &release) || !release)
++		return -EINVAL;
++
++	mutex_lock(&voter->lock);
++	if (voter->mm_floor_armed) {
++		voter->mm_floor_deadline = jiffies;
++		mod_delayed_work(system_wq, &voter->mm_floor_work, 0);
++	}
++	mutex_unlock(&voter->lock);
++	return count;
++}
++static DEVICE_ATTR_WO(salami_mm_floor_release);
++
++static struct attribute *salami_mm_floor_attrs[] = {
++	&dev_attr_salami_mm_floor_release.attr,
++	NULL
++};
++
++static const struct attribute_group salami_mm_floor_group = {
++	.attrs = salami_mm_floor_attrs,
++};
++
++static void salami_mm_floor_cancel(void *data)
++{
++	struct bcm_voter *voter = data;
++
++	cancel_delayed_work_sync(&voter->mm_floor_work);
++}
++
++static bool salami_mm_floor_target(struct bcm_voter *voter)
++{
++	struct device_node *rsc;
++	u32 id;
++	bool match;
++
++	if (!salami_mm_boot_floor || !of_machine_is_compatible("oneplus,salami") ||
++	    !of_machine_is_compatible("qcom,sm8550") ||
++	    !(voter->tcs_wait & BIT(QCOM_ICC_BUCKET_AMC)))
++		return false;
++
++	rsc = of_get_parent(voter->np);
++	match = of_device_is_compatible(rsc, "qcom,rpmh-rsc") &&
++		!of_property_match_string(rsc, "label", "apps_rsc") &&
++		!of_property_read_u32(rsc, "qcom,drv-id", &id) && id == 2;
++	of_node_put(rsc);
++
++	return match && cmd_db_read_addr("MM0") == salami_mm_addrs[0] &&
++		cmd_db_read_addr("MM1") == salami_mm_addrs[1];
++}
++
++static void salami_mm_floor_arm(struct bcm_voter *voter)
++{
++	struct device *dev = voter->dev;
++	int ret;
++
++	if (!salami_mm_floor_target(voter))
++		return;
++
++	INIT_DELAYED_WORK(&voter->mm_floor_work, salami_mm_floor_release);
++	ret = devm_add_action_or_reset(dev, salami_mm_floor_cancel, voter);
++	if (ret) {
++		dev_warn(dev, "Salami MM boot floor disabled, work cleanup setup failed (%d)\n",
++			 ret);
++		return;
++	}
++
++	dev_set_drvdata(dev, voter);
++	ret = devm_device_add_group(dev, &salami_mm_floor_group);
++	if (ret) {
++		dev_warn(dev, "Salami MM boot floor disabled, release attribute setup failed (%d)\n",
++			 ret);
++		return;
++	}
++
++	mutex_lock(&voter->lock);
++	voter->mm_floor_deadline = jiffies + SALAMI_MM_FLOOR_SECONDS * HZ;
++	voter->mm_floor_armed = true;
++	schedule_delayed_work(&voter->mm_floor_work, SALAMI_MM_FLOOR_SECONDS * HZ);
++	mutex_unlock(&voter->lock);
++	dev_info(dev, "Salami MM boot floor active for up to %u seconds\n",
++		 SALAMI_MM_FLOOR_SECONDS);
++}
++
+ static size_t tcs_list_gen(struct bcm_voter *voter, int bucket,
+ 			   struct tcs_cmd tcs_list[MAX_VCD],
+ 			   int n[MAX_VCD + 1])
+@@ -281,6 +469,7 @@
+ 	struct qcom_icc_bcm *bcm_tmp;
+ 	int commit_idx[MAX_VCD + 1];
+ 	struct tcs_cmd cmds[MAX_BCMS];
++	unsigned int touched = 0, floored = 0;
+ 	size_t num_cmds;
+ 	int ret = 0;
+ 
+@@ -313,6 +502,9 @@
+ 	if (!commit_idx[0])
+ 		goto out;
+ 
++	if (voter->mm_floor_armed)
++		floored = salami_mm_floor_apply(voter, cmds, num_cmds, &touched);
++
+ 	/*
+ 	 * RPMh has already reported the stalled transfer. Reject the
+ 	 * overlapping batch before discarding cached sleep and wake votes.
+@@ -325,12 +517,15 @@
+ 
+ 	rpmh_invalidate(voter->dev);
+ 
++	/* A failed submission can still receive a late hardware completion. */
++	voter->mm_floor_sent |= floored;
+ 	ret = rpmh_write_batch(voter->dev, RPMH_ACTIVE_ONLY_STATE,
+ 			       cmds, commit_idx);
+ 	if (ret) {
+ 		pr_err("Error sending AMC RPMH requests (%d)\n", ret);
+ 		goto out;
+ 	}
++	voter->mm_floor_sent &= ~(touched & ~floored);
+ 
+ 	list_for_each_entry_safe(bcm, bcm_tmp, &voter->commit_list, list)
+ 		list_del_init(&bcm->list);
+@@ -399,6 +594,8 @@
+ 	INIT_LIST_HEAD(&voter->commit_list);
+ 	INIT_LIST_HEAD(&voter->ws_list);
+ 
++	salami_mm_floor_arm(voter);
++
+ 	mutex_lock(&bcm_voter_lock);
+ 	list_add_tail(&voter->voter_node, &bcm_voters);
+ 	mutex_unlock(&bcm_voter_lock);

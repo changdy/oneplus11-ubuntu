@@ -1,0 +1,34 @@
+--- a/drivers/interconnect/core.c
++++ b/drivers/interconnect/core.c
+@@ -17,6 +17,8 @@
+ #include <linux/slab.h>
+ #include <linux/of.h>
+ #include <linux/overflow.h>
++#include <linux/sched.h>
++#include <linux/timekeeping.h>
+ 
+ #include "internal.h"
+ 
+@@ -725,6 +727,22 @@
+ 	if (WARN_ON(IS_ERR(path) || !path->num_nodes))
+ 		return -EINVAL;
+ 
++	/* Temporary PHB110 field diagnostic. No changes to the vote or lock.
++	 * Bound the sample and take just the first non-zero request's stack.
++	 */
++	if ((avg_bw || peak_bw) && path->reqs[0].dev &&
++	    !strcmp(dev_name(path->reqs[0].dev), "aa00000.video-codec") &&
++	    ktime_get_boottime_seconds() < 120) {
++		static atomic_t samples = ATOMIC_INIT(0);
++		int sample = atomic_inc_return(&samples);
++
++		if (sample <= 12)
++			pr_info("Salami Iris vote #%d comm=%s pid=%d avg=%u peak=%u\n",
++				sample, current->comm, task_pid_nr(current), avg_bw, peak_bw);
++		if (sample == 1)
++			dump_stack();
++	}
++
+ 	mutex_lock(&icc_bw_lock);
+ 
+ 	old_avg = path->reqs[0].avg_bw;

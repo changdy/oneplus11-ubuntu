@@ -1,0 +1,207 @@
+diff --git a/drivers/base/base.h b/drivers/base/base.h
+--- a/drivers/base/base.h
++++ b/drivers/base/base.h
+@@ -11,6 +11,8 @@
+  *
+  */
+ #include <linux/notifier.h>
++
++#include "deferred-probe.h"
+ 
+ /**
+  * struct subsys_private - structure to hold the private to the driver core
+@@ -243,7 +245,6 @@
+ void device_block_probing(void);
+ void device_unblock_probing(void);
+ void deferred_probe_extend_timeout(void);
+-void driver_deferred_probe_trigger(void);
+ const char *device_get_devnode(const struct device *dev, umode_t *mode,
+ 			       kuid_t *uid, kgid_t *gid, const char **tmp);
+ 
+diff --git a/drivers/base/deferred-probe.h b/drivers/base/deferred-probe.h
+new file mode 100644
+--- /dev/null
++++ b/drivers/base/deferred-probe.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _DRIVERS_BASE_DEFERRED_PROBE_H
++#define _DRIVERS_BASE_DEFERRED_PROBE_H
++
++/* This driver-core entry point is sleepable and is not exported. */
++void driver_deferred_probe_trigger(void);
++
++#endif /* _DRIVERS_BASE_DEFERRED_PROBE_H */
+diff --git a/drivers/soc/qcom/rpmh-rsc.c b/drivers/soc/qcom/rpmh-rsc.c
+--- a/drivers/soc/qcom/rpmh-rsc.c
++++ b/drivers/soc/qcom/rpmh-rsc.c
+@@ -29,12 +29,14 @@
+ #include <linux/slab.h>
+ #include <linux/spinlock.h>
+ #include <linux/wait.h>
++#include <linux/workqueue.h>
+ 
+ #include <clocksource/arm_arch_timer.h>
+ #include <soc/qcom/cmd-db.h>
+ #include <soc/qcom/tcs.h>
+ #include <dt-bindings/soc/qcom,rpmh-rsc.h>
+ 
++#include "../../base/deferred-probe.h"
+ #include "rpmh-internal.h"
+ 
+ #define CREATE_TRACE_POINTS
+@@ -92,6 +94,13 @@
+ module_param_named(salami_mm_stall_guard, salami_mm_stall_guard, bool, 0400);
+ MODULE_PARM_DESC(salami_mm_stall_guard,
+ 		 "Reject active batches overlapping a timed-out Salami MM0/MM1 transfer");
++
++#if IS_BUILTIN(CONFIG_QCOM_RPMH)
++static bool salami_mm_late_probe_retry __ro_after_init;
++module_param_named(salami_mm_late_probe_retry, salami_mm_late_probe_retry, bool, 0400);
++MODULE_PARM_DESC(salami_mm_late_probe_retry,
++		 "Retry deferred probes after a Salami MM0/MM1 stall gets a late ACK");
++#endif
+ 
+ #define TCS_AMC_MODE_ENABLE		BIT(16)
+ #define TCS_AMC_MODE_TRIGGER		BIT(24)
+@@ -773,6 +782,84 @@
+ 	writel_relaxed(data, drv->tcs_base + reg);
+ }
+ 
++static bool salami_mm_guard_enabled(const struct rsc_drv *drv)
++{
++	return drv->salami_mm_addr[0] || drv->salami_mm_addr[1];
++}
++
++#if IS_BUILTIN(CONFIG_QCOM_RPMH)
++#define SALAMI_MM_PROBE_RETRY_LIMIT 2
++
++static void salami_mm_retry_probe_work(struct work_struct *work)
++{
++	driver_deferred_probe_trigger();
++}
++static DECLARE_WORK(salami_mm_probe_work, salami_mm_retry_probe_work);
++
++static bool salami_mm_late_ack(struct rsc_drv *drv, int slot,
++			       const struct tcs_request *req)
++{
++	u32 enabled, msgid, status;
++	int j;
++
++	/* Require a real response for every RR in the timed-out batch. */
++	enabled = read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], slot);
++	for (j = 0; j < req->num_cmds; j++) {
++		if (!(req->wait_for_compl || req->cmds[j].wait))
++			continue;
++		if (!(enabled & BIT(j)))
++			return false;
++
++		msgid = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_MSGID], slot, j);
++		status = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_STATUS], slot, j);
++		if (!(msgid & CMD_MSGID_RESP_REQ) || !(status & CMD_STATUS_ISSUED) ||
++		    !(status & CMD_STATUS_COMPL))
++			return false;
++	}
++
++	return true;
++}
++
++static bool salami_mm_take_probe_retry(struct rsc_drv *drv, int slot,
++				       const struct tcs_request *req)
++{
++	bool retry = false;
++
++	if (!salami_mm_late_probe_retry || !salami_mm_guard_enabled(drv) ||
++	    !(drv->tcs[ACTIVE_TCS].mask & BIT(slot)))
++		return false;
++
++	/* Pair the deadline's stalled flag with the status before clearing TCS. */
++	spin_lock(&drv->lock);
++	if (test_bit(slot, drv->tcs_stalled) &&
++	    test_bit(slot, drv->tcs_in_use) &&
++	    drv->salami_mm_probe_retries < SALAMI_MM_PROBE_RETRY_LIMIT &&
++	    salami_mm_late_ack(drv, slot, req)) {
++		drv->salami_mm_probe_retries++;
++		retry = true;
++	}
++	spin_unlock(&drv->lock);
++
++	return retry;
++}
++
++static void salami_mm_queue_probe_retry(struct rsc_drv *drv)
++{
++	dev_info(drv->dev, "Salami MM late ACK: scheduling deferred probe retry\n");
++	schedule_work(&salami_mm_probe_work);
++}
++#else
++static inline bool salami_mm_take_probe_retry(struct rsc_drv *drv, int slot,
++					      const struct tcs_request *req)
++{
++	return false;
++}
++
++static inline void salami_mm_queue_probe_retry(struct rsc_drv *drv)
++{
++}
++#endif
++
+ /**
+  * tcs_tx_done() - TX Done interrupt handler.
+  * @irq: The IRQ number (ignored).
+@@ -789,6 +876,7 @@
+ 	int i;
+ 	unsigned long irq_status;
+ 	const struct tcs_request *req;
++	bool retry_probe = false;
+ 	u32 reg;
+ 
+ 	irq_status = readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]);
+@@ -802,6 +890,7 @@
+ 		if (WARN_ON(!req))
+ 			goto skip;
+ 
++		retry_probe |= salami_mm_take_probe_retry(drv, i, req);
+ 		mm_boot_read_done(drv, i, req, done);
+ 		trace_rpmh_tx_done(drv, i, req);
+ 
+@@ -840,6 +929,9 @@
+ 			mm_boot_print_vote(drv, "first-ack", res, &done[res]);
+ 	}
+ 
++	if (retry_probe)
++		salami_mm_queue_probe_retry(drv);
++
+ 	return IRQ_HANDLED;
+ }
+ 
+@@ -975,11 +1067,6 @@
+ 	}
+ 
+ 	return false;
+-}
+-
+-static bool salami_mm_guard_enabled(const struct rsc_drv *drv)
+-{
+-	return drv->salami_mm_addr[0] || drv->salami_mm_addr[1];
+ }
+ 
+ bool rpmh_rsc_batch_stalled(struct rsc_drv *drv, const struct tcs_cmd *cmds,
+diff --git a/drivers/soc/qcom/rpmh-internal.h b/drivers/soc/qcom/rpmh-internal.h
+--- a/drivers/soc/qcom/rpmh-internal.h
++++ b/drivers/soc/qcom/rpmh-internal.h
+@@ -118,6 +118,7 @@
+  * @tcs_stalled:        Salami MM0/MM1 batches whose client wait expired.
+  *                      Protected by @lock and cleared by the IRQ.
+  * @salami_mm_addr:     Command DB addresses for MM0/MM1, or zero.
++ * @salami_mm_probe_retries: Late-ACK notifications reserved under @lock.
+  * @lock:               Synchronize state of the controller.  If RPMH's cache
+  *                      lock will also be held, the order is: drv->lock then
+  *                      cache_lock.
+@@ -142,6 +143,7 @@
+ 	DECLARE_BITMAP(tcs_in_use, MAX_TCS_NR);
+ 	DECLARE_BITMAP(tcs_stalled, MAX_TCS_NR);
+ 	u32 salami_mm_addr[2];
++	unsigned int salami_mm_probe_retries;
+ 	spinlock_t lock;
+ 	wait_queue_head_t tcs_wait;
+ 	bool tcs_wait_reported;

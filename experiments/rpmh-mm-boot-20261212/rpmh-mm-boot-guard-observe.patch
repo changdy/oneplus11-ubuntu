@@ -1,0 +1,485 @@
+Subject: soc: qcom: rpmh: Observe the first Salami MM batch timeout
+
+Capture an opted-in multimedia vote snapshot at the existing guarded
+completion deadline. Prefer the exact slot selected by the guard.
+Record initial DRV state, first MM and MMCX acknowledgements, and the
+vote history before the timed-out transfer was triggered.
+
+Enable with salami_rpmh_mm_diag=1.
+
+diff --git a/drivers/soc/qcom/rpmh-internal.h b/drivers/soc/qcom/rpmh-internal.h
+--- a/drivers/soc/qcom/rpmh-internal.h
++++ b/drivers/soc/qcom/rpmh-internal.h
+@@ -20,6 +20,7 @@
+ #define MAX_TCS_SLOTS			(MAX_CMDS_PER_TCS * MAX_TCS_PER_TYPE)
+ 
+ struct rsc_drv;
++struct mm_boot_diag;
+ 
+ /**
+  * struct tcs_group: group of Trigger Command Sets (TCS) to send state requests
+@@ -123,6 +124,7 @@
+  * @tcs_wait:           Wait queue used to wait for @tcs_in_use to free up a
+  *                      slot
+  * @tcs_wait_reported:  A prolonged wait was reported for this DRV.
++ * @mm_boot:            Optional Salami MM boot observations.
+  * @client:             Handle to the DRV's client.
+  * @dev:                RSC device.
+  */
+@@ -143,6 +145,7 @@
+ 	spinlock_t lock;
+ 	wait_queue_head_t tcs_wait;
+ 	bool tcs_wait_reported;
++	struct mm_boot_diag *mm_boot;
+ 	struct rpmh_ctrlr client;
+ 	struct device *dev;
+ 	struct rsc_ver ver;
+diff --git a/drivers/soc/qcom/rpmh-rsc.c b/drivers/soc/qcom/rpmh-rsc.c
+--- a/drivers/soc/qcom/rpmh-rsc.c
++++ b/drivers/soc/qcom/rpmh-rsc.c
+@@ -9,6 +9,7 @@
+ #include <linux/atomic.h>
+ #include <linux/cpu_pm.h>
+ #include <linux/delay.h>
++#include <linux/init.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
+@@ -24,6 +25,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/pm_domain.h>
+ #include <linux/pm_runtime.h>
++#include <linux/sched.h>
+ #include <linux/slab.h>
+ #include <linux/spinlock.h>
+ #include <linux/wait.h>
+@@ -372,6 +374,341 @@
+ 	return NULL;
+ }
+ 
++/* Observe active multimedia votes on the Salami apps DRV. */
++enum mm_boot_resource {
++	MM_BOOT_MM0,
++	MM_BOOT_MM1,
++	MM_BOOT_MMCX,
++	MM_BOOT_COUNT,
++};
++
++struct mm_boot_vote {
++	u64 publish_ns;
++	u64 irq_ns;
++	u32 data;
++	u32 status;
++	bool rr;
++};
++
++struct mm_boot_slot {
++	u64 publish_ns;
++	u64 irq_ns;
++	struct mm_boot_vote prior_ack[MM_BOOT_COUNT];
++	struct mm_boot_vote prior_mmcx;
++};
++
++struct mm_boot_diag {
++	u32 addr[MM_BOOT_COUNT];
++	struct mm_boot_slot slots[MAX_TCS_NR];
++	struct mm_boot_vote last_ack[MM_BOOT_COUNT];
++	struct mm_boot_vote last_mmcx;
++	bool reported;
++};
++
++static bool mm_boot_enabled __ro_after_init;
++
++static int __init mm_boot_setup(char *value)
++{
++	return kstrtobool(value, &mm_boot_enabled);
++}
++early_param("salami_rpmh_mm_diag", mm_boot_setup);
++
++static bool mm_boot_target(const struct mm_boot_diag *diag,
++			   const struct tcs_request *msg)
++{
++	int i;
++
++	for (i = 0; i < msg->num_cmds; i++) {
++		u32 addr = msg->cmds[i].addr;
++
++		if (addr && (addr == diag->addr[MM_BOOT_MM0] || addr == diag->addr[MM_BOOT_MM1]))
++			return true;
++	}
++
++	return false;
++}
++
++static void mm_boot_print_vote(struct rsc_drv *drv, const char *event, int res,
++			       const struct mm_boot_vote *vote)
++{
++	dev_info(drv->dev,
++		 "MM boot %s addr=%#x publish_ns=%llu irq_ns=%llu data=%#x rr=%d status=%#x\n",
++		 event, drv->mm_boot->addr[res], vote->publish_ns, vote->irq_ns,
++		 vote->data, vote->rr, vote->status);
++}
++
++/* Called under drv->lock, after publication of the command registers. */
++static void mm_boot_publish(struct rsc_drv *drv, int id, const struct tcs_request *msg)
++{
++	struct mm_boot_diag *diag = drv->mm_boot;
++	struct mm_boot_slot *slot;
++	int i;
++
++	if (!diag)
++		return;
++
++	slot = &diag->slots[id];
++	WRITE_ONCE(slot->publish_ns, 0);
++	WRITE_ONCE(slot->irq_ns, 0);
++	if (msg->is_read)
++		return;
++
++	for (i = 0; i < msg->num_cmds; i++) {
++		const struct tcs_cmd *cmd = &msg->cmds[i];
++
++		if (cmd->addr && cmd->addr == diag->addr[MM_BOOT_MMCX]) {
++			u64 publish_ns = ktime_get_ns();
++
++			WRITE_ONCE(slot->publish_ns, publish_ns);
++			diag->last_mmcx = (struct mm_boot_vote) {
++				.publish_ns = publish_ns,
++				.data = cmd->data,
++				.rr = msg->wait_for_compl || cmd->wait,
++			};
++		}
++	}
++
++	if (mm_boot_target(diag, msg)) {
++		WRITE_ONCE(slot->publish_ns, ktime_get_ns());
++		memcpy(slot->prior_ack, diag->last_ack, sizeof(slot->prior_ack));
++		slot->prior_mmcx = diag->last_mmcx;
++	}
++}
++
++/* Record IRQ consumption ahead of AMC reset and read command status there. */
++static void mm_boot_read_done(struct rsc_drv *drv, int id, const struct tcs_request *msg,
++			      struct mm_boot_vote done[MM_BOOT_COUNT])
++{
++	struct mm_boot_diag *diag = drv->mm_boot;
++	u64 publish_ns, irq_ns;
++	int i, res;
++
++	if (!diag)
++		return;
++
++	publish_ns = READ_ONCE(diag->slots[id].publish_ns);
++	if (!publish_ns)
++		return;
++
++	irq_ns = ktime_get_ns();
++	WRITE_ONCE(diag->slots[id].irq_ns, irq_ns);
++	for (i = 0; i < msg->num_cmds; i++) {
++		const struct tcs_cmd *cmd = &msg->cmds[i];
++
++		for (res = 0; res < MM_BOOT_COUNT; res++) {
++			if (!cmd->addr || cmd->addr != diag->addr[res])
++				continue;
++
++			done[res] = (struct mm_boot_vote) {
++				.publish_ns = publish_ns,
++				.irq_ns = irq_ns,
++				.data = cmd->data,
++				.status = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_STATUS],
++						       id, i),
++				.rr = msg->wait_for_compl || cmd->wait,
++			};
++		}
++	}
++}
++
++/* Called under drv->lock before making the slot available to a new request. */
++static unsigned long mm_boot_save_done(struct rsc_drv *drv,
++				       const struct mm_boot_vote done[MM_BOOT_COUNT])
++{
++	struct mm_boot_diag *diag = drv->mm_boot;
++	unsigned long first = 0;
++	int res;
++
++	if (!diag)
++		return 0;
++
++	/* An async downvote can retire without a solicited ARC response. */
++	if (done[MM_BOOT_MMCX].publish_ns)
++		diag->last_mmcx = done[MM_BOOT_MMCX];
++
++	for (res = 0; res < MM_BOOT_COUNT; res++) {
++		if (!done[res].rr || !(done[res].status & CMD_STATUS_ISSUED) ||
++		    !(done[res].status & CMD_STATUS_COMPL))
++			continue;
++		if (!diag->last_ack[res].publish_ns)
++			first |= BIT(res);
++		diag->last_ack[res] = done[res];
++	}
++
++	return first;
++}
++
++struct mm_boot_reg {
++	u32 addr, msgid, data, status;
++};
++
++struct mm_boot_sample {
++	struct mm_boot_vote prior[MM_BOOT_COUNT];
++	struct mm_boot_vote mmcx;
++	struct mm_boot_reg regs[MAX_CMDS_PER_TCS];
++	unsigned long slots;
++	unsigned long commands;
++	u64 publish_ns;
++	u64 irq_before;
++	u64 irq_after;
++	u64 sample_ns;
++	u32 rsc_before;
++	u32 rsc_after;
++	u32 enabled_after;
++	u32 control;
++	u32 status;
++	int id;
++};
++
++/*
++ * Match a current owner by request identity. An IRQ may already have retired
++ * all MM members, in which case retain the submitted payload and IRQ history.
++ * The caller holds drv->lock and the references to every sent request.
++ */
++static const struct tcs_request *
++mm_boot_find_timeout(struct rsc_drv *drv, struct rpmh_request *const *sent,
++		     int count, int *id)
++{
++	const struct tcs_request *fallback = NULL;
++	int i, slot;
++
++	if (*id >= 0)
++		return get_req_from_tcs(drv, *id);
++
++	for (i = count - 1; i >= 0; i--) {
++		const struct tcs_request *msg = &sent[i]->msg;
++
++		if (!mm_boot_target(drv->mm_boot, msg))
++			continue;
++		if (!fallback)
++			fallback = msg;
++		for_each_set_bit(slot, drv->tcs_in_use, MAX_TCS_NR) {
++			if (get_req_from_tcs(drv, slot) == msg) {
++				*id = slot;
++				return msg;
++			}
++		}
++	}
++
++	return fallback;
++}
++
++static const struct tcs_request *
++mm_boot_capture_timeout(struct rsc_drv *drv, struct rpmh_request *const *sent,
++			int count, int id, struct mm_boot_sample *sample)
++{
++	struct mm_boot_diag *diag = drv->mm_boot;
++	const struct tcs_request *msg;
++	const struct mm_boot_slot *slot;
++	int j;
++
++	if (!diag || diag->reported)
++		return NULL;
++
++	msg = mm_boot_find_timeout(drv, sent, count, &id);
++	if (!msg)
++		return NULL;
++
++	diag->reported = true;
++	*sample = (struct mm_boot_sample) {
++		.id = id,
++		.sample_ns = ktime_get_ns(),
++		.slots = drv->tcs_in_use[0],
++	};
++
++	sample->rsc_before = readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]);
++	memcpy(sample->prior, diag->last_ack, sizeof(sample->prior));
++	if (id >= 0) {
++		slot = &diag->slots[id];
++		sample->publish_ns = slot->publish_ns;
++		sample->irq_before = READ_ONCE(slot->irq_ns);
++		memcpy(sample->prior, slot->prior_ack, sizeof(sample->prior));
++		sample->mmcx = slot->prior_mmcx;
++
++		sample->control = read_tcs_reg(drv, drv->regs[RSC_DRV_CONTROL], id);
++		sample->status = read_tcs_reg(drv, drv->regs[RSC_DRV_STATUS], id);
++		sample->commands = read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], id);
++		for_each_set_bit(j, &sample->commands, MAX_CMDS_PER_TCS) {
++			struct mm_boot_reg *reg = &sample->regs[j];
++
++			reg->addr = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_ADDR], id, j);
++			reg->data = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_DATA], id, j);
++			reg->msgid = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_MSGID], id, j);
++			reg->status = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_STATUS], id, j);
++		}
++		sample->enabled_after = read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], id);
++		sample->irq_after = READ_ONCE(slot->irq_ns);
++	}
++	sample->rsc_after = readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]);
++
++	return msg;
++}
++
++static void mm_boot_print_timeout(struct rsc_drv *drv, const struct tcs_request *msg,
++				  const struct mm_boot_sample *sample, u32 stalled_addr)
++{
++	int i;
++
++	dev_warn(drv->dev,
++		 "MM boot deadline sample_ns=%llu publish_ns=%llu slot=%d in-use=%#lx rsc=%#x/%#x irq_ns=%llu/%llu guarded_addr=%#x pid=%d comm=%s\n",
++		 sample->sample_ns, sample->publish_ns, sample->id, sample->slots,
++		 sample->rsc_before, sample->rsc_after, sample->irq_before, sample->irq_after,
++		 stalled_addr, task_pid_nr(current), current->comm);
++	if (sample->id >= 0)
++		dev_info(drv->dev, "MM boot slot control=%#x status=%#x cmd-enable=%#lx/%#x\n",
++			 sample->control, sample->status, sample->commands, sample->enabled_after);
++
++	for (i = 0; i < msg->num_cmds; i++) {
++		const struct tcs_cmd *cmd = &msg->cmds[i];
++
++		dev_info(drv->dev, "MM boot requested cmd=%d addr=%#x data=%#x rr=%d\n",
++			 i, cmd->addr, cmd->data, msg->wait_for_compl || cmd->wait);
++	}
++
++	for_each_set_bit(i, &sample->commands, MAX_CMDS_PER_TCS) {
++		const struct mm_boot_reg *reg = &sample->regs[i];
++
++		dev_info(drv->dev, "MM boot registers cmd=%d addr=%#x data=%#x msgid=%#x status=%#x\n",
++			 i, reg->addr, reg->data, reg->msgid, reg->status);
++	}
++
++	for (i = 0; i < MM_BOOT_COUNT; i++)
++		mm_boot_print_vote(drv, sample->id < 0 ? "last-ack" : "prior-ack", i, &sample->prior[i]);
++	if (sample->id >= 0)
++		mm_boot_print_vote(drv, "prior-mmcx-submit", MM_BOOT_MMCX, &sample->mmcx);
++}
++
++static void mm_boot_probe(struct rsc_drv *drv)
++{
++	const struct tcs_group *tcs = &drv->tcs[ACTIVE_TCS];
++	unsigned long mask = tcs->mask;
++	int i;
++
++	if (!mm_boot_enabled || !of_machine_is_compatible("oneplus,salami") ||
++	    drv->id != 2 || strcmp(drv->name, "apps_rsc") || !tcs->num_tcs)
++		return;
++
++	drv->mm_boot = devm_kzalloc(drv->dev, sizeof(*drv->mm_boot), GFP_KERNEL);
++	if (!drv->mm_boot)
++		return;
++
++	drv->mm_boot->addr[MM_BOOT_MM0] = cmd_db_read_addr("MM0");
++	drv->mm_boot->addr[MM_BOOT_MM1] = cmd_db_read_addr("MM1");
++	drv->mm_boot->addr[MM_BOOT_MMCX] = cmd_db_read_addr("mmcx.lvl");
++	dev_info(drv->dev, "MM boot diagnostic enabled MM0=%#x MM1=%#x MMCX=%#x\n",
++		 drv->mm_boot->addr[MM_BOOT_MM0], drv->mm_boot->addr[MM_BOOT_MM1],
++		 drv->mm_boot->addr[MM_BOOT_MMCX]);
++
++	dev_info(drv->dev, "MM boot handoff drv=%d rsc=%#x irq-enable=%#x\n", drv->id,
++		 readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]),
++		 readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_ENABLE]));
++	for_each_set_bit(i, &mask, MAX_TCS_NR)
++		dev_info(drv->dev, "MM boot handoff slot=%d control=%#x status=%#x cmd-enable=%#x\n",
++			 i, read_tcs_reg(drv, drv->regs[RSC_DRV_CONTROL], i),
++			 read_tcs_reg(drv, drv->regs[RSC_DRV_STATUS], i),
++			 read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], i));
++}
++
+ /**
+  * __tcs_set_trigger() - Start xfer on a TCS or unset trigger on a borrowed TCS
+  * @drv:     The controller.
+@@ -457,10 +794,15 @@
+ 	irq_status = readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]);
+ 
+ 	for_each_set_bit(i, &irq_status, BITS_PER_TYPE(u32)) {
++		struct mm_boot_vote done[MM_BOOT_COUNT] = {};
++		unsigned long first;
++		int res;
++
+ 		req = get_req_from_tcs(drv, i);
+ 		if (WARN_ON(!req))
+ 			goto skip;
+ 
++		mm_boot_read_done(drv, i, req, done);
+ 		trace_rpmh_tx_done(drv, i, req);
+ 
+ 		if (req->is_read) {
+@@ -487,12 +829,15 @@
+ 
+ 		/* Drain the posted writes before another CPU can reuse the slot. */
+ 		readl(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]);
++		first = mm_boot_save_done(drv, done);
+ 		clear_bit(i, drv->tcs_stalled);
+ 		clear_bit(i, drv->tcs_in_use);
+ 		spin_unlock(&drv->lock);
+ 		wake_up(&drv->tcs_wait);
+ 		if (req)
+ 			rpmh_tx_done(req);
++		for_each_set_bit(res, &first, MM_BOOT_COUNT)
++			mm_boot_print_vote(drv, "first-ack", res, &done[res]);
+ 	}
+ 
+ 	return IRQ_HANDLED;
+@@ -679,15 +1024,17 @@
+ 			    struct rpmh_request *const *sent, int count)
+ {
+ 	const struct tcs_group *tcs = &drv->tcs[ACTIVE_TCS];
+-	const struct tcs_request *msg;
++	const struct tcs_request *msg, *observed;
++	bool guard_enabled = salami_mm_guard_enabled(drv);
++	struct mm_boot_sample sample;
+ 	u32 addr, stalled_addr = 0;
+-	int i, slot, stalled_slot;
+-
+-	if (!salami_mm_guard_enabled(drv))
++	int i, slot, stalled_slot = -1;
++
++	if (!guard_enabled && !drv->mm_boot)
+ 		return;
+ 
+ 	spin_lock_irq(&drv->lock);
+-	for (slot = tcs->offset; slot < tcs->offset + tcs->num_tcs; slot++) {
++	for (slot = tcs->offset; guard_enabled && slot < tcs->offset + tcs->num_tcs; slot++) {
+ 		if (!test_bit(slot, drv->tcs_in_use) || test_bit(slot, drv->tcs_stalled))
+ 			continue;
+ 
+@@ -705,6 +1052,7 @@
+ 			stalled_addr = addr;
+ 		}
+ 	}
++	observed = mm_boot_capture_timeout(drv, sent, count, stalled_slot, &sample);
+ 	spin_unlock_irq(&drv->lock);
+ 
+ 	if (stalled_addr) {
+@@ -713,6 +1061,8 @@
+ 			"Salami MM stall: TCS=%d addr=%#x; overlapping active batches fail until IRQ\n",
+ 			stalled_slot, stalled_addr);
+ 	}
++	if (observed)
++		mm_boot_print_timeout(drv, observed, &sample, stalled_addr);
+ }
+ 
+ /**
+@@ -879,6 +1229,7 @@
+ 	 */
+ 	__tcs_buffer_write(drv, tcs_id, 0, msg);
+ 	read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], tcs_id);
++	mm_boot_publish(drv, tcs_id, msg);
+ 	spin_unlock_irq(&drv->lock);
+ 
+ 	/* The slot remains busy until the triggered transfer completes. */
+@@ -1315,6 +1666,7 @@
+ 		return irq;
+ 
+ 	drv->irq = irq;
++	mm_boot_probe(drv);
+ 	ret = devm_request_irq(&pdev->dev, irq, tcs_tx_done,
+ 			       IRQF_TRIGGER_HIGH | IRQF_NO_SUSPEND,
+ 			       drv->name, drv);

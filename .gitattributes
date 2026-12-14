@@ -11,6 +11,7 @@ references/oneplus11-android15/oneplus_11_v.xml text eol=lf
 *.ps1 text eol=lf
 *.py text eol=lf
 *.sh text eol=lf
+scripts/salami-iris-installed.sh.in text eol=lf
 scripts/initramfs/salami-mm-handoff.sh.in text eol=lf
 scripts/initramfs/salami-iris-*.sh.in text eol=lf
 config/phb110-iris-v3/** text eol=lf
@@ -25,3 +26,6 @@ config/mdss-hold/salami-mdss-hold text eol=lf
 config/salami-phosh-apps.gschema.override text eol=lf
 backups/**/SHA256SUMS text eol=lf
 backups/**/*.age.* binary
+experiments/**/*.ini text eol=lf
+experiments/**/*.sh.in text eol=lf
+experiments/**/*.diff text eol=lf whitespace=-blank-at-eol,-blank-at-eof,-space-before-tab

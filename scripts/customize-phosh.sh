@@ -153,6 +153,8 @@ if [[ -d $work/salami-voice-firmware ]]; then
             "$(dirname "$topology")/salami/$calibration"
     done
     install -D -m 755 "$(dirname -- "$0")/salami-voice-audio.py" "$root/usr/lib/salami/voice-audio"
+    install -D -m 755 "$project/scripts/observe-salami-outgoing-call.py" "$root/usr/lib/salami/voice-monitor"
+    install -D -m 644 "$project/config/salami-voice-router.service" "$root/usr/lib/systemd/system/salami-voice-router.service"
 else
     install -d "$(dirname "$topology")"
     m4 -I "$reference/audio" -I "$work/audioreach-topology" "$reference/audio/salamisnd.m4" > "$work/salamisnd.conf"

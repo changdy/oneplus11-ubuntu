@@ -1,0 +1,324 @@
+diff --git a/drivers/soc/qcom/rpmh-internal.h b/drivers/soc/qcom/rpmh-internal.h
+index 27f801311..c84f69f26 100644
+--- a/drivers/soc/qcom/rpmh-internal.h
++++ b/drivers/soc/qcom/rpmh-internal.h
+@@ -114,6 +114,9 @@ struct rsc_ver {
+  *                      it was borrowed for an active_only transfer.  You
+  *                      must hold the lock in this struct (AKA drv->lock) in
+  *                      order to update this.
++ * @tcs_stalled:        Salami MM0/MM1 batches whose client wait expired.
++ *                      Protected by @lock and cleared by the IRQ.
++ * @salami_mm_addr:     Command DB addresses for MM0/MM1, or zero.
+  * @lock:               Synchronize state of the controller.  If RPMH's cache
+  *                      lock will also be held, the order is: drv->lock then
+  *                      cache_lock.
+@@ -135,6 +138,8 @@ struct rsc_drv {
+ 	atomic_t cpus_in_pm;
+ 	struct tcs_group tcs[TCS_TYPE_NR];
+ 	DECLARE_BITMAP(tcs_in_use, MAX_TCS_NR);
++	DECLARE_BITMAP(tcs_stalled, MAX_TCS_NR);
++	u32 salami_mm_addr[2];
+ 	spinlock_t lock;
+ 	wait_queue_head_t tcs_wait;
+ 	bool tcs_wait_reported;
+@@ -144,7 +149,12 @@ struct rsc_drv {
+ 	u32 *regs;
+ };
+ 
+-int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg);
++int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg,
++		       bool batch);
++bool rpmh_rsc_batch_stalled(struct rsc_drv *drv, const struct tcs_cmd *cmds,
++			    size_t count);
++void rpmh_rsc_batch_timeout(struct rsc_drv *drv,
++			    struct rpmh_request *const *sent, int count);
+ int rpmh_rsc_write_ctrl_data(struct rsc_drv *drv,
+ 			     const struct tcs_request *msg);
+ void rpmh_rsc_invalidate(struct rsc_drv *drv);
+diff --git a/drivers/soc/qcom/rpmh-rsc.c b/drivers/soc/qcom/rpmh-rsc.c
+index 3b1dacdfa..5048e2879 100644
+--- a/drivers/soc/qcom/rpmh-rsc.c
++++ b/drivers/soc/qcom/rpmh-rsc.c
+@@ -86,6 +86,11 @@ enum {
+ #define TCS_WAIT_REPORT_MS		1000
+ #define TCS_CLAIM_TIMEOUT_MS		10000
+ 
++static bool salami_mm_stall_guard __ro_after_init;
++module_param_named(salami_mm_stall_guard, salami_mm_stall_guard, bool, 0400);
++MODULE_PARM_DESC(salami_mm_stall_guard,
++		 "Reject active batches overlapping a timed-out Salami MM0/MM1 transfer");
++
+ #define TCS_AMC_MODE_ENABLE		BIT(16)
+ #define TCS_AMC_MODE_TRIGGER		BIT(24)
+ 
+@@ -482,6 +487,7 @@ static irqreturn_t tcs_tx_done(int irq, void *p)
+ 
+ 		/* Drain the posted writes before another CPU can reuse the slot. */
+ 		readl(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]);
++		clear_bit(i, drv->tcs_stalled);
+ 		clear_bit(i, drv->tcs_in_use);
+ 		spin_unlock(&drv->lock);
+ 		wake_up(&drv->tcs_wait);
+@@ -602,11 +608,119 @@ static int find_free_tcs(struct tcs_group *tcs)
+ 	return i;
+ }
+ 
++/*
++ * Only the real completion IRQ retires a stalled slot. Match every resource
++ * in its payload, since none of those addresses may be reissued yet.
++ * drv->lock pins the slot and its controller reference during the match.
++ */
++static bool batch_overlaps_stalled(struct rsc_drv *drv,
++				   const struct tcs_cmd *cmds, size_t count)
++{
++	const struct tcs_request *inflight;
++	int slot, j;
++	size_t k;
++
++	for_each_set_bit(slot, drv->tcs_stalled, MAX_TCS_NR) {
++		inflight = get_req_from_tcs(drv, slot);
++		for (j = 0; j < inflight->num_cmds; j++)
++			for (k = 0; k < count; k++)
++				if (cmd_db_match_resource_addr(cmds[k].addr,
++							      inflight->cmds[j].addr))
++					return true;
++	}
++
++	return false;
++}
++
++static bool salami_mm_guard_enabled(const struct rsc_drv *drv)
++{
++	return drv->salami_mm_addr[0] || drv->salami_mm_addr[1];
++}
++
++bool rpmh_rsc_batch_stalled(struct rsc_drv *drv, const struct tcs_cmd *cmds,
++			    size_t count)
++{
++	bool stalled;
++
++	if (!salami_mm_guard_enabled(drv))
++		return false;
++
++	spin_lock_irq(&drv->lock);
++	stalled = batch_overlaps_stalled(drv, cmds, count);
++	spin_unlock_irq(&drv->lock);
++
++	return stalled;
++}
++
++static u32 salami_find_unacked_mm(struct rsc_drv *drv, int slot,
++				 const struct tcs_request *msg)
++{
++	u32 enabled, addr, status;
++	int j;
++
++	enabled = read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], slot);
++	for (j = 0; j < msg->num_cmds; j++) {
++		addr = msg->cmds[j].addr;
++		if (!addr || (addr != drv->salami_mm_addr[0] &&
++			      addr != drv->salami_mm_addr[1]))
++			continue;
++		if (!(enabled & BIT(j)) || !(msg->wait_for_compl || msg->cmds[j].wait))
++			continue;
++
++		status = read_tcs_cmd(drv, drv->regs[RSC_DRV_CMD_STATUS], slot, j);
++		if ((status & CMD_STATUS_ISSUED) && !(status & CMD_STATUS_COMPL))
++			return addr;
++	}
++
++	return 0;
++}
++
++void rpmh_rsc_batch_timeout(struct rsc_drv *drv,
++			    struct rpmh_request *const *sent, int count)
++{
++	const struct tcs_group *tcs = &drv->tcs[ACTIVE_TCS];
++	const struct tcs_request *msg;
++	u32 addr, stalled_addr = 0;
++	int i, slot, stalled_slot;
++
++	if (!salami_mm_guard_enabled(drv))
++		return;
++
++	spin_lock_irq(&drv->lock);
++	for (slot = tcs->offset; slot < tcs->offset + tcs->num_tcs; slot++) {
++		if (!test_bit(slot, drv->tcs_in_use) || test_bit(slot, drv->tcs_stalled))
++			continue;
++
++		msg = tcs->req[slot - tcs->offset];
++		for (i = 0; i < count; i++)
++			if (msg == &sent[i]->msg)
++				break;
++		if (i == count)
++			continue;
++
++		addr = salami_find_unacked_mm(drv, slot, msg);
++		if (addr) {
++			set_bit(slot, drv->tcs_stalled);
++			stalled_slot = slot;
++			stalled_addr = addr;
++		}
++	}
++	spin_unlock_irq(&drv->lock);
++
++	if (stalled_addr) {
++		wake_up(&drv->tcs_wait);
++		dev_warn_ratelimited(drv->dev,
++			"Salami MM stall: TCS=%d addr=%#x; overlapping active batches fail until IRQ\n",
++			stalled_slot, stalled_addr);
++	}
++}
++
+ /**
+  * claim_tcs_for_req() - Claim a tcs in the given tcs_group; only for active.
+  * @drv: The controller.
+  * @tcs: The tcs_group used for ACTIVE_ONLY transfers.
+  * @msg: The data to be sent.
++ * @batch: True for active batch submissions.
+  *
+  * Claims a tcs in the given tcs_group while making sure that no existing cmd
+  * is in flight that would conflict with the one in @msg.
+@@ -615,13 +729,17 @@ static int find_free_tcs(struct tcs_group *tcs)
+  * tcs_in_use.
+  *
+  * Return: The id of the claimed tcs or -EBUSY if a matching msg is in flight
+- * or the tcs_group is full.
++ * or the tcs_group is full. -ETIMEDOUT indicates a stalled batch conflict.
+  */
+ static int claim_tcs_for_req(struct rsc_drv *drv, struct tcs_group *tcs,
+-			     const struct tcs_request *msg)
++			     const struct tcs_request *msg, bool batch)
+ {
+ 	int ret;
+ 
++	if (batch && salami_mm_guard_enabled(drv) &&
++	    batch_overlaps_stalled(drv, msg->cmds, msg->num_cmds))
++		return -ETIMEDOUT;
++
+ 	/*
+ 	 * The h/w does not like if we send a request to the same address,
+ 	 * when one is already in-flight or being processed.
+@@ -679,6 +797,7 @@ static void report_tcs_wait(struct rsc_drv *drv, const struct tcs_group *tcs,
+  * rpmh_rsc_send_data() - Write / trigger active-only message.
+  * @drv: The controller.
+  * @msg: The data to be sent.
++ * @batch: True for active batch submissions.
+  *
+  * NOTES:
+  * - This is only used for "ACTIVE_ONLY" since the limitations of this
+@@ -696,7 +815,8 @@ static void report_tcs_wait(struct rsc_drv *drv, const struct tcs_group *tcs,
+  *
+  * Return: 0 on success, negative errno on failure.
+  */
+-int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
++int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg,
++		       bool batch)
+ {
+ 	struct tcs_group *tcs;
+ 	unsigned long in_use, deadline;
+@@ -714,7 +834,7 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
+ 	if (!drv->tcs_wait_reported) {
+ 		deadline = jiffies + time_left;
+ 		if (wait_event_lock_irq_timeout(drv->tcs_wait,
+-				(tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
++				(tcs_id = claim_tcs_for_req(drv, tcs, msg, batch)) != -EBUSY,
+ 				drv->lock, msecs_to_jiffies(TCS_WAIT_REPORT_MS)))
+ 			goto claimed;
+ 
+@@ -729,13 +849,18 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
+ 	}
+ 
+ 	if (!wait_event_lock_irq_timeout(drv->tcs_wait,
+-			(tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
++			(tcs_id = claim_tcs_for_req(drv, tcs, msg, batch)) != -EBUSY,
+ 			drv->lock, time_left)) {
+ 		spin_unlock_irq(&drv->lock);
+ 		return -ETIMEDOUT;
+ 	}
+ 
+ claimed:
++	if (tcs_id < 0) {
++		spin_unlock_irq(&drv->lock);
++		return tcs_id;
++	}
++
+ 	tcs->req[tcs_id - tcs->offset] = msg;
+ 	set_bit(tcs_id, drv->tcs_in_use);
+ 	if (msg->state == RPMH_ACTIVE_ONLY_STATE && tcs->type != ACTIVE_TCS) {
+@@ -1169,6 +1294,18 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	if (salami_mm_stall_guard && of_machine_is_compatible("oneplus,salami") &&
++	    !strcmp(drv->name, "apps_rsc") && drv->id == 2 &&
++	    drv->tcs[ACTIVE_TCS].num_tcs) {
++		drv->salami_mm_addr[0] = cmd_db_read_addr("MM0");
++		drv->salami_mm_addr[1] = cmd_db_read_addr("MM1");
++		if (salami_mm_guard_enabled(drv))
++			dev_info(&pdev->dev, "Salami MM stall guard enabled, MM0=%#x MM1=%#x\n",
++				 drv->salami_mm_addr[0], drv->salami_mm_addr[1]);
++		else
++			dev_warn(&pdev->dev, "Salami MM stall guard unavailable: MM0/MM1 absent from Command DB\n");
++	}
++
+ 	spin_lock_init(&drv->lock);
+ 	init_waitqueue_head(&drv->tcs_wait);
+ 	bitmap_zero(drv->tcs_in_use, MAX_TCS_NR);
+diff --git a/drivers/soc/qcom/rpmh.c b/drivers/soc/qcom/rpmh.c
+index 159e160fd..8bfd0dc0e 100644
+--- a/drivers/soc/qcom/rpmh.c
++++ b/drivers/soc/qcom/rpmh.c
+@@ -190,7 +190,7 @@ static int __rpmh_write(const struct device *dev, enum rpmh_state state,
+ 
+ send_data:
+ 	if (state == RPMH_ACTIVE_ONLY_STATE) {
+-		ret = rpmh_rsc_send_data(ctrlr_to_drv(ctrlr), &rpm_msg->msg);
++		ret = rpmh_rsc_send_data(ctrlr_to_drv(ctrlr), &rpm_msg->msg, false);
+ 		if (ret)
+ 			rpmh_put_req(rpm_msg);
+ 	} else {
+@@ -391,11 +391,12 @@ static int flush_batch(struct rpmh_ctrlr *ctrlr)
+ }
+ 
+ static int rpmh_write_batch_active(const struct device *dev,
+-				   const struct tcs_cmd *cmd, u32 *n,
++				   const struct tcs_cmd *cmds, u32 *n,
+ 				   int count)
+ {
+ 	struct rsc_drv *drv = ctrlr_to_drv(get_rpmh_ctrlr(dev));
+ 	struct rpmh_request **rpm_msgs;
++	const struct tcs_cmd *cmd = cmds;
+ 	unsigned long time_left;
+ 	int ret = 0, nr_alloc, i, j;
+ 
+@@ -419,8 +420,12 @@ static int rpmh_write_batch_active(const struct device *dev,
+ 		cmd += n[nr_alloc];
+ 	}
+ 
++	/* Refuse a known conflict before submitting even the first chunk. */
++	if (!ret && rpmh_rsc_batch_stalled(drv, cmds, cmd - cmds))
++		ret = -ETIMEDOUT;
++
+ 	for (i = 0; !ret && i < count; i++) {
+-		ret = rpmh_rsc_send_data(drv, &rpm_msgs[i]->msg);
++		ret = rpmh_rsc_send_data(drv, &rpm_msgs[i]->msg, true);
+ 		if (ret) {
+ 			pr_err("Error(%d) sending RPMH message addr=%#x\n",
+ 			       ret, rpm_msgs[i]->msg.cmds[0].addr);
+@@ -433,10 +438,12 @@ static int rpmh_write_batch_active(const struct device *dev,
+ 		rpmh_put_req(rpm_msgs[j]);
+ 
+ 	time_left = RPMH_TIMEOUT_MS;
+-	while (i--) {
+-		time_left = wait_for_completion_timeout(&rpm_msgs[i]->completion,
++	for (j = i - 1; j >= 0; j--) {
++		time_left = wait_for_completion_timeout(&rpm_msgs[j]->completion,
+ 							time_left);
+-		if (WARN_ON(!time_left)) {
++		if (!time_left) {
++			rpmh_rsc_batch_timeout(drv, rpm_msgs, i);
++			WARN_ON(1);
+ 			/*
+ 			 * The requests still in flight are owned by the
+ 			 * controller and are freed by rpmh_tx_done() if the

@@ -1,0 +1,213 @@
+--- a/src/mm-shared-qmi.c
++++ b/src/mm-shared-qmi.c
+@@ -85,6 +85,8 @@
+     MMModemLocationSource           enabled_sources;
+     QmiClient                      *pds_client;
+     gulong                          pds_location_event_report_indication_id;
++    gboolean                        salami_gnss;
++    GSubprocess                    *salami_child;
+     QmiClient                      *loc_client;
+     gulong                          loc_location_nmea_indication_id;
+     gchar                         **loc_assistance_data_servers;
+@@ -117,6 +119,10 @@
+         g_signal_handler_disconnect (priv->pds_client, priv->pds_location_event_report_indication_id);
+     if (priv->pds_client)
+         g_object_unref (priv->pds_client);
++    if (priv->salami_child) {
++        g_output_stream_close (g_subprocess_get_stdin_pipe (priv->salami_child), NULL, NULL);
++        g_clear_object (&priv->salami_child);
++    }
+     if (priv->loc_location_nmea_indication_id)
+         g_signal_handler_disconnect (priv->loc_client, priv->loc_location_nmea_indication_id);
+     if (priv->loc_client)
+@@ -137,6 +143,23 @@
+     g_slice_free (Private, priv);
+ }
+ 
++/* PHB110 ships AP-generated NMEA. The independent LOC session is opened
++ * on request, after MM's normal location authorization and source checks. */
++#define SALAMI_GNSS "/usr/lib/salami/gnss"
++
++static gboolean
++uses_salami_gnss (MMSharedQmi *self)
++{
++    g_autofree gchar *compatible = NULL;
++    gsize len;
++
++    return g_strcmp0 (mm_base_modem_get_plugin (MM_BASE_MODEM (self)), "qcom-soc") == 0 &&
++           g_file_test (SALAMI_GNSS, G_FILE_TEST_IS_EXECUTABLE) &&
++           g_file_get_contents ("/proc/device-tree/compatible", &compatible, &len, NULL) &&
++           len >= sizeof ("oneplus,salami") &&
++           memcmp (compatible, "oneplus,salami", sizeof ("oneplus,salami")) == 0;
++}
++
+ static Private *
+ get_private (MMSharedQmi *self)
+ {
+@@ -153,6 +176,7 @@
+         priv->feature_nas_ssp = FEATURE_UNKNOWN;
+         priv->feature_nas_ssp_extended_lte_band_preference = FEATURE_UNKNOWN;
+         priv->feature_nas_ssp_acquisition_order_preference = FEATURE_UNKNOWN;
++        priv->salami_gnss = uses_salami_gnss (self);
+         priv->config_active_i = -1;
+ 
+         /* Setup parent class' MMIfaceModemLocation */
+@@ -5151,6 +5175,89 @@
+     g_object_unref (task);
+ }
+ 
++typedef struct {
++    GWeakRef          owner;
++    GSubprocess      *child;
++    GTask            *starting;
++    GDataInputStream *input;
++} SalamiReader;
++
++static void
++salami_read_ready (GDataInputStream *input, GAsyncResult *res, SalamiReader *reader)
++{
++    g_autoptr(GObject) owner = g_weak_ref_get (&reader->owner);
++    Private *priv = owner ? get_private (MM_SHARED_QMI (owner)) : NULL;
++    g_autofree gchar *line = g_data_input_stream_read_line_finish (input, res, NULL, NULL);
++
++    if (!line || !priv || priv->salami_child != reader->child ||
++        (reader->starting && !g_str_equal (line, "READY"))) {
++        if (priv && priv->salami_child == reader->child) {
++            mm_obj_warn (MM_SHARED_QMI (owner), "Salami GNSS session terminated unexpectedly");
++            g_output_stream_close (g_subprocess_get_stdin_pipe (reader->child), NULL, NULL);
++            g_clear_object (&priv->salami_child);
++        }
++        if (reader->starting) {
++            g_task_return_new_error (reader->starting, MM_CORE_ERROR, MM_CORE_ERROR_FAILED,
++                                     "Could not start the Salami GNSS session");
++            g_object_unref (reader->starting);
++        }
++        g_weak_ref_clear (&reader->owner);
++        g_object_unref (reader->child);
++        g_object_unref (reader->input);
++        g_free (reader);
++        return;
++    }
++
++    if (reader->starting) {
++        g_task_return_boolean (reader->starting, TRUE);
++        g_clear_object (&reader->starting);
++    } else if (g_str_has_prefix (line, "$GPGGA,") || g_str_has_prefix (line, "$GPRMC,"))
++        mm_iface_modem_location_gps_update (MM_IFACE_MODEM_LOCATION (owner), line);
++
++    g_data_input_stream_read_line_async (input, G_PRIORITY_DEFAULT, NULL,
++                                         (GAsyncReadyCallback)salami_read_ready, reader);
++}
++
++static void
++salami_start (MMSharedQmi *self, GTask *task)
++{
++    Private *priv = get_private (self);
++    GError *error = NULL;
++    SalamiReader *reader;
++
++    if (priv->salami_child) {
++        g_task_return_new_error (task, MM_CORE_ERROR, MM_CORE_ERROR_IN_PROGRESS, "GNSS already starting");
++        g_object_unref (task);
++        return;
++    }
++    priv->salami_child = g_subprocess_new (G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE,
++                                           &error, SALAMI_GNSS, "--mm", NULL);
++    if (!priv->salami_child) {
++        g_task_return_error (task, error);
++        g_object_unref (task);
++        return;
++    }
++    reader = g_new0 (SalamiReader, 1);
++    g_weak_ref_init (&reader->owner, self);
++    reader->child = g_object_ref (priv->salami_child);
++    reader->starting = task;
++    reader->input = g_data_input_stream_new (g_subprocess_get_stdout_pipe (reader->child));
++    g_data_input_stream_read_line_async (reader->input, G_PRIORITY_DEFAULT, NULL,
++                                         (GAsyncReadyCallback)salami_read_ready, reader);
++}
++
++static void
++salami_stop_ready (GSubprocess *child, GAsyncResult *res, GTask *task)
++{
++    GError *error = NULL;
++
++    if (!g_subprocess_wait_check_finish (child, res, &error))
++        g_task_return_error (task, error);
++    else
++        g_task_return_boolean (task, TRUE);
++    g_object_unref (task);
++}
++
+ static void
+ stop_gps_engine (MMSharedQmi         *self,
+                  GAsyncReadyCallback  callback,
+@@ -5162,6 +5269,19 @@
+     priv = get_private (self);
+ 
+     task = g_task_new (self, NULL, callback, user_data);
++
++    if (priv->salami_gnss) {
++        g_autoptr(GSubprocess) child = g_steal_pointer (&priv->salami_child);
++
++        if (child) {
++            g_output_stream_close (g_subprocess_get_stdin_pipe (child), NULL, NULL);
++            g_subprocess_wait_check_async (child, NULL, (GAsyncReadyCallback)salami_stop_ready, task);
++        } else {
++            g_task_return_boolean (task, TRUE);
++            g_object_unref (task);
++        }
++        return;
++    }
+ 
+     if (priv->pds_client) {
+         QmiMessagePdsSetGpsServiceStateInput *input;
+@@ -6454,6 +6574,10 @@
+ 
+     /* Only setup NMEA traces and start GPS engine if not done already */
+     if (!(priv->enabled_sources & (MM_MODEM_LOCATION_SOURCE_GPS_NMEA | MM_MODEM_LOCATION_SOURCE_GPS_RAW))) {
++        if (priv->salami_gnss) {
++            salami_start (self, g_task_new (self, NULL, (GAsyncReadyCallback)start_gps_engine_ready, task));
++            return;
++        }
+         setup_required_nmea_traces (self,
+                                     (GAsyncReadyCallback)setup_required_nmea_traces_ready,
+                                     task);
+@@ -6529,6 +6653,12 @@
+     }
+ 
+     /* Now our own checks */
++
++    if (priv->salami_gnss) {
++        g_task_return_int (task, sources | MM_MODEM_LOCATION_SOURCE_GPS_NMEA | MM_MODEM_LOCATION_SOURCE_GPS_RAW);
++        g_object_unref (task);
++        return;
++    }
+ 
+     /* If we have support for the PDS or LOC client, GPS and A-GPS location is supported */
+     if ((mm_shared_qmi_peek_client (MM_SHARED_QMI (self), QMI_SERVICE_PDS, MM_PORT_QMI_FLAG_DEFAULT, NULL)) ||
+@@ -6633,6 +6763,10 @@
+     g_assert (priv->iface_modem_location_parent->load_capabilities);
+     g_assert (priv->iface_modem_location_parent->load_capabilities_finish);
+ 
++    if (priv->salami_gnss) {
++        location_load_capabilities (self, task);
++        return;
++    }
+     unlock_location_engine (self, task);
+ }
+ 
+@@ -6830,6 +6964,13 @@
+     QmiClient                          *client;
+ 
+     task = g_task_new (self, NULL, callback, user_data);
++
++    /* The .831 firmware uses QueryXtraInfo, not GetPredictedOrbitsDataSource. */
++    if (get_private (MM_SHARED_QMI (self))->salami_gnss) {
++        g_task_return_int (task, MM_MODEM_LOCATION_ASSISTANCE_DATA_TYPE_NONE);
++        g_object_unref (task);
++        return;
++    }
+ 
+     /* If no LOC client, no assistance data right away */
+     client = mm_shared_qmi_peek_client (MM_SHARED_QMI (self), QMI_SERVICE_LOC, MM_PORT_QMI_FLAG_DEFAULT, NULL);

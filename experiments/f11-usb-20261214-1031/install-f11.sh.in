@@ -1,0 +1,150 @@
+#!/bin/bash
+# Local PHB110, from the already running verified F1.1 + USB, with a full in-RAM copy of both images.
+set -euo pipefail
+umask 077
+cd -- "$(dirname -- "$0")"
+test "$EUID" = 0
+test "$(stat -c %u:%a .)" = 0:700
+test "$(findmnt -T "$PWD" -nro FSTYPE)" = tmpfs
+test "$(cat /proc/sys/kernel/random/boot_id)" = '@ID@'
+test "$(tr -d '\000' </proc/device-tree/model)" = 'OnePlus 11 (salami)'
+test "$(tr -d '\000' </proc/device-tree/chosen/fdt-handoff/stock-bootargs)" = oplusboot.prjname=22811
+test "$(cat /etc/salami-userdata-build)" = phb110-ubuntu-userdata-20261205T050700Z
+test "$(findmnt -nro SOURCE,FSTYPE /)" = '/dev/sda14 ext4'
+test "$(cat /sys/class/power_supply/qcom-battmgr-bat/capacity)" -ge 50
+test "$(cat /sys/class/power_supply/qcom-battmgr-bat/temp)" -lt 420
+test "$(cat /sys/bus/platform/devices/ae00000.display-subsystem/power/control)" = on
+test "$(cat /sys/bus/platform/devices/ae00000.display-subsystem/power/runtime_status)" = active
+test "$(loginctl show-session "$(loginctl show-seat seat0 -p ActiveSession --value)" -p Class --value)" = greeter
+test -z "$(docker ps -q)"
+modem=$(mmcli -L -J | python3 -c 'import sys,json; m,=json.load(sys.stdin)["modem-list"];print(m)')
+test "$(busctl --system get-property org.freedesktop.ModemManager1 "$modem" org.freedesktop.ModemManager1.Modem.Voice Calls)" = 'ao 0'
+test -z "$(systemctl --failed --no-legend)"
+test "$(systemctl is-enabled salami-mdss-hold.service)" = enabled
+digest(){ sha256sum -- "$1" |cut -d' ' -f1; }
+old=cf08fba56d73bfd83775a9b5024257a1fdabde0c12818faf3844eca1898d2071
+new=f4f42a3ec18c5a41f7bfad634749f4fd45a4bc35b90457eff9a8d89e45893560
+policy=05030796e3c5becf13492ddf7f8da47485a61046a0d0f282ee7e2dd7a7784274
+dest=/usr/local/sbin/phb110-mdss-idle.py
+test "$(digest /sys/kernel/notes)" = 6e8c5b38cf0d8e0afc3ef6204c067dd0a9fd45e10798720636e9043ce4bcf08c
+test ! -e /sys/module/phb110_usb_trial
+test "$(cat /sys/class/udc/a600000.usb/state)" = configured
+test "$(cat /sys/class/udc/a600000.usb/current_speed)" = high-speed
+test "$(cat /sys/class/net/usb0/carrier)" = 1
+test "$(cat /sys/class/usb_role/a600000.usb-role-switch/role)" = device
+test "$(cat /sys/kernel/config/usb_gadget/salami/UDC)" = a600000.usb
+test "$(cat /sys/class/power_supply/qcom-battmgr-usb/online)" = 1
+python3 -B - <<'REG'
+import os
+fd=os.open('/sys/kernel/debug/regmap/0-07/registers',os.O_RDONLY)
+try: regs=os.pread(fd,72,0xfd50*9).decode().splitlines()
+finally: os.close(fd)
+if regs!=[f'{0xfd50+i:04x}: {v:02x}' for i,v in enumerate(bytes.fromhex('000c010604020006'))]:
+    raise SystemExit("unexpected PM8550B parameters")
+REG
+test -d /usr/local/sbin && test ! -L /usr/local/sbin || exit 4
+test ! -e "$dest" && test ! -L "$dest" || exit 5
+test "$(stat -c %s boot.img)" = 201326592
+test "$(digest boot.img)" = "$new"
+test "$(digest idle.py)" = "$policy"
+node=$(readlink -e /dev/disk/by-partlabel/boot_a)
+other=$(readlink -e /dev/disk/by-partlabel/boot_b)
+sys=$(readlink -e "/sys/class/block/${node##*/}")
+case "$sys" in */1d84000.ufshc/host*/target*/*:0:0:4/block/sde/sde13) ;; *) exit 42;; esac
+parent=${sys%/*}
+disk=/dev/sde
+test "$node" = /dev/sde13
+test -b "$node"
+test -b "$other"
+test "$other" != "$node"
+test "$(dirname "$(readlink -e "/sys/class/block/${other##*/}")")" = "$parent"
+grep -Fxq PARTNAME=boot_a "$sys/uevent"
+grep -Fxq PARTNAME=boot_b "/sys/class/block/${other##*/}/uevent"
+test "$(cat "$sys/partition")" = 13
+test "$(cat "$sys/start")" = 871472
+test "$(cat "$parent/size")" = 7897088
+test "$(blockdev --getsize64 "$node")" = 201326592
+test "$(blockdev --getsize64 "$other")" = 201326592
+test "$(blockdev --getro "$disk")" = 1
+test "$(blockdev --getro "$node")" = 1
+test "$(blockdev --getro "$other")" = 1
+test -z "$(ls -A "$sys/holders")"
+table_ok(){
+ test "$(dd if="$disk" bs=4096 count=5 status=none|sha256sum|cut -d' ' -f1)" = 4d9cd0622ebfdc5ccb0b4c576459888f4da7002d72e55718a363df63d6767a64 &&
+ test "$(dd if="$disk" bs=4096 skip=987131 count=5 status=none|sha256sum|cut -d' ' -f1)" = 5ef8e7cb9aa2b7dd1f96fe90a25b315dcb47676bc7eee3a6135f0fadfc847e56
+}
+table_ok
+before_b=$(digest "$other")
+test "${#before_b}" = 64
+if [[ -e baseline.img ]]; then
+    test -f baseline.img && test ! -L baseline.img || exit 6
+    test "$(digest "$node")" = "$old"
+else
+    dd if="$node" of=baseline.img iflag=direct bs=4M conv=excl,fsync status=none
+fi
+test "$(digest baseline.img)" = "$old"
+test "$(stat -c %s baseline.img)" = 201326592
+echo "PRECHECK boot_a=$old boot_b=$before_b"
+if [[ "${1:-}" = check ]]; then exit 0; fi
+test "$#" = 1
+test "$1" = 'deploy-@ID@'
+changed=0
+rw=0
+added=0
+work=$(mktemp /usr/local/sbin/.phb110-f11.XXXXXXXX)
+finish(){
+ rc=$?
+ trap - EXIT
+ set +e
+ if (( changed )); then
+    if dd if=baseline.img of="$node" bs=4M conv=fsync,notrunc status=none &&
+       blockdev --flushbufs "$node" && [[ "$(digest "$node")" = "$old" ]];then
+        echo 'Rollback verified'
+    else
+        echo 'ROLLBACK UNCONFIRMED, keep session' >&2
+    fi
+    rc=1
+ fi
+ if (( rw ));then
+    blockdev --setro "$node" || rc=1
+    blockdev --setro "$disk" || rc=1
+ fi
+ if (( added && rc )); then
+    if [[ "$dest" -ef "$work" ]]; then unlink "$dest"; fi
+ fi
+ unlink "$work"
+ sync
+ exit "$rc"
+}
+trap finish EXIT
+install -m 0755 -o root -g root idle.py "$work"
+test "$(digest "$work")" = "$policy"
+ln -T -- "$work" "$dest"
+added=1
+sync
+rw=1
+blockdev --setrw "$disk"
+blockdev --setrw "$node"
+for p in "$parent"/*/partition; do
+ s=${p%/*}
+ test "$s" = "$sys" || test "$(cat "$s/ro")" = 1
+done
+test "$(digest "$node")" = "$old"
+test "$(digest boot.img)" = "$new"
+test "$(digest baseline.img)" = "$old"
+table_ok
+changed=1
+dd if=boot.img of="$node" bs=4M conv=fsync,notrunc status=none
+blockdev --flushbufs "$node"
+test "$(dd if="$node" bs=4M iflag=direct status=none |sha256sum|cut -d' ' -f1)" = "$new"
+test "$(digest "$other")" = "$before_b"
+table_ok
+test "$(digest "$dest")" = "$policy"
+# The new bytes and both GPTs are verified. Restore the original read-only flags.
+changed=0
+blockdev --setro "$node"
+blockdev --setro "$disk"
+test "$(blockdev --getro "$node")" = 1
+test "$(blockdev --getro "$disk")" = 1
+rw=0
+echo "VERIFIED boot_a=$new boot_b=$before_b gpt=unchanged policy=$policy readonly=yes"

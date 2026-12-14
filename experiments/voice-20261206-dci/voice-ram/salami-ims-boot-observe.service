@@ -1,0 +1,13 @@
+[Unit]
+Description=Observe IMS registration during the temporary Salami boot
+Wants=81voltd.service
+After=ModemManager.service
+ConditionPathExists=/run/salami-voice-ram/boot-id
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/lib/salami/observe-ims-boot
+RuntimeMaxSec=110s
+StandardOutput=journal
+StandardError=journal

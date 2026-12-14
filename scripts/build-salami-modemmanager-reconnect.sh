@@ -14,6 +14,13 @@ out=$(realpath -m -- "$4")
 base=1.25.95-1ubuntu1
 version=$base+salami1
 fix=$repo/patches/modemmanager-netlink-lifetime.patch
+gnss=${SALAMI_MM_GNSS:-0}
+[[ $gnss == 0 || $gnss == 1 ]]
+if [[ $gnss == 1 ]]; then
+    version=$base+salami3
+    gnss_fix=$repo/patches/modemmanager-salami-gnss.patch
+    helper=$repo/scripts/salami-gnss.py
+fi
 
 # The resolute main Sources and binary-arm64 Packages entries, checked against InRelease.
 (
@@ -30,6 +37,9 @@ mkdir -- "$out"
 cd "$out"
 dpkg-source --no-check -x "$src/modemmanager_$base.dsc" source
 patch -d source -p1 --batch --forward --fuzz=0 < "$fix"
+if [[ $gnss == 1 ]]; then
+    patch -d source -p1 --batch --forward --fuzz=0 < "$gnss_fix"
+fi
 export DEB_HOST_ARCH=arm64 DEB_BUILD_MAINT_OPTIONS=hardening=+all
 export CFLAGS="$(dpkg-buildflags --get CFLAGS) -ffile-prefix-map=$out=."
 export CPPFLAGS="$(dpkg-buildflags --get CPPFLAGS)"
@@ -50,6 +60,11 @@ install -m 755 build/src/ModemManager package/usr/sbin/ModemManager
 patchelf --remove-rpath package/usr/sbin/ModemManager
 aarch64-linux-gnu-strip --strip-unneeded package/usr/sbin/ModemManager
 sed -i "s/^Version: .*/Version: $version/" package/DEBIAN/control
+if [[ $gnss == 1 ]]; then
+    install -Dm755 "$helper" package/usr/lib/salami/gnss
+    sed -i '/^Depends: /s/$/, python3, qrtr-tools/' package/DEBIAN/control
+    (cd package && md5sum usr/lib/salami/gnss >> DEBIAN/md5sums)
+fi
 (
     cd package
     md5=$(md5sum usr/sbin/ModemManager | cut -d' ' -f1)
@@ -63,4 +78,8 @@ SOURCE_DATE_EPOCH=1797207229 dpkg-deb --root-owner-group --build package "$fixed
 [[ $(dpkg-deb -f "$fixed" Version) == "$version" ]]
 sha256sum "$fixed" package/usr/sbin/ModemManager > SHA256SUMS
 sha256sum "$stock" "$cross" "$fix" "$repo/scripts/build-salami-modemmanager-reconnect.sh" > BUILD-INPUTS.sha256
+if [[ $gnss == 1 ]]; then
+    sha256sum "$gnss_fix" "$helper" >> BUILD-INPUTS.sha256
+    sha256sum package/usr/lib/salami/gnss >> SHA256SUMS
+fi
 cat SHA256SUMS

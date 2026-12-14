@@ -23,6 +23,7 @@ RECORD = re.compile(
     rb"|panel-samsung|msm_dpu|GSI command (?:stalled|IRQ)|received modem (?:stopping|offline|crashed)"
     rb"|Reached target .*?(?:Graphical|Shutdown|Reboot)|reboot: (?:Restarting|Power down)"
     rb"|deferred probe|sync_state\(\)|msm-mdss|disp_cc|dispcc|gpucc|qcom-pcie|qnoc|rpmh|icc_|ufshcd"
+    rb"|Salami trial: UFS device WLUN runtime PM pinned|Salami MM boot floor"
     rb"|rmtfs|ipa |wcn7850|ath12k|ramoops|pstore|watchdog|hung|BUG:|Oops:|Call trace:"
     rb"|systemd-shutdown|salami-mdss-hold|salami-prepare-gpu"
 )

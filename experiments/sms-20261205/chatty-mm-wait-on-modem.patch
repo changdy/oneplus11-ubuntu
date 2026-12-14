@@ -1,0 +1,13 @@
+--- a/src/mm/chatty-mm-account.c
++++ b/src/mm/chatty-mm-account.c
+@@ -405,6 +405,10 @@
+   cancellable = g_task_get_cancellable (task);
+ 
+   CHATTY_TRACE_MSG ("Sending message");
++  /* Keep waiting for the daemon, which manages the send deadline for each
++   * SMS part. The proxy's default timeout can expire before the daemon. */
++  g_dbus_proxy_set_default_timeout (G_DBUS_PROXY (sms), G_MAXINT);
++
+   mm_sms_send (sms, cancellable, sms_send_cb,
+                g_steal_pointer (&task));
+ }
