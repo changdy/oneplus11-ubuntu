@@ -22,7 +22,7 @@ D 只在 OnePlus Salami 和 SM8550 MDSS 匹配时启用新的提交回调。先�
 
 ## 复核步骤
 
-在本机 SalamiBuild-Ubuntu 仓库内层目录运行，重新构建时选用空闲的新输出路径。
+在本机 SalamiBuild-Ubuntu 仓库根目录运行，重新构建时选用空闲的新输出路径。
 
 ```sh
 d=/opt/salami-build/boot-repro-20261213

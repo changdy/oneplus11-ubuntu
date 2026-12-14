@@ -1,8 +1,12 @@
 # OnePlus 11 Ubuntu + Phosh
 
+[项目档案与恢复材料](docs/archive.md) · [当前进度](docs/status.md) · [构建](#构建) · [验证记录](docs/validation.md)
+
 目标设备为 Bootloader 已解锁的国行一加 11 `PHB110`（`salami`）。参考项目基于 ColorOS 16，本机使用 ColorOS 15 `PHB110_15.0.0.831(CN01)`，已实测从外置 U 盘进入 Phosh，正常关机后回到 ColorOS 原 A 槽。系统使用 Linux `7.3.5` 的 Salami 补丁栈、Ubuntu 26.04 LTS ARM64（`resolute` 及其更新仓库）、Phosh 和 Phrog 登录界面。
 
 **当前主线为 [PHB110 F1.1 + USB 配套版](docs/phb110-f1-1-2026-12-14.md#主线组合与重建)。** `--f11-usb` 重建启动镜像，配套包提供蜂窝重连、VoLTE 开机注册、三段拨杆和限充。合并镜像已通过离线回归，尚未上机。手机仍使用 12 月 13 日内置启动修复版。两者的拨杆包和显示脚本不能混用。
+
+**最后一次实机记录（12 月 14 日 14:01）**　光感试验结束后请求重启回内置系统，USB 和 Wi-Fi 均未恢复 SSH 登录。[回程记录](docs/ambient-light.md#回到内置系统时连接异常)尚未确认本次开机状态。下次实机排查先核对启动身份并保留日志。
 
 2026 年 12 月 5 日，这台测试机完成内置单系统安装。普通开机从 A 槽进入 Ubuntu，根文件系统是原厂约 456.2 GiB `userdata` 上的 ext4。内屏 Phosh 已使用 Adreno，双扬声器、双麦、蓝牙扫描、熄屏 Wi-Fi 和 4G 数据及重连在当日通过真机验收。12 月 14 日实测 LTE 重连与正常重启后的 IMS 注册已恢复，蜂窝外网 HTTPS 仍超时。5G 实际数据仍待验收。[当前进度](docs/status.md) · [内置安装与回退记录](docs/validation.md#12-月-5-日单系统-userdata-安装)
 

@@ -156,6 +156,61 @@ bash scripts/pack-salami-cdsp-initramfs.sh "$work/cdsp-firmware" "$work/initramf
 
 ARM64 QEMU 用此候选内核和归档启动到登录入口，并通过拒绝未标记 USB 根和不选用非 USB 根的对照。用同一内核及文件系统测试，MXM1120 和 IST8801 均使 Phosh 显示 `Silent → Quiet → On → Silent`，配套 NFC 命令识别了模拟 ISO 14443-A 卡。组合镜像的实机自动启动仍待验收，验收时核对 CDSP 持续为 `running` 并出现 `/dev/fastrpc-cdsp`。[USB 启动日志](../build/peripheral-goal-20261210/hall-nfc-cdsp-phosh-usb/verify/qemu-systemd.txt) · [MXM1120 回归](../build/peripheral-goal-20261210/qemu-hall-nfc-cdsp-phosh-usb-mxm1120.log) · [IST8801 回归](../build/peripheral-goal-20261210/qemu-hall-nfc-cdsp-phosh-usb-ist8801.log)
 
+### Ubuntu 宿主 HTP 推理
+
+PHB110 的内核报告 SoC ID `519`，QAIRT 识别为 `SM8550`，QNN 型号为 `43`，Hexagon HTP 为 `v73`。高通列出的 SM8550 运行目标为 `aarch64-android`。同为 v73 的 QCS/QCM8550 使用独立型号 `66`，列有 `aarch64-oe-linux-gcc11.2` 和 Android 两种目标。[高通 QAIRT 支持表](https://docs.qualcomm.com/nav/home/QNN_general_overview.html?product=924033590759186372)
+
+12 月 11 日 12:32（北京时间）在内置 Ubuntu 上，用 QAIRT `v2.51.0.260929181845` 的 Linux 后端及同一 SDK 的 AArch64 Stub、Hexagon v73 Skel 做了直接调用。试验使用 COS15 831 的 CDSP 固件和从 `dsp_a` 只读提取的配套 FastRPC shells，CDSP 已运行且 `/dev/fastrpc-cdsp` 已出现。`QnnLog_create` 报 `Unsupported SoC model (SnapdragonModel): 43`，返回 `4000`。省略日志创建后，指定真实型号、v73 和 unsigned PD 的 `QnnDevice_create` 仍返回 `14002`。系统调用日志显示两次均加载了 `libcdsprpc.so.1` 和 `/dev/dma_heap/system`，到失败时尚未打开 CDSP 节点、读取 v73 Skel 或创建用户 PD。此前独立的 CDSP FastRPC 算术测试已通过。试验退出后 CDSP 回到 `offline`，固件搜索路径为空，端点及临时目录已撤下，ADSP、基带和 USB SSH 保持可用。[宿主日志](../build/htp-diagnostic-20261211/host-live.log) · [系统调用记录](../build/htp-diagnostic-20261211/host-live-traces.tgz) · [退出确认](../build/htp-diagnostic-20261211/host-live-cleanup.log)
+
+[宿主 ReLU 探针](../scripts/probe-salami-htp.c)在 ARM64 上从指定的 QNN HTP 库加载 API，要求图执行完成并逐一核对 32 个量化输出。用相同版本的 QAIRT SDK 编译后，可从临时目录调用。`--no-log` 用于单独采集设备创建阶段的错误。
+
+```bash
+aarch64-linux-gnu-gcc -std=gnu11 -Wall -Wextra -Werror -O2 \
+    -I "$QAIRT_SDK_ROOT/include/QNN" scripts/probe-salami-htp.c -ldl -o probe-salami-htp
+
+sudo bash probe-salami-cdsp-runtime.sh cdsp-firmware --require-fastrpc -- \
+    timeout --kill-after=3s 15s env \
+    "LD_LIBRARY_PATH=$qairt_libs:$fastrpc_libs" \
+    "DSP_LIBRARY_PATH=$v73_skels;$stock_shells" \
+    ./probe-salami-htp "$qairt_libs/libQnnHtp.so" htp
+```
+
+设备仍由协调窗口安排临时验证。宿主 HTP 通过后，用 [Immich 验收脚本](../build/htp-diagnostic-20261211/verify-immich-htp.py)在测试容器中向 `/predict` 提交同一张脸部样图，分别核对 `buffalo_l` 检测和特征提取的 QNN 图分配、实际执行事件、检测结果和 512 维向量。离线 ARM64 容器 CPU 对照返回 HTTP 200、1 张脸和 512 维向量，两个模型各有 125 和 182 条 CPU 执行事件。现有实机结果是两个模型均分配 0 个 QNN 节点，完成的请求由 CPU 执行。[CPU 对照日志](../build/htp-diagnostic-20261211/immich-cpu-control.log)
+
+### Android QAIRT 兼容性试验
+
+官方 `aarch64-android` 的 QAIRT 2.51 `qnn-net-run` 已在隔离的 ARM64 Android 15 Bionic 容器中返回 `v2.51.0.260929181845`。容器从固定摘要的 Android 镜像提取原始 Bionic 和配套系统库，单独执行测试程序，未启动 Android 系统服务。这次离线验证使用只读容器、关闭网络，未映射任何手机设备。[Bionic 装载日志](../build/htp-diagnostic-20261211/android-compat/android-loader.log) · [Android 源镜像](https://github.com/remote-android/redroid-doc/blob/master/README.md)
+
+Android v73 Stub 链接 Bionic 的 `libc.so`、`liblog.so` 和 `libcdsprpc.so`。把原 Ubuntu 用户库放入 Bionic 后，动态装载第一个失败是找不到 glibc 的 `libm.so.6`。以高通 FastRPC `v1.0.10` 针对 Android API 34 重建 `libcdsprpc.so`，保留上游的 `ENABLE_UPSTREAM_DRIVER_INTERFACE` 和 `/dev/fastrpc-cdsp`。在隔离容器中成功装载该库、Android v73 Stub 和 HTP 后端。Bionic 样例、Linux FastRPC 头文件和现用内核 UAPI 的 20 项 ARM64 调用号及字段偏移一致，涵盖 `INVOKE`、`INIT_CREATE`、`GET_DSP_INFO` 和内存映射。[FastRPC 上游 Android 构建说明](https://github.com/qualcomm/fastrpc/blob/development/README.md#steps-to-generate-android-binaries-on-ubuntu-build-machine) · [glibc 对照](../build/htp-diagnostic-20261211/android-compat/glibc-in-android-negative.log) · [Bionic 装载与 ABI 日志](../build/htp-diagnostic-20261211/android-compat/android-offline-verified.log)
+
+同一个量化 ReLU 已编成 Android ARM64 单图探针。无 Snapdragon 硬件的离线容器在读取设备信息时报告 `UNKNOWN_SDM`，HTP 未执行，直接 QAIRT CPU 对照在 `backendCreate` 返回 `1006`。候选保留同版 Android QAIRT 和 v73 Skel，待协调分配约 2 分钟窗口后，在实机暂存目录解包并运行下列命令。入口校验样机、原厂 shell 摘要和测试镜像身份。Docker 只向探针提供非安全 CDSP 节点和系统 DMA heap。退出后释放测试容器、清理临时 shell 和本次导入的镜像，再核对 CDSP、ADSP、基带和固件路径。通过标记为 `PASS htp ReLU, 32 exact outputs`。[Android 真机候选包](../build/htp-diagnostic-20261211/android-compat/android-htp-window.tgz) · [候选 SHA-256](../build/htp-diagnostic-20261211/android-compat/android-htp-window.tgz.sha256)
+
+```bash
+stage=$(mktemp -d /tmp/salami-htp.XXXXXXXX)
+tar -xzf android-htp-window.tgz -C "$stage"
+sudo timeout --kill-after=15s 110s bash "$stage/android-live-window.sh"
+```
+
+若 USB 中断，恢复连接后先检查 `remoteproc*/{name,state}` 和 `/sys/module/firmware_class/parameters/path`。只有确认仍在运行的是本轮探针启动的 CDSP 时，才向它的 `state` 写入 `stop`。固件路径仅在仍指向本轮 `/run/salami-cdsp-runtime.*` 目录时用 NUL 清空。最后复核 CDSP 节点撤下、ADSP 和基带 `running`，清理本轮确认归属的暂存目录。
+
+12 月 11 日 12:58，原内置 Ubuntu 上的 Android 兼容候选已在真实 SM8550 识别成功，`QnnLog_create` 返回 0，v73 Stub 动态装载通过。尝试打开 v73 Skel 的 FastRPC 传输时返回 `0x80000580`，`QnnDevice_create` 两次返回 `14001`。单图未执行。所用 FastRPC 头文件将 `0x80000580` 定义为 `AEE_DEFAULT_PROCESS`。随后清理测试镜像和暂存文件，复核 CDSP 回到 `offline`、固件路径恢复、基带和 ADSP 仍运行。下一轮对照使用上游 `cdsprpcd rootpd cdsp` 启动默认监听器，并保留相同的手机固件及 Android QAIRT 单图探针。[QNN 输出](../build/htp-diagnostic-20261211/android-compat/android-live-20261211/probe-stderr.log) · [运行及回退](../build/htp-diagnostic-20261211/android-compat/android-live-20261211/probe.log) · [FastRPC 错误定义](../build/htp-diagnostic-20261211/fastrpc-v1.0.6/inc/AEEStdErr.h) · [上游相邻案例](https://github.com/qualcomm/fastrpc/issues/400)
+
+Root PD 对照包会记录 `cdsprpcd` 是否打开 CDSP 设备描述符，并采集监听器退出前的日志。实机需同时核对监听器日志、Skel 传输结果和 32 个 ReLU 输出。若单图通过，再分别验收 Immich 的人脸检测和特征提取。[对照包](../build/htp-diagnostic-20261211/android-compat/rootpd-test/android-htp-rootpd-window.tgz) · [包校验](../build/htp-diagnostic-20261211/android-compat/rootpd-test/android-htp-rootpd-window.tgz.sha256)
+
+19:05 到 19:08，冷启动验收后通过固定主机密钥的 LAN SSH 运行对照。默认监听器成功打开 CDSP 节点并完成 `attachguestos`。冷启动缺少系统 DMA heap，首次对照在 Android 探针前停止。加载内核配套 `system_heap` 后，Bionic HTP 到达 v73 Skel 会话，返回 `0x80000416`，对应 `AEE_ERESOURCENOTFOUND`，`QnnDevice_create` 仍返回 `14001`。本次启动期间系统 heap 保持可用。临时容器、镜像和暂存目录已清理，CDSP 回到离线，ADSP、基带和基础服务仍正常。[Root PD 初次运行](../build/htp-diagnostic-20261211/android-compat/rootpd-test/android-live-rootpd-lan73-20261211-190528/probe.log) · [Skel 返回值](../build/htp-diagnostic-20261211/android-compat/rootpd-test/android-live-rootpd-heap-lan73-20261211-190759/probe-stderr.log) · [清理复核](../build/htp-diagnostic-20261211/android-compat/rootpd-test/android-live-rootpd-heap-lan73-20261211-190759/kernel-and-cleanup.log)
+
+19:12 的对照为监听器同时设置两种 SDK 搜索路径变量，并跟踪其文件打开调用。确实看到它读取原厂 `fastrpc_shell_unsigned_3`，此次监听器的跟踪中未观察到对 QNN Skel 的打开，推理进程仍返回 `0x80000416`。已核对 SDK 和 ColorOS 831 的两份 v73 Skel 均声明依赖 `libc++.so.1` 与 `libc++abi.so.1`。下一次取证需观察推理进程的文件请求及 DSP 动态依赖解析，才能区分缺失资源和固件 ABI 问题。[监听器文件跟踪](../build/htp-diagnostic-20261211/android-compat/rootpd-test/android-live-rootpd-trace-lan73-20261211-191209/probe.log) · [本轮 QNN 返回值](../build/htp-diagnostic-20261211/android-compat/rootpd-test/android-live-rootpd-trace-lan73-20261211-191209/probe-stderr.log)
+
+19:21 从该机原厂 `dsp_a` 的 `/cdsp` 目录只读提取上述两份库，以当天固定 SHA-256 校验后放入监听器及 Android 探针的现有查找路径。两份库均校验通过，Skel 会话仍返回 `0x80000416`，单图没有进入执行。试验退出时 CDSP 离线、FastRPC 节点销毁，设备原 boot ID 和服务状态已核对。[原厂运行库对照](../build/htp-diagnostic-20261211/android-compat/rootpd-test/android-live-rootpd-stock-runtime-lan73-20261211-192118/probe.log) · [Skel 会话错误](../build/htp-diagnostic-20261211/android-compat/rootpd-test/android-live-rootpd-stock-runtime-lan73-20261211-192118/probe-stderr.log)
+
+19:33 对 Android 推理进程进行跟踪。`GET_DSP_INFO` 成功，但 `INIT_CREATE` 返回 `0x80000416`。进程按 Android 的标准位置查找 `fastrpc_shell_unsigned_3`，没有访问当时容器中的 `/probe/stock-shells`。19:35 将已核验的原厂文件只读挂载到 `/vendor/dsp/cdsp` 后，QAIRT 2.51 成功创建 v73 unsigned PD、完成图编译并执行，32 个量化 ReLU 输出全部匹配。测试容器退出后，CDSP 恢复离线，固件路径为空，基带、ADSP 和基础服务仍在运行，系统 DMA heap 在本次开机期间保持加载。Immich 的检测和特征提取须另行验收。[失败时的 Android 文件查找](../build/htp-diagnostic-20261211/android-compat/rootpd-test/android-live-client-io-usb-20261211-193305/probe.log) · [真实 HTP 执行](../build/htp-diagnostic-20261211/android-compat/rootpd-test/android-live-vendor-layout-usb-20261211-193455/probe-stderr.log) · [32 个输出与清理结果](../build/htp-diagnostic-20261211/android-compat/rootpd-test/android-live-vendor-layout-usb-20261211-193455/probe.log) · [退出后复核](../build/htp-diagnostic-20261211/android-compat/rootpd-test/android-live-vendor-layout-usb-20261211-193455/postflight.log) · [通过的试验包](../build/htp-diagnostic-20261211/android-compat/rootpd-test/android-htp-rootpd-vendor-layout.tgz)
+
+20:04 在恢复健康的内置系统上，经同一个 Bionic/FastRPC 窗口运行 Immich 两个原始 `buffalo_l` v2 模型。ORT Android `1.29.0` 与 Qualcomm QNN EP `2.7.0` 将检测的 121 个节点、识别的 134 个节点全部分配至 HTP，两个模型各有三条 ORT 执行事件和三条 QNN 硬件计时。检测的加速器执行约 20–21 ms，识别约 6.4–7.6 ms。[检测计时](../build/htp-diagnostic-20261211/android-compat/immich-ort/live-usb-20261211-200358/results/detection/qnn.csv) · [识别计时](../build/htp-diagnostic-20261211/android-compat/immich-ort/live-usb-20261211-200358/results/recognition/qnn.csv)
+
+实机输出未通过 CPU 参考门槛。检测原始分数头的最大绝对差为 0.8589，正常阈值下 CPU 找到一张脸，HTP 输出没有保留人脸。识别向量为 512 维，余弦相似度仅 0.03049，低于门槛 0.99。此版只证实两个原始模型均可提交到实际 HTP。生产 Immich 继续使用 CPU。原验收脚本没有匹配本版 CSV 的 `Accelerator (execute) time`，硬件计时取自原始 CSV，数值失败以独立比较及后处理复现为准。退出后内置启动 ID 保持一致，ADSP、基带和基础服务仍在运行，CDSP 回到离线。[数值验收](../build/htp-diagnostic-20261211/android-compat/immich-ort/live-usb-20261211-200358/acceptance.log) · [检测后处理](../build/htp-diagnostic-20261211/android-compat/immich-ort/live-usb-20261211-200358/face-replay.log) · [设备复核](../build/htp-diagnostic-20261211/android-compat/immich-ort/live-usb-20261211-200358/postflight.log)
+
+20:15 的子图对照把偏差定位到包含 `Cast → Transpose → Sub(127.5)` 的 HTP 预处理。该子图对检测及识别的最大绝对差分别约为 232 和 219。CPU 按原始模型的顺序将 uint8 NHWC 转为 float32 NCHW，再按原语义中心化。由此输入的首卷积在 NCHW、NHWC 及等价 MatMul 三种 HTP 对照均吻合 CPU。完整检测及识别的 HTP 分区分别包含 120 和 133 个节点，各记录三条 ORT 与硬件执行事件。检测分数头的最大绝对差为 0.00075445，后处理保留一张脸，框与 CPU 相同，分数差为 0.00003165。用固定裁剪的 512 维识别向量余弦相似度为 0.99999914。以上通过独立模型门槛，Immich 的 `/predict` 仍待接入并用检测后裁剪完成实机端到端验收。设备清理后回到同一启动 ID 和原服务状态。[完整模型和子图对照](../build/htp-diagnostic-20261211/android-compat/immich-ort/diagnostic-usb-20261211-201443/acceptance.log) · [人脸后处理](../build/htp-diagnostic-20261211/android-compat/immich-ort/diagnostic-usb-20261211-201443/face-replay.log) · [测试后复核](../build/htp-diagnostic-20261211/android-compat/immich-ort/diagnostic-usb-20261211-201443/postflight.log) · [诊断包](../build/htp-diagnostic-20261211/android-compat/immich-ort/buffalo-l-v2-qnn-diagnostic/HANDOFF.md)
+
 ## 拨杆和 NFC 的 RAM 探针
 
 2026 年 12 月 13 日内置启动镜像的拨杆安装、验证和回退见[内置 Ubuntu 三段拨杆](hall-slider.md)。下面的 RAM 探针和外置系统记录保留各自的测试范围。

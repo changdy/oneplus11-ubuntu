@@ -1,5 +1,17 @@
 /build/
+/.tmp/
+/.tools/
+*.vhdx
+/salami-build-wsl.tar
+/MIGRATION-SHA256SUMS
+
+# 本机展开的 Android 15 源码，仓库只记录来源、版本及官方清单。
+/references/oneplus11-android15/android_kernel_*/
+/references/oneplus11-android15/windows-filenames/
+
 *.agekey
 *.password
 *.password.hash
+ssh_ed25519
+ssh_ed25519.pub
 __pycache__/

@@ -73,7 +73,7 @@ boot.img  b5a658f22561aee88df814841b1513f5ba2a57dc63ba86f7debd3b25103ba3f0
 
 ## 本机复核
 
-从 SalamiBuild-Ubuntu 的仓库内层目录执行。依赖已验证的基线和本机存档，构建与虚拟机测试均使用新目录。不要把实验镜像刷入分区。
+从 SalamiBuild-Ubuntu 的仓库根目录执行。依赖已验证的基线和本机存档，构建与虚拟机测试均使用新目录。不要把实验镜像刷入分区。
 
 ```sh
 d=/opt/salami-build/boot-repro-20261213

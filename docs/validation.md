@@ -1,5 +1,7 @@
 # 验证记录
 
+2026-12-14，13:42 光感试验结束后请求普通重启，至 14:01 仍未能登录。见[远程恢复复查](ambient-light.md#1353-至-1401-远程恢复复查)。当天的[普通号码呼出](voice-2026-12-14.md)、[短信和电信门户](sms-2026-12-14.md)、[按需搜星](gnss.md)分别记录实际软件包与测试范围。[项目档案](archive.md)汇总各版镜像和本地证据。
+
 2026-12-14，[F1.1 + USB 合并版离线复核和配套打包](phb110-f1-1-2026-12-14.md#12-月-14-日的离线复核)通过。启动镜像和重连 deb 均逐字节复现。手机仍用 12 月 13 日内置启动镜像。
 
 2026-12-14，内置 Ubuntu 安装 [ModemManager 重连修复包](phb110-cellular-reconnect-2026-12-14.md)，连续三轮 LTE 重建均未崩溃。安装前后蜂窝 HTTPS 均超时，HTTP 重定向到电信门户。
@@ -39,6 +41,57 @@
 | `phosh-f0dde104-20261203T021609Z` 桌面构建 | Ubuntu 26.04.1 LTS ARM64，Phosh 和 Phoc 0.54.0，Phrog 0.50.0。用 QEMU 通过虚拟 USB 盘切换根文件系统并启动至 Ubuntu 串口登录。最小测试盘改接为非 USB 块设备后，初始化脚本跳过同名分区并重启。 |
 
 截至 12 月 3 日，真机 USB-C 供电、外置根和图形会话仍待测试。12 月 4 日至 5 日的真机结果见下文。[COS15 内刷前复核](#12-月-5-日-cos15-内刷前复核)
+
+## 12 月 12 日内置根启动卡死
+
+[近期改动和卡死时间线](freeze-regression-2026-12-12.md) 分开核对 12 月 10 日夜测、12 月 11 日软件安装和试机前备份。首个有 USB 回执快照的 MM1 故障发生在 NAT 临时试机回到 #4 之后。恢复后实机的启动分区、已加载的显示模块与任务前一致。
+
+PHB110，COS15 831，A 槽，Ubuntu 构建 `phb110-ubuntu-userdata-20261205T050700Z`。12 月 11 日的三项 UFS 保护曾在只读下层加 RAM 覆盖层的环境启动成功，现场确认看到了登录界面。该轮未触发带宽请求超时。12 月 12 日用同样三项保护验证通常的可写内置根。
+
+- **离线验证**　先逐字节复现 #4，再加入 UFS 调速、门控和运行时 PM 保护。保留原启动脚本、DTB 和显示模块。归档 #4 与 build4 在 ARM64 QEMU 均通过正常切根、再次冷启动、错误根标记和错误备 GPT 四项检查。每次正常启动均验证 142 个受保护节点拒绝写入。模拟器没有模拟 SM8550 的硬件资源回执。
+- **现场失败**　15:06 用 `fastboot boot` 临时加载 build4，镜像 SHA-256 为 `3fc659a75206fbb8b3076d2c9ea83c474526e2a716cb364d3a6bdc172c5e8a39`。启动标识 `48def3a6-3745-4228-9e9a-a34f88b57706`。三项保护均生效。第 3.375 秒挂载读写根。第 71.648 秒显示驱动恢复时 RPMh 批请求超时，第 72.672 秒 TCS0 中 MM0 请求已发且尚未完成。约每 10.24 秒记录一次错误，至第 255.966 秒共 19 次。第 104.27 至 258.99 秒反复采到登录管理器经 Adreno 进入 `icc_set_bw` 等待。没有采到先前的 UFS 等锁栈，SSH 未能建立，直接读盘无法验收。这轮仍需按键恢复。
+- **恢复**　机主强制重启后，原版 #4 启动标识为 `fa18f153-2f67-4626-a220-5df4c0da4ea4`。ext4 日志恢复完成。回读 `boot_a`、六盘主备 GPT、显示模块和三项底包摘要都与试机前一致。第 188 秒时 SSH、ModemManager、Docker 和图形服务均已启动，64 KiB 直接读成功，读取计数增加 128 个扇区。试机未更新启动分区。下一轮应检查首次未完成的投票，以及后续冲突申请能否及时返回并允许迟到的硬件回执正常处理。
+
+[本机构建与实测记录](../build/ufs-installed-guard-20261211/HANDOFF.md) · [QEMU 验收](../build/ufs-installed-qemu-20261212/HANDOFF.md) · [USB 故障记录](../build/ufs-installed-guard-20261211/live-20261212-1505/failed-boot-only.log) · [原版恢复验收](../build/ufs-installed-guard-20261211/live-20261212-1505/recovery.log)
+
+### 当日下午的 MM0 与 MM1 冲突处理试验
+
+[新增补丁](../patches/salami-rpmh-mm-stall-guard.patch) 在首次等待到期后，只标记仍由原请求占用、要求回执且 MM0 或 MM1 已发出而未完成的活动槽。后续冲突批次立即返回超时，真实中断仍负责回收槽。默认关闭。正常构建入口可用 `SALAMI_RPMH_TRIAL=mm-stall-ufs` 选择实验配置。该入口已验证配置和补丁顺序，本轮临时镜像由保留的配套构建树打包。
+
+- [ARM64 故障注入](../build/rpmh-boot-pack-20261212/injection-1.log) 对两个地址分别模拟一次 10 秒等待、20 次冲突请求立即失败、无关请求成功、迟到中断及恢复后重试。夹具执行从候选源码提取的函数，硬件寄存器和计时由夹具模拟。只读 RAM 开关两版均通过六盘只读和定时关机验证。保护开启的可写根版本已通过两次正常切根和错误根标记、错误备 GPT 检查，未在手机运行。
+- 15:24 临时启动只读 RAM 开启版，启动镜像 SHA-256 为 `2e6e60844f2d4a66122f7364159fb70323a9850ce3ef33b73512a0d69d571d96`，boot 为 `9d491ee6-1fc5-40f4-b6c0-e559a4a17740`。实机确认开关为 Y，MM0 和 MM1 地址分别为 0x50030 和 0x50034。第 74.50、100.16、179.80 秒三次直接读取成功，图形目标在第 91.01 秒就绪。空闲熄屏后从登录界面唤醒，1440×3216、120 Hz 输出的帧序号递增。此轮未触发首次 RPMh 超时，尚无实机故障处理成功的证据。
+- 15:30:49 到达关机定时点。USB 最后记录到基带离线和 rmtfs 停止。之后认证到不带保护的内置 #4 新 boot `c96c317f-961a-4815-b57c-1ae7bf2b1f85`。第 57.569 秒 MDSS 再报超时，58.591 秒读到 TCS0 的 MM0 仍未完成。UFS 门控、SCSI 请求和根分区日志线程被拖住。机主后来看到卡在一加标识，未观察到上一轮的实际画面。临时版与原版的根挂载方式、启动时序等也不同，不能由这两轮推断保护已消除故障。
+- 机主按键重启后，内置 #4 的 `623c5e52-bccb-45d1-954f-3a0e510aea83` 在第 65.761 秒由 v4l_id 经 Iris 触发超时。第 66.784 秒读到 MM1 要求回执却未完成，同样卡住 UFS 和 jbd2。再次按键开机后认证到 `0f697ecb-8cdf-4e49-9ab3-cf8fd3388567`，第 3.206 秒读写挂载根盘，第 49.913 秒发出 display-on。再次回读原启动分区、六盘主备 GPT、三份底包摘要和显示模块，与试机前一致。机主确认恢复。第 184 秒 SSH、图形目标、ModemManager、Docker 和 64 KiB 直接读验收通过。此次只恢复原版，未将实验内核写入手机。
+
+[镜像和验收交接](../build/rpmh-boot-pack-20261212/HANDOFF.md) · [临时启动与首次回退](../build/rpmh-boot-pack-20261212/live-mm-ram-b-20261212-1524/relay-collect.log) · [机主重启后的 USB 记录](../build/rpmh-boot-pack-20261212/live-mm-ram-b-20261212-1524/relay-recovery.log) · [恢复复查](../build/rpmh-boot-pack-20261212/live-mm-ram-b-20261212-1524/post-restart-recovery.log) · [构建入口回归](../build/rpmh-stall-fix-20261212/integration.log)
+
+### 组合内核离线验证
+
+首轮冲突保护在 RPMh 层能立即返回，但上层带宽驱动会先丢弃唤醒和休眠配置，再尝试提交。失败路径和回滚还会各记录一次错误。[第二份补丁](../patches/salami-rpmh-bcm-stall-preflight.patch) 把已知冲突检查提前到清缓存之前。该检查保留了首次超时、错误返回和提交时的二次检查。它不会伪造回执，也不会自动补发软件回滚时失败的请求。初次超时前已失效的缓存仍需由后续正常提交重建。
+
+- [组合故障注入](../build/rpmh-boot-pack-20261212/guard-bcm-a-joint.log) 从镜像配套的完整源码差异提取实际函数，在 ARM64 夹具中开启首次超时记录。MM0、MM1 各模拟 512 次冲突调用。每组的 BCM 活动请求重复报错从 1024 次降至零。两组均保留了无关成功请求重建的唤醒、休眠配置，迟到的中断可以释放原槽位，下一次提交使用当前带宽值。[前后对照](../build/rpmh-stall-fix-20261212/BCM-REVIEW.md)
+- [组合镜像](../build/rpmh-boot-pack-20261212/guard-bcm-a-artifacts/SHA256SUMS) 使用内置可写根，SHA-256 为 `4cb3d945ec15a6638fd830f38724a0eb3d49bdaa14597b2c2a978e43cff05e57`。两次正常启动、错误根标记与错误备 GPT 检查均通过。[QEMU 结果](../build/rpmh-boot-pack-20261212/guard-bcm-a-qemu.log) · [离线打包和实测边界](../build/rpmh-boot-pack-20261212/HANDOFF.md)
+- [常规构建选项](../scripts/build.sh) `SALAMI_RPMH_TRIAL=mm-stall-ufs` 已包含两层冲突检查，默认关闭。该入口通过了两种配置的选项和补丁正反向检查。[构建检查](../build/rpmh-stall-fix-20261212/bcm-integration.log) 本次组合镜像另含首次超时诊断，沿用 #4 的打包环境。未将常驻 MM0 保活纳入组合镜像。现有内核的初始带宽已经达到编码上限。[启动投票复验](../build/mm0-early-20261212/HANDOFF.md)
+
+16:31 下发 `mm-pair-a` 后，故障启动的内核命令行、函数长度及执行路径都与内置 #4 一致。上表所涉 `guard-bcm-a` 和相同诊断实现的旧镜像均已停用。已在 ARM64 夹具中复现诊断代码提前使用设备指针，修正后重编 `mm-pair-b` 并通过初始化、冲突与切根测试。原版首次缺回执的原因仍待确定。[试机记录与修正版](freeze-regression-2026-12-12.md) · [初始化对照](../build/regression-20261212/probe-fix/verify.log)
+
+### 17:27 临时启动 D
+
+同机同底包，内置 Ubuntu 构建 `phb110-ubuntu-userdata-20261205T050700Z`。C 复现 MM0 超时后仍能通过 SSH 正常重启。原版两次在 MM1 超时后堵住根盘。恢复原版并复核分区后，经机主确认，仅用 `fastboot boot` 临时加载一次 D。D 通过运行内核、命令行和两个已加载模块的独立核验。启动带宽保护在第 121.827 秒完成释放。随后实测自动熄屏、现场唤醒、显示刷新、触控和 64 KiB 直接读盘。[详细记录和构建入口](freeze-regression-2026-12-12.md#1727-启动带宽保护-d)
+
+追加两次同镜像重启，第一次通过，第二次停在一加标志且没有 USB 启动记录。之后按键回原版，首次原版卡在 MM1，再次按键恢复。停止重启，未永久部署。[复测与恢复](freeze-regression-2026-12-12.md#复测与恢复)
+
+### 12 月 12 日视频设备探测
+
+21:10 经机主确认，临时启动 D-Iris。第 121.824 秒最低带宽释放，随后通过熄屏唤醒、实体屏、触控和根盘直读检查。装入的临时规则只处理新增事件，两个节点的原属性和链接正常。Iris 活动累计 3,571 毫秒。第二版另覆盖设备变更事件，保留原有显示和存储保护。[实测数据和局限](freeze-feature-audit-2026-12-12.md#视频设备实测)
+
+21:22 和 21:33 经机主分别确认，临时启动 D-Iris2 和 D-Iris3 各一次。实机 udev 属性确认两个节点都经过变更事件。第三版只多一项 WirePlumber 摄像头枚举过滤，日志记录了两个目标均跳过。两轮都通过实体屏唤醒、触控、帧序号、存储直读及分区检查。未改内置启动镜像。Iris 仍有两次硬件中断，尚不能判定启动阶段彻底消除了带宽请求。
+
+21:41 定向追踪发现登录账户的 GStreamer 扫描器经 `iris_open` 发出了两次请求。21:49 临时第四版仅在登录账户的插件目录排除 `libgstvideo4linux2.so`，保留 259 个插件。前 120 秒未记录到 Iris 非零请求，带宽保护释放后芯片累计活动和中断均为零。GPU 准备服务初次超时，确认已绑定后单独重跑成功。机主确认唤醒和触控。普通桌面启动后视频硬件有一次活动并挂起，未卡死。21:58 获准安装可撤销的三处用户空间修复，安装当时未重启，内置仍为 #4。详见[安装、验收和撤回](freeze-feature-audit-2026-12-12.md#内置配置和回退)。
+
+22:04 从临时第四版正常重启回 #4，显示 MM0 缺回执，UFS、根盘日志和 SSH 阻塞，机主确认卡在一加标志。按键恢复后能唤醒和触控。两轮的视频准备服务均在 5 秒限时内未完成。合并校验、先发布规则、调整超时后，22:22 再单独重启一次。准备服务用时 4.306 秒，在设备枚举前完成，两个节点均有变更标记，登录页视频硬件活动和中断均为零。两次结果对应不同配置，不能算作连续通过。[故障和修订记录](freeze-feature-audit-2026-12-12.md#内置服务超时与修订)
+
+22:28 从上述成功启动进入[五轮重启测试](freeze-feature-audit-2026-12-12.md#2228-五轮监控重启在第一轮停止)。第一轮在第 65.504 秒再次出现显示 MM0 超时。未收到亮屏命令，机主确认卡在一加标志。至第 248.63 秒仍有 UFS、根盘日志与 SSH 阻塞，无法正常重启，机主按键恢复。停止其余四次。恢复后读盘、实屏唤醒和三分钟复核通过。核查失败轮日志，视频准备服务于开机第 10.031 秒完成，早于设备枚举。
 
 ## 12 月 9 日强制重启后的两项修复复查
 
@@ -97,7 +150,7 @@
 - 这次开机 `salami-prepare-gpu.service` 返回 1。内核在开机约 11.25 秒记录 GPU SMMU 初次探测 `-110`，约 52.58 秒记录 Adreno 加载失败，随后才记录 SMMU 绑定。复查时 `3da0000.iommu` 已绑定 `arm-smmu`，`3d00000.gpu` 仍无驱动，只有 DPU 的 `card0`，缺少 Adreno 渲染节点。现有服务支持重新探测，需在有管理员授权时执行，再以出现 `/dev/dri/by-path/platform-3d00000.gpu-render` 和桌面实际使用 Adreno 为准。[真机启动日志](../build/phosh-preview-20261206/gpu-preflight-20261207.log)
 - 从 Ubuntu 签名源恢复 `0.54.0-1` 源码和编译依赖。Phoc 候选的 ARM64 可执行文件已链接，并在 QEMU 用户态以无屏 `pixman` 后端启动。Wayland 客户端收到 `wl_output`、`xdg_wm_base` 和 `zwlr_screencopy_manager_v1`。此检查验证候选启动及软件渲染入口，分离 DRM 节点的完整预览仍需在 Adreno 可用的真机复测。[Phoc QEMU 启动日志](../build/phosh-preview-20261206/phoc-qemu-start.log)
 - Phoc 上游测试在 QEMU 的 Xvfb 环境并行运行时有 16/20 项通过。串行复跑通过 `layer-shell`，`xdg-shell`、`xx-cutouts` 和 `xwayland` 仍触发测试夹具超时。用相同构建对象和 Ubuntu 原版 `render.c` 链接对照库，三个超时均可复现。[候选并行测试](../build/phosh-preview-20261206/phoc-qemu-meson-tests.log) · [候选串行复跑](../build/phosh-preview-20261206/phoc-qemu-meson-serial.log) · [原版串行对照](../build/phosh-preview-20261206/phoc-qemu-serial-baseline.log)
-- 将 ARM64 候选 `phoc 0.54.0-1+salami.preview1` 上传到同一真机的用户运行目录，回读 SHA-256 后解包。独立 Phoc 进程以无屏 `pixman` 启动，真机客户端收到窗口和截屏协议，测试后清理临时目录。12 月 7 日这次检查覆盖手机上的 ARM64 用户空间和软件渲染路径。[真机无屏检查](../build/phosh-preview-20261206/phoc-phone-headless-20261207.log) · [Phoc 包校验](../build/phosh-preview-20261206/packages/PHOC-SHA256SUMS)
+- 将 ARM64 候选 `phoc 0.54.0-1+salami.preview1` 上传到同一真机的用户运行目录，回读 SHA-256 后解包。独立 Phoc 进程以无屏 `pixman` 启动，真机客户端收到窗口和截屏协议，测试后清理临时目录。12 月 7 日这次检查覆盖手机上的 ARM64 用户空间和软件渲染路径。[真机无屏检查](../build/phosh-preview-20261206/phoc-phone-headless-20261207.log) · Phoc 包校验（原档路径 `build/phosh-preview-20261206/packages/PHOC-SHA256SUMS`）
 - 从同版 Ubuntu 源码打出 Phosh、Phoc 候选包 `0.54.0-1+salami.preview1`，保留两个 Ubuntu 原版主包。Phosh 构建使用 `nocheck` 和 `nodoc`，另有 Windows 工作区保存的 ARM64 启动跟踪对照。两个补丁的副本已放入仓库 `patches/`，候选包供隔离复测。[Phosh 补丁](../patches/phosh-keep-window-preview.patch) · [Phoc 补丁](../patches/phoc-thumbnail-render-node.patch) · [Phosh 打包日志](../build/phosh-preview-20261206/phosh-runtime-build.log) · [软件包 SHA-256](../build/phosh-preview-20261206/packages/SHA256SUMS)
 - 在 ARM64 QEMU 用户态解包两组候选，生成 Phosh 设置索引，以独立 D-Bus 和无屏 `pixman` 启动桌面。打开 GTK 测试窗口，模拟上划，用 Phosh 截图接口保存抽屉。33 秒后 Wayland 仍报告同一测试窗口在后台，截图可见该窗口的彩色缩略图。该轮覆盖打包后的软件渲染和窗口总览，真机的 Adreno 硬件渲染及「无暇」与 Firefox 冷启动待复测。[QEMU 桌面回归](../build/phosh-preview-20261206/desktop-pair-qemu-20261207.log) · [33 秒后的抽屉截图](../build/phosh-preview-20261206/smoke-evidence/overview-after.png)
 - 经机主授权重启现有 GPU 准备服务，服务返回 `Result=success`，真机出现 `renderD128`。随后尝试登录时，Phrog 会话中的发行版 Phoc 在 `drm_mode_atomic_ioctl → mdss_runtime_resume → icc_set_bw → rpmh_rsc_send_data+0x1c0/0x244` 进入不可中断等待，Greetd 登录助手在 `ext4_lookup → __bio_queue_enter` 等待根盘 I/O。USB SSH 起初仍能执行部分只读命令，后续 SSH 连接被关闭，电脑仍枚举到 Linux NCM `1d6b:0104`。Phoc 的等待位置与此前同版内核的 [RPMh 冻结记录](#重启停顿时区分-linux-usb-和-qualcomm-9008) 一致，现场无法完成图形登录和 Adreno 预览回归。
@@ -147,7 +200,7 @@
 | NFC | 核对原厂 `SN110T`、`i2c0` 地址 `0x28`、VEN 30、FWDL 59、IRQ 55、`L15B` 1.8 V 和 `BBCLK2`。编出了管理原厂电源和时钟的匹配内核模块及独立设备树，NFC 节点保持禁用。待验证控制器注册、启停、IRQ 空闲计数及读卡。 [原厂引脚与时钟](../build/hardware-peripherals-20261205/check-nfc-sensors.txt) |
 | 摄像头 | 从现机的原厂 ODM 校验并解析了 IMX890、IMX581、IMX709 和 S5K3P9 四份 CamX 配置。现机两个 V4L 节点为 Iris 编解码器。首镜头的 IMX890 模块和独立 DTB 已构建，对照了 CCI0、CSIPHY2、MCLK2 和 GPIO 117。原厂主摄五路电源使用实际 sensor0 的电压设定，候选相机节点禁用。待验上电、芯片 ID 和出图。 [四个镜头的解析摘要](../build/hardware-peripherals-20261205/camera-descriptors.txt) · [主摄原厂电源](../build/hardware-peripherals-20261205/check-main-camera-rails.txt) |
 
-本轮在同一次启动中完成。收尾时 USB SSH 可用，手电亮度为 0，ADSP 与基带保持运行，临时原厂挂载、映射和传感器服务均已清理。传感器公开候选固定到 `40e50412812adce9dddc2be9a4510ebce05eef89`，其缓冲区、文件系统和 RPC 三项测试在 ARM64 QEMU 通过。正常 Phosh 构建 `phosh-adsp-f0dde104-20261205T155232Z` 的配套内核包为 `1+salami20261205T155232Z`，启动镜像 SHA-256 为 `d5757950f7b1ca005ff7a27304f9a1fcb640142853db70e01f982e931febc4c8`，AVB 验证通过。完整根文件系统仍在构建时只记录配套内核和独立候选的验证结果。 [收尾实测](../build/hardware-peripherals-20261205/phone-health-final.log) · [HexagonRPC 公开候选](https://github.com/linux-msm/hexagonrpc/pull/27) · [独立候选校验清单](../build/hardware-peripherals-20261205/HARDWARE-CANDIDATE-SHA256SUMS)
+本轮在同一次启动中完成。收尾时 USB SSH 可用，手电亮度为 0，ADSP 与基带保持运行，临时原厂挂载、映射和传感器服务均已清理。传感器公开候选固定到 `40e50412812adce9dddc2be9a4510ebce05eef89`，其缓冲区、文件系统和 RPC 三项测试在 ARM64 QEMU 通过。正常 Phosh 构建 `phosh-adsp-f0dde104-20261205T155232Z` 的配套内核包为 `1+salami20261205T155232Z`，启动镜像 SHA-256 为 `d5757950f7b1ca005ff7a27304f9a1fcb640142853db70e01f982e931febc4c8`，AVB 验证通过。完整根文件系统仍在构建时只记录配套内核和独立候选的验证结果。 [收尾实测](../build/hardware-peripherals-20261205/phone-health-final.log) · [HexagonRPC 公开候选](https://github.com/linux-msm/hexagonrpc/pull/27) · 独立候选校验清单（原档路径 `build/hardware-peripherals-20261205/HARDWARE-CANDIDATE-SHA256SUMS`）
 
 使用现用 `7.3.5-salami-phosh-adsp` 内核在 ARM64 QEMU 通过 USB 根启动测试夹具。内核模块连续两次加载和撤销设备树覆盖，覆盖加载时设备树节点和对应平台设备均出现，撤销后均消失。NFC 总线与控制器待真机验证。 [QEMU 日志](../build/hardware-peripherals-20261205/overlay-trial/qemu-overlay.log)
 
@@ -173,7 +226,7 @@
 
 ### Windows 与 WSL 恢复后的复验
 
-- WSL 停用时从 Windows 只读访问 `ext4.vhdx`，按故障前清单重验主摄候选、SSC RAM 探针及完整 Phosh 基线，包含配套内核包和根文件系统归档。主摄的两套临时启动镜像、DTB 和模块另做本机压缩包，解压流再次通过所有 SHA-256。SSC 探针归档存放在当前用户及管理员可访问的受控目录。 [主摄恢复包](../build/hardware-peripherals-20261205/camera-trial/camera-verified-recovery.zip) · [恢复校验脚本](../build/hardware-peripherals-20261205/recover-windows.py)
+- WSL 停用时从 Windows 只读访问 `ext4.vhdx`，按故障前清单重验主摄候选、SSC RAM 探针及完整 Phosh 基线，包含配套内核包和根文件系统归档。主摄的两套临时启动镜像、DTB 和模块另做本机压缩包，解压流再次通过所有 SHA-256。SSC 探针归档存放在当前用户及管理员可访问的受控目录。 主摄恢复包（原档路径 `build/hardware-peripherals-20261205/camera-trial/camera-verified-recovery.zip`） · [恢复校验脚本](../build/hardware-peripherals-20261205/recover-windows.py)
 - Windows ARM64 QEMU 使用已核对的主摄内核和同一份 IMX890 驱动，模拟总线再次拒绝 `0x0891`、绑定 `0x0890`，卸载后关机。SSC 镜像到达 `/init`，在通用硬件上触发 Salami 采样保护条件。 [主摄识别复验](../build/hardware-peripherals-20261205/camera-trial/qemu-camera-id-windows.log) · [SSC 启动复验](../build/hardware-peripherals-20261205/ssc-windows-qemu.log)
 - 无损压缩本机 58 个 QEMU 程序，逐个确认 SHA-256 一致，Windows 释放约 392 MiB。随后 WSL 和工作区恢复读写挂载。三组本轮临时相机测试根和虚拟盘回收 WSL 内部约 29 GiB，Windows 宿主仍只剩约 410 MiB。新的完整 Phosh 根镜像仍待重建。 [空间回收日志](../build/hardware-peripherals-20261205/windows-reclaim-camera-space.log)
 - 在已校验完整 Phosh 基线的临时写层中实际安装 Ubuntu 的 `libcamera-ipa` 和 `libspa-0.2-libcamera`。`dpkg --audit` 和 `apt-get check` 通过。检查了 IPA、PipeWire 后端、`system_heap` 自动加载配置，以及同配套内核的 `imx890.ko` 依赖解析，并从基线路径复核了原文件状态。 [相机安装复验](../build/hardware-peripherals-20261205/camera-trial/camera-overlay-install.log) · [Ubuntu 相机包校验清单](../build/hardware-peripherals-20261205/camera-trial/ubuntu-packages/SHA256SUMS)
@@ -250,7 +303,7 @@
 
 ### 12 月 6 日 SN110T RAM 临时镜像
 
-- PHB110（项目 `22811`，底包 `PHB110_15.0.0.831(CN01)`）的候选 `probe-nfc-controller-20261205T210454Z` 沿用 `7.3.5-salami-probe-adsp-ssc-smem`，重链接内嵌 initramfs，并启用独立 DTB 中的 SN110T。镜像包含五个匹配内核 ABI 的模块和 ARM64 `nfctool`。Salami 专用脚本只检查 `a80000` 总线的 `0x28` 控制器，在 RAM 中记录 `/run/evidence/nfc.txt`，可从维护 HTTP 端点读取 `/nfc.txt`。原始启动镜像的 SHA-256 为 `7624deb87e673933e55780badd4c140f20607eaa4edf541a28e5e902fa37228b`，已核对 Android v4 启动头、附加 DTB、AVB 数据摘要和归档解压的镜像摘要。 [WSL 镜像位置](../build/hardware-peripherals-20261205/overlay-trial/nfc-ram-output-path.txt) · [镜像压缩包](../build/hardware-peripherals-20261205/overlay-trial/nfc-ram-evidence/boot-nfc-controller.img.gz) · [压缩包校验](../build/hardware-peripherals-20261205/overlay-trial/nfc-ram-evidence/ARCHIVE-SHA256SUMS) · [来源清单](../build/hardware-peripherals-20261205/overlay-trial/nfc-ram-evidence/SOURCES.txt)
+- PHB110（项目 `22811`，底包 `PHB110_15.0.0.831(CN01)`）的候选 `probe-nfc-controller-20261205T210454Z` 沿用 `7.3.5-salami-probe-adsp-ssc-smem`，重链接内嵌 initramfs，并启用独立 DTB 中的 SN110T。镜像包含五个匹配内核 ABI 的模块和 ARM64 `nfctool`。Salami 专用脚本只检查 `a80000` 总线的 `0x28` 控制器，在 RAM 中记录 `/run/evidence/nfc.txt`，可从维护 HTTP 端点读取 `/nfc.txt`。原始启动镜像的 SHA-256 为 `7624deb87e673933e55780badd4c140f20607eaa4edf541a28e5e902fa37228b`，已核对 Android v4 启动头、附加 DTB、AVB 数据摘要和归档解压的镜像摘要。 [WSL 镜像位置](../build/hardware-peripherals-20261205/overlay-trial/nfc-ram-output-path.txt) · 镜像压缩包（原档路径 `build/hardware-peripherals-20261205/overlay-trial/nfc-ram-evidence/boot-nfc-controller.img.gz`） · 压缩包校验（原档路径 `build/hardware-peripherals-20261205/overlay-trial/nfc-ram-evidence/ARCHIVE-SHA256SUMS`） · [来源清单](../build/hardware-peripherals-20261205/overlay-trial/nfc-ram-evidence/SOURCES.txt)
 - ARM64 QEMU 将交付内核的测试副本改为进入 RAM shell，再从只读虚拟盘加载模拟控制器。用交付镜像内的模块、工具与探针验证了有模拟 Type 4 标签和无标签的两条路径，两种情况均收到轮询确认、完成两轮启停，最终关闭 VEN、屏蔽 IRQ 并卸载五个模块。另一轮用原样镜像确认通用机器跳过 Salami 探针，同名 `salami_phosh_usb` 虚拟盘的摘要保持一致，虚拟机在 `/init` 启动后 `180.03` 秒重启。真机仍待验证控制器供电、实际中断、实体标签发现及返回 A 槽 Ubuntu。 [控制器回归](../build/hardware-peripherals-20261205/overlay-trial/nfc-ram-evidence/qemu-module-abi.log) · [计时和磁盘校验](../build/hardware-peripherals-20261205/overlay-trial/nfc-ram-verification.log) · [现机回退路径](#这台-phb110-的回退路径)
 
 ### 12 月 6 日 NFC 故障关闭复测
@@ -279,7 +332,7 @@
 
 ### 12 月 6 日拨杆 RAM 临时镜像
 
-- 基于 `probe-adsp-ssc-smem-f0dde104-20261205T172851Z`，在私有 WSL 挂载的内存副本中编译识别模块并重链接内嵌 initramfs，得到 `probe-hall-identity-20261205T201850Z`。核对 Android v4 启动头、内核、追加的 PHB110 DTB、AVB 和 SHA-256，重验基线文件摘要一致。镜像保留 180 秒恢复计时，仅在 Salami 上运行识别，报告留在 RAM 的 `/run/evidence/hall-id.txt`，维护 HTTP 端点可读取 `/hall-id.txt`。候选镜像省略外置盘写日志的脚本。 [临时启动镜像](../build/hardware-peripherals-20261205/hall-trial/probe-hall-identity-20261205T201850Z/boot-hall-identity.img) · [校验清单](../build/hardware-peripherals-20261205/hall-trial/probe-hall-identity-20261205T201850Z/SHA256SUMS) · [封装日志](../build/hardware-peripherals-20261205/hall-trial/hall-ram-package.log)
+- 基于 `probe-adsp-ssc-smem-f0dde104-20261205T172851Z`，在私有 WSL 挂载的内存副本中编译识别模块并重链接内嵌 initramfs，得到 `probe-hall-identity-20261205T201850Z`。核对 Android v4 启动头、内核、追加的 PHB110 DTB、AVB 和 SHA-256，重验基线文件摘要一致。镜像保留 180 秒恢复计时，仅在 Salami 上运行识别，报告留在 RAM 的 `/run/evidence/hall-id.txt`，维护 HTTP 端点可读取 `/hall-id.txt`。候选镜像省略外置盘写日志的脚本。 临时启动镜像（原档路径 `build/hardware-peripherals-20261205/hall-trial/probe-hall-identity-20261205T201850Z/boot-hall-identity.img`） · [校验清单](../build/hardware-peripherals-20261205/hall-trial/probe-hall-identity-20261205T201850Z/SHA256SUMS) · [封装日志](../build/hardware-peripherals-20261205/hall-trial/hall-ram-package.log)
 - ARM64 QEMU 从交付镜像提取内核，用仅替换命令行的测试副本进入 RAM shell，验证同镜像内置的识别模块能加载及卸载。原样内核的另一轮 QEMU 启动确认通用设备跳过识别，发现同名 `salami_phosh_usb` 虚拟盘后继续使用 RAM，盘前后 SHA-256 相同。虚拟机在 `/init` 开始后约 `180.03` 秒正常重启。首次真机临时启动仍需核对底包、解锁状态和槽位，验证 NCM 取日志、实际芯片 ID 和回到 A 槽 Ubuntu。 [模块加载日志](../build/hardware-peripherals-20261205/hall-trial/probe-hall-identity-20261205T201850Z/qemu-module-abi.log) · [启动与回退日志](../build/hardware-peripherals-20261205/hall-trial/probe-hall-identity-20261205T201850Z/qemu-ram-watchdog.log) · [现机回退路径](#这台-phb110-的回退路径)
 
 ### 12 月 6 日拨杆自动选择驱动的 RAM 镜像
@@ -1034,7 +1087,7 @@ AMD64 和 ARM64 合成报文通过了选定号码、原厂语音字段、呼叫�
 
 ### 12 月 6 日外置通话试机附加包
 
-将已验证的拨号二进制、最新版 `check-ims` 和修正后的 `voice-audio` 打成约 0.83 MiB 的本地附加包。安装入口校验文件摘要，并复用原有 `voice-radio-trial verify` 核对型号、内核、USB 根文件系统和基带准备状态。安装位置是 `/run/salami-ims-dial-payload`。启用时从终端或标准输入读取约定测试号码，把号码和 systemd 覆盖保存在 `/run`，先安排 15 分钟回退，再重启 ModemManager。切换后重新查询 IMS 状态，等注册、语音服务和会话就绪后再从拨号器发起电话。`ims-dial-trial restore` 可提前撤销覆盖。[附加包](../build/voice-20261206-dci/mm-ims-dial-trial/salami-ims-dial-payload.tar.gz) · [SHA-256](../build/voice-20261206-dci/mm-ims-dial-trial/salami-ims-dial-payload.tar.gz.sha256)
+将已验证的拨号二进制、最新版 `check-ims` 和修正后的 `voice-audio` 打成约 0.83 MiB 的本地附加包。安装入口校验文件摘要，并复用原有 `voice-radio-trial verify` 核对型号、内核、USB 根文件系统和基带准备状态。安装位置是 `/run/salami-ims-dial-payload`。启用时从终端或标准输入读取约定测试号码，把号码和 systemd 覆盖保存在 `/run`，先安排 15 分钟回退，再重启 ModemManager。切换后重新查询 IMS 状态，等注册、语音服务和会话就绪后再从拨号器发起电话。`ims-dial-trial restore` 可提前撤销覆盖。附加包（原档路径 `build/voice-20261206-dci/mm-ims-dial-trial/salami-ims-dial-payload.tar.gz`） · [SHA-256](../build/voice-20261206-dci/mm-ims-dial-trial/salami-ims-dial-payload.tar.gz.sha256)
 
 两次打包的 SHA-256 一致。模拟 systemd 回归覆盖外置根校验失败、二进制校验失败、先安排回退再启用、重复启用、恢复原守护进程以及启动和回退期间失败的路径。尝试生成整包时，宿主 C 盘可用空间不足 200 MiB，WSL 构建文件系统报只读和 I/O 错误，整包未完成。[归档校验](../build/voice-20261206-dci/mm-ims-dial-trial/payload-verification.txt) · [模拟回归](../build/voice-20261206-dci/mm-ims-dial-trial/launcher-fixture.txt)
 
@@ -1062,11 +1115,11 @@ ARM64 QEMU 使用六份原厂 GPT 构造稀疏磁盘和模拟 Ubuntu 根。错�
 
 同一内核切根至配有 Ubuntu 26.04.1 ARM64 systemd 的模拟环境。候选自带的重启定时器进入等待状态，下一次触发点为开机后 180 秒。模拟环境随后进入 `reboot.target`，内核在第 202 秒执行重启。六份模拟磁盘的数据区间和内容摘要再次核对一致。试验在重启请求后结束，真机能否回到原系统并重新连上 USB 调试仍待验证。[定时回退验证](../build/voice-20261206-dci/voice-ram/voice-ram-watchdog-qemu.log) · [串口日志](../build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T001036Z/watchdog-qemu.txt)
 
-持久保存的候选为 `phb110-voice-ram-20261206T001036Z`。192 MiB 启动镜像的 SHA-256 为 `9510ffa305b36545a26c84d6850fe40be02e5264d18cf0b5058e7b2a110a5c16`，Windows 回读一致。已核对 Android 启动封装中的 AVB 哈希，并在保存的同一候选上再次复验 QEMU 的两条路径。[启动镜像](../build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T001036Z/boot-voice-ram.img) · [产物校验](../build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T001036Z/SHA256SUMS) · [QEMU 回归](../build/voice-20261206-dci/voice-ram/voice-ram-qemu.log)
+持久保存的候选为 `phb110-voice-ram-20261206T001036Z`。192 MiB 启动镜像的 SHA-256 为 `9510ffa305b36545a26c84d6850fe40be02e5264d18cf0b5058e7b2a110a5c16`，Windows 回读一致。已核对 Android 启动封装中的 AVB 哈希，并在保存的同一候选上再次复验 QEMU 的两条路径。启动镜像（原档路径 `build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T001036Z/boot-voice-ram.img`） · [产物校验](../build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T001036Z/SHA256SUMS) · [QEMU 回归](../build/voice-20261206-dci/voice-ram/voice-ram-qemu.log)
 
-为无盘候选单独打包 IMS 对照工具，SHA-256 为 `97cb6f62771f1bbcbbf5d6e1e1c85b437111b078bbaaecee0e59f82f927adc60`。安装和运行均检查本轮临时启动标记、六盘只读、`userdata` 的只读下层、tmpfs 写入层、重启定时器及 `rmtfs` 的内存 NV 路径。ARM64 模拟检查覆盖上述条件。隔离安装检查验证原运行环境会被拒绝、安装中途失败会清理已解出的文件，成功时文件仅写入权限为 `0700` 的 `/run` 目录。真机仍需确认 IMS 注册、实际接通和双向听音。[IMS 对照附加包](../build/voice-20261206-dci/voice-ram/salami-ram-ims-payload.tar.gz) · [ARM64 条件检查](../build/voice-20261206-dci/voice-ram/ram-ims-arm64-tests.txt) · [隔离安装记录](../build/voice-20261206-dci/voice-ram/ram-ims-install-tests.txt)
+为无盘候选单独打包 IMS 对照工具，SHA-256 为 `97cb6f62771f1bbcbbf5d6e1e1c85b437111b078bbaaecee0e59f82f927adc60`。安装和运行均检查本轮临时启动标记、六盘只读、`userdata` 的只读下层、tmpfs 写入层、重启定时器及 `rmtfs` 的内存 NV 路径。ARM64 模拟检查覆盖上述条件。隔离安装检查验证原运行环境会被拒绝、安装中途失败会清理已解出的文件，成功时文件仅写入权限为 `0700` 的 `/run` 目录。真机仍需确认 IMS 注册、实际接通和双向听音。IMS 对照附加包（原档路径 `build/voice-20261206-dci/voice-ram/salami-ram-ims-payload.tar.gz`） · [ARM64 条件检查](../build/voice-20261206-dci/voice-ram/ram-ims-arm64-tests.txt) · [隔离安装记录](../build/voice-20261206-dci/voice-ram/ram-ims-install-tests.txt)
 
-无盘方案的重启定时器自开机计时。原 IMS 移动数据对照默认启用 180 秒，拨号候选默认启用 900 秒，两个时长都无法在这次临时启动内完整验证和恢复。新版附加包从 systemd 读取重启定时器的单调时钟截止点。启动前如果不足以容纳试验和 20 秒恢复余量，会拒绝启用。移动数据对照默认 30 秒，拨号候选默认 45 秒。ARM64 条件检查和隔离安装均通过。启动镜像沿用上文的校验值。[新版附加包](../build/voice-20261206-dci/voice-ram/salami-ram-ims-timed-payload.tar.gz) · [产物校验](../build/voice-20261206-dci/voice-ram/salami-ram-ims-timed-payload.tar.gz.sha256) · [ARM64 边界检查](../build/voice-20261206-dci/voice-ram/ram-ims-timed-arm64-tests.txt) · [隔离安装](../build/voice-20261206-dci/voice-ram/ram-ims-timed-install-tests.txt)
+无盘方案的重启定时器自开机计时。原 IMS 移动数据对照默认启用 180 秒，拨号候选默认启用 900 秒，两个时长都无法在这次临时启动内完整验证和恢复。新版附加包从 systemd 读取重启定时器的单调时钟截止点。启动前如果不足以容纳试验和 20 秒恢复余量，会拒绝启用。移动数据对照默认 30 秒，拨号候选默认 45 秒。ARM64 条件检查和隔离安装均通过。启动镜像沿用上文的校验值。新版附加包（原档路径 `build/voice-20261206-dci/voice-ram/salami-ram-ims-timed-payload.tar.gz`） · [产物校验](../build/voice-20261206-dci/voice-ram/salami-ram-ims-timed-payload.tar.gz.sha256) · [ARM64 边界检查](../build/voice-20261206-dci/voice-ram/ram-ims-timed-arm64-tests.txt) · [隔离安装](../build/voice-20261206-dci/voice-ram/ram-ims-timed-install-tests.txt)
 
 同一个临时内核在 ARM64 QEMU 切到只读下层和 tmpfs 后，实际运行 Ubuntu systemd、D-Bus 和附加包。原始安装入口拒绝了模拟设备。随后为模拟器替代设备树和物理 UFS 判断，保留真实挂载、只读虚拟磁盘、定时器及模拟 rmtfs 进程的验证。剩余 122 秒时，180 秒对照被拒绝，模拟 IMSS 未收到写入。30 秒对照收到开启回读，独立恢复服务到期后将状态恢复为关闭，模拟写入记录只有一次开启和一次恢复。临时系统随后在第 191 秒执行重启，六份模拟磁盘的数据区间和内容摘要一致。[回归结果](../build/voice-20261206-dci/voice-ram/ram-ims-timed-qemu.log) · [串口记录](../build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T001036Z/ims-timed-qemu.txt)
 
@@ -1074,7 +1127,7 @@ ARM64 QEMU 使用六份原厂 GPT 构造稀疏磁盘和模拟 Ubuntu 根。错�
 
 一加 10 Pro 电信参考的恢复动作针对已经收到 DCM `0x0020`、但 IMS 承载创建失败的情况。PHB110 既有记录捕获到的是运行中重新发布 DCM 时的 `0x0023`、`0x002e` 和 `0x0034`。为了判断 PHB110 冷启动时有没有更早的承载请求，新镜像让 81voltd 从首次启动就记录 QRTR 的消息编号和结果，同时由独立观察服务采集 IMS 注册、IMS 数据会话、阻断状态及移动数据设置。沿用原服务启动顺序。日志记录在临时系统中，可在自动重启前用 `journalctl -b -u 81voltd.service -u salami-ims-boot-observe.service -o short-monotonic --no-pager` 读取。[一加 10 Pro 实测](../references/oneplus-negroni-arch-linux/docs/modem.md#4-volte) · [PHB110 运行中追踪](../build/voice-20261205/ims-dcm-trace-tx.txt)
 
-冷启动观察构建为 `phb110-voice-ram-20261206T005601Z`，192 MiB 镜像的 SHA-256 为 `cb33cdbd96ad7cc71793d8bc65a9881578ca6fe6282f3c1ce15118e5dbf8ada0`，Linux 构建校验和 Windows 回读一致。AVB 校验通过。ARM64 QEMU 拒绝错误构建标记，接受正确标记后加载六个通话相关模块及观察组件。两轮六份模拟磁盘的数据区间和内容摘要一致。脚本夹具还验证了 IMSA 未就绪时的有界重试，以及监听失败后仍查询设置。真机冷启动记录、接通和双向听音仍待确认。[启动镜像](../build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T005601Z/boot-voice-ram.img) · [SHA-256 清单](../build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T005601Z/SHA256SUMS) · [QEMU 选盘及模块检查](../build/voice-20261206-dci/voice-ram/voice-ram-observe-qemu.log) · [观察脚本检查](../build/voice-20261206-dci/voice-ram/observe-ims-boot-tests.txt)
+冷启动观察构建为 `phb110-voice-ram-20261206T005601Z`，192 MiB 镜像的 SHA-256 为 `cb33cdbd96ad7cc71793d8bc65a9881578ca6fe6282f3c1ce15118e5dbf8ada0`，Linux 构建校验和 Windows 回读一致。AVB 校验通过。ARM64 QEMU 拒绝错误构建标记，接受正确标记后加载六个通话相关模块及观察组件。两轮六份模拟磁盘的数据区间和内容摘要一致。脚本夹具还验证了 IMSA 未就绪时的有界重试，以及监听失败后仍查询设置。真机冷启动记录、接通和双向听音仍待确认。启动镜像（原档路径 `build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T005601Z/boot-voice-ram.img`） · [SHA-256 清单](../build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T005601Z/SHA256SUMS) · [QEMU 选盘及模块检查](../build/voice-20261206-dci/voice-ram/voice-ram-observe-qemu.log) · [观察脚本检查](../build/voice-20261206-dci/voice-ram/observe-ims-boot-tests.txt)
 
 同一镜像切到 ARM64 systemd 后，ModemManager 夹具触发实际观察单元。串口显示它依次执行会话快照、注册监听和设置查询。81voltd 夹具从候选镜像的服务配置加载了追踪库，记录 `DCM-TRACE publish service=770 version=1 instance=0 result=0`。本轮 IMS 查询和 DCM 发布使用模拟端点。重启请求实际执行，六份模拟磁盘的数据区间和内容摘要一致。[systemd 回归结果](../build/voice-20261206-dci/voice-ram/voice-ram-observe-systemd.log) · [串口记录](../build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T005601Z/observe-systemd-qemu.txt)
 
@@ -1082,7 +1135,7 @@ ARM64 QEMU 使用六份原厂 GPT 构造稀疏磁盘和模拟 Ubuntu 根。错�
 
 同版原厂 QCRIL 把 VoLTE 本地网及漫游限制分别列为配置项 99、100。两项从 IMSS `0x0090` 响应的同一个字段读取，检查有效标志后分别测试 `0x20` 和 `0x80`。原厂描述表将该 64 位掩码编码为 TLV `0x14`。`check-ims --settings` 现在随原有的 VoLTE 和移动数据开关输出这两个限制位。缺字段显示 `not reported`，长度异常单独标记，保留其他读数。Windows 和 ARM64 夹具覆盖单独置位、同时置位、清零、缺字段和错误长度，查询仍使用原来的绑定和消息。既有真机日志未保留掩码，两个限制位的实际状态仍待真机读取。[原厂分派及消息表](../build/voice-20261206-dci/stock-ims-provisioning.txt) · [ARM64 报文回归](../build/voice-20261206-dci/ims-volte-restrictions-arm64.txt) · [Qualcomm IDL 字段宽度定义](https://github.com/qualcomm/qmi-framework/blob/main/include/qmi_idl_lib_internal.h)
 
-将新版探针打包到同一条数据线临时启动流程，构建编号 `phb110-voice-ram-20261206T011120Z`，192 MiB 镜像 SHA-256 为 `6583455b9fc407ce6873c658f9df881e66c970ed43e10f25e8bb19853725208a`。AVB 校验与 Windows 回读通过。ARM64 QEMU 复验错误标记拒绝、匹配根只读挂载、六个通话模块及观察服务文件。模拟环境读取覆盖层里的新版 IMS 探针，摘要与源码一致。两轮六份模拟磁盘的数据区间和内容摘要一致。[启动镜像](../build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T011120Z/boot-voice-ram.img) · [产物校验](../build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T011120Z/SHA256SUMS) · [QEMU 复验](../build/voice-20261206-dci/voice-ram/voice-ram-restrictions-qemu.log)
+将新版探针打包到同一条数据线临时启动流程，构建编号 `phb110-voice-ram-20261206T011120Z`，192 MiB 镜像 SHA-256 为 `6583455b9fc407ce6873c658f9df881e66c970ed43e10f25e8bb19853725208a`。AVB 校验与 Windows 回读通过。ARM64 QEMU 复验错误标记拒绝、匹配根只读挂载、六个通话模块及观察服务文件。模拟环境读取覆盖层里的新版 IMS 探针，摘要与源码一致。两轮六份模拟磁盘的数据区间和内容摘要一致。启动镜像（原档路径 `build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T011120Z/boot-voice-ram.img`） · [产物校验](../build/voice-20261206-dci/voice-ram/phb110-voice-ram-20261206T011120Z/SHA256SUMS) · [QEMU 复验](../build/voice-20261206-dci/voice-ram/voice-ram-restrictions-qemu.log)
 
 ### 12 月 6 日运行中实机身份复核
 
@@ -1094,7 +1147,7 @@ ARM64 QEMU 使用六份原厂 GPT 构造稀疏磁盘和模拟 Ubuntu 根。错�
 
 无人值守试机预检通过 USB 复核了同一运行内核和 `/dev/sda14` 上的 ext4 根。现有 Ubuntu 未枚举 `MultiMedia5` 播放和 `MultiMedia6` 录音的通话 PCM，USB SSH 账号的 `sudo -n -l` 要求密码。内核已启用 `KEXEC` 和 `KEXEC_FILE`，用户空间未安装 `kexec`，`/sys/class/watchdog` 未枚举可用于恢复的看门狗。当前缺少已验证的远程启动与恢复路径。这轮仅查询运行状态。
 
-发现并实测了通过已登录 Ubuntu 桌面远程进入 Fastboot 的路径。普通 USB SSH 会话的 `CanReboot` 和 `CanRebootParameter` 返回 `challenge`，由同一手机用户的 systemd 用户管理器发起查询时，两项均返回 `yes`。在当前本地桌面已登录的情况下，通过该授权会话设置 `bootloader` 重启参数并请求正常重启。电脑随后枚举到 Android Bootloader Interface，序列号与本机 PHB110 的原厂备份记录相同，返回 `kalama`、已解锁、A 槽已标记成功且可启动、`is-userspace=no`。正常重启回原 Ubuntu 后，实际基带使用 `qcom/sm8550/oneplus/salami/modem.mdt` 并处于运行态，已安装固件的 40 个 SHA-256 摘要与 `PHB110_15.0.0.831(CN01)` 清单相同。回到原 Ubuntu 后活动座席为 `_greetd` 登录界面，再用该路径需要登录手机桌面一次。此轮完成 Fastboot 和原系统往返及底包核对，通话候选尚未上机。[原厂固件校验清单](../build/userdata-cos15-mobile-20261205/COS15-MODEM-SHA256SUMS)
+发现并实测了通过已登录 Ubuntu 桌面远程进入 Fastboot 的路径。普通 USB SSH 会话的 `CanReboot` 和 `CanRebootParameter` 返回 `challenge`，由同一手机用户的 systemd 用户管理器发起查询时，两项均返回 `yes`。在当前本地桌面已登录的情况下，通过该授权会话设置 `bootloader` 重启参数并请求正常重启。电脑随后枚举到 Android Bootloader Interface，序列号与本机 PHB110 的原厂备份记录相同，返回 `kalama`、已解锁、A 槽已标记成功且可启动、`is-userspace=no`。正常重启回原 Ubuntu 后，实际基带使用 `qcom/sm8550/oneplus/salami/modem.mdt` 并处于运行态，已安装固件的 40 个 SHA-256 摘要与 `PHB110_15.0.0.831(CN01)` 清单相同。回到原 Ubuntu 后活动座席为 `_greetd` 登录界面，再用该路径需要登录手机桌面一次。此轮完成 Fastboot 和原系统往返及底包核对，通话候选尚未上机。原厂固件校验清单（原档路径 `build/userdata-cos15-mobile-20261205/COS15-MODEM-SHA256SUMS`）
 
 ### 12 月 6 日通话临时镜像首次真机验证
 
@@ -1254,7 +1307,7 @@ ARM64 QEMU 用户态夹具运行从基线和候选驱动提取的实际 C 函数
 
 23:15，重新核对同一台 PHB110、40 个 ColorOS `PHB110_15.0.0.831(CN01)` 基带固件文件、已解锁和可启动的 A 槽后，用 `fastboot boot` 临时加载这份镜像。Linux USB 网卡出现，SSH 握手超时。机主照片显示 `greetd` 无权切换工作目录，随后在会话工作进程里退出。直接从该镜像解出 RAM 上层归档，归档根、`etc`、`usr` 和 `usr/lib` 均为 `0700`。旧 QEMU 只使用 root 测试切根，漏掉普通用户的目录访问。修正打包脚本中的目录和单元文件权限。23:19 经固定主机密钥的 SSH 确认手机已回到内置 Ubuntu，根为 `/dev/sda14` ext4，`greetd` 活动。这轮未能进入图形会话复测 RPMh 假死。[实机加载](../build/rpmh-trial-20261206T143209Z/stock-compare/field-fastboot-boot.txt) · [镜像目录权限](../build/rpmh-trial-20261206T143209Z/stock-compare/field-image-directory-modes.txt)
 
-新增的普通用户回归继续检出 `depmod` 生成的模块索引为 `0600`，单独以 `umask 022` 生成索引。最终 RAM 试机包 `rpmh-ram-20261206T153139Z` 使用配套的 `7.3.5-salami-phosh-adsp-rpmh-trial` 内核包，AVB 校验通过，Windows 回读 SHA-256 为 `5f5a3ca5354d72b8efbcce0b5713ac5d9ed574ca7dc37141398b9e07a578201b`。ARM64 QEMU 按模拟的 greeter 和普通用户 UID 分别切换到各自的工作目录，验证可执行文件、单元文件和模块索引可访问。正确标记的系统切入 RAM 上层，错误标记触发拒绝，两轮各自通过六盘逻辑内容比较。修正版待 PHB110 实际登录和假死复测。[RAM 打包脚本](../scripts/build-rpmh-ram-trial.sh) · [最终镜像](../build/rpmh-trial-20261206T143209Z/ram-nonroot-artifacts/boot-rpmh-ram.img) · [普通用户回归](../build/rpmh-trial-20261206T143209Z/ram-nonroot-qemu/ram-positive-qemu.txt) · [保护回归](../build/rpmh-trial-20261206T143209Z/ram-nonroot-qemu/ram-negative-qemu.txt)
+新增的普通用户回归继续检出 `depmod` 生成的模块索引为 `0600`，单独以 `umask 022` 生成索引。最终 RAM 试机包 `rpmh-ram-20261206T153139Z` 使用配套的 `7.3.5-salami-phosh-adsp-rpmh-trial` 内核包，AVB 校验通过，Windows 回读 SHA-256 为 `5f5a3ca5354d72b8efbcce0b5713ac5d9ed574ca7dc37141398b9e07a578201b`。ARM64 QEMU 按模拟的 greeter 和普通用户 UID 分别切换到各自的工作目录，验证可执行文件、单元文件和模块索引可访问。正确标记的系统切入 RAM 上层，错误标记触发拒绝，两轮各自通过六盘逻辑内容比较。修正版待 PHB110 实际登录和假死复测。[RAM 打包脚本](../scripts/build-rpmh-ram-trial.sh) · 最终镜像（原档路径 `build/rpmh-trial-20261206T143209Z/ram-nonroot-artifacts/boot-rpmh-ram.img`） · [普通用户回归](../build/rpmh-trial-20261206T143209Z/ram-nonroot-qemu/ram-positive-qemu.txt) · [保护回归](../build/rpmh-trial-20261206T143209Z/ram-nonroot-qemu/ram-negative-qemu.txt)
 
 同一补丁的完整外置 Phosh 构建 `phosh-adsp-rpmh-trial-f0dde104-20261206T143246Z` 已打包，配套启动镜像通过 AVB 校验。`scripts/verify-phosh.sh` 在 ARM64 QEMU 拒绝了同名非 USB 根和缺少标记的 USB 根，随后从有效 USB 根启动至 `salami-phosh login:`，模拟内置盘的 SHA-256 前后一致。该测试覆盖外置根筛选和系统启动，PHB110 内屏登录、RPMh 硬件行为和通话仍待在修正版上实测。[构建摘要](../build/rpmh-trial-20261206T143209Z/SHA256SUMS) · [QEMU 回归](../build/rpmh-trial-20261206T143209Z/qemu/verify.log)
 
@@ -1282,7 +1335,7 @@ ARM64 QEMU 用户态夹具运行从基线和候选驱动提取的实际 C 函数
 
 候选在 19:49:49、开机第 177 秒仍可通过 SSH 采样。19:49:51 的回退计时附近 SSH 关闭。两分钟后电脑仍可通过 USB IPv6 到达 Linux，SSH 端口拒绝连接。机主确认后来由机身按键恢复，19:56 电脑回读原 `7.3.5-salami-phosh-adsp` 和 `/dev/sda14` ext4。候选已通过本次图形登录界面启动，自动退出到原系统仍复现停顿。[会话状态](../build/rpmh-field-20261207/second-ram-trial-login-readback.txt) · [内置系统恢复](../build/rpmh-field-20261207/second-ram-trial-return.txt)
 
-现机设备树为 ramoops 控制台预留 2 MiB，本次运行的旧候选缺少 `CONFIG_PSTORE_CONSOLE`。正常构建入口为 RPMh 试验启用该选项。用已经验证的 RPMh 源码在独立构建目录重编，配置对照只改变这一项，Salami DTB 一致，重新配套打包模块。新版 RAM 镜像 `rpmh-ram-20261207T115531Z` 通过 AVB 校验，Windows 回读 SHA-256 为 `bd3549bf66cfc21a8427490633e092a9c1ab7a7238b1ca1eb6114bd75d2fe2ec`。ARM64 QEMU 验证普通用户访问、正确根切换和错误根拒绝，六个模拟磁盘前后内容一致。带 ramoops 的模拟器可在温重启后读出上一轮内核控制台信息。另在两个 QEMU 进程间保留同一块模拟 RAM，新版写入后，关闭 `PSTORE_CONSOLE` 的旧 RPMh 内核仍能从 `/sys/fs/pstore` 读回。真机按键恢复是否保留这块 RAM，以及新日志能否捕获阻塞点，仍需确认。[镜像](../build/rpmh-field-20261207/pstore-artifacts/boot-rpmh-ram.img) · [同版温重启](../build/rpmh-field-20261207/pstore-qemu/ram-positive-qemu.txt) · [旧内核回读](../build/rpmh-field-20261207/pstore-old-reader-qemu/ram-positive-qemu.txt) · [错误根验证](../build/rpmh-field-20261207/pstore-qemu/ram-negative-qemu.txt) · [Linux 内核 pstore 说明](https://cdn.kernel.org/doc/html/latest/power/shutdown-debugging.html)
+现机设备树为 ramoops 控制台预留 2 MiB，本次运行的旧候选缺少 `CONFIG_PSTORE_CONSOLE`。正常构建入口为 RPMh 试验启用该选项。用已经验证的 RPMh 源码在独立构建目录重编，配置对照只改变这一项，Salami DTB 一致，重新配套打包模块。新版 RAM 镜像 `rpmh-ram-20261207T115531Z` 通过 AVB 校验，Windows 回读 SHA-256 为 `bd3549bf66cfc21a8427490633e092a9c1ab7a7238b1ca1eb6114bd75d2fe2ec`。ARM64 QEMU 验证普通用户访问、正确根切换和错误根拒绝，六个模拟磁盘前后内容一致。带 ramoops 的模拟器可在温重启后读出上一轮内核控制台信息。另在两个 QEMU 进程间保留同一块模拟 RAM，新版写入后，关闭 `PSTORE_CONSOLE` 的旧 RPMh 内核仍能从 `/sys/fs/pstore` 读回。真机按键恢复是否保留这块 RAM，以及新日志能否捕获阻塞点，仍需确认。镜像（原档路径 `build/rpmh-field-20261207/pstore-artifacts/boot-rpmh-ram.img`） · [同版温重启](../build/rpmh-field-20261207/pstore-qemu/ram-positive-qemu.txt) · [旧内核回读](../build/rpmh-field-20261207/pstore-old-reader-qemu/ram-positive-qemu.txt) · [错误根验证](../build/rpmh-field-20261207/pstore-qemu/ram-negative-qemu.txt) · [Linux 内核 pstore 说明](https://cdn.kernel.org/doc/html/latest/power/shutdown-debugging.html)
 
 20:22 通过 USB SSH 复查内置系统的重启看门狗。systemd 报告 `RebootWatchdogUSec=10min`，`WatchdogDevice` 为空，`/sys/class/watchdog` 没有已注册的设备。本次启动因此无法依赖该超时在关机卡住时自动复位。机主此前通过机身按键恢复后，电脑重新连到内置 Ubuntu。20:27 用管理员权限分别只读回查 `/sys/fs/pstore` 和 systemd 的归档目录，两处都无上一轮的控制台或内核转储。[看门狗回读](../build/rpmh-field-20261207/stock-reboot-watchdog.txt) · [日志回读](../build/rpmh-field-20261207/stock-pstore-collector-baseline.txt)
 
@@ -1292,13 +1345,13 @@ ARM64 QEMU 用户态夹具运行从基线和候选驱动提取的实际 C 函数
 
 同一启动的 `15000000.iommu` 报告了十条 SID `0x1c00` 的转换故障，首末时间为内核开机后约 0.168 和 0.171 秒。设备树把该 SID 分给 MDSS。稳定运行时，两轮采样的该上下文故障计数均为 8,779，而 RPMh 和 UFS 中断都继续增加。上游在同款 OnePlus 11 数据中记录了匹配的开机故障，并实测在 MDSS 客户端表中加入 `qcom,sm8550-mdss` 后正常交接。仓库回移这行补丁供独立对照。它让显示控制器启动时用恒等映射，正常 DRM 接管仍建立自己的分页域。ARM64 用户态夹具提取了新旧驱动实际匹配函数，确认只有 SM8550 MDSS 条目改变。该结果覆盖早期开机黑屏线索，先前运行和关机时的 RPMh 阻塞仍需实机验证。[真机故障采样](../build/rpmh-field-20261207/stock-smmu-live.txt) · [回移补丁](../patches/sm8550-mdss-smmu-handoff.patch) · [上游同型号试机](https://lkml.indiana.edu/2611.2/18843.html)
 
-显示交接候选 `rpmh-ram-20261207T121411Z` 以 `rpmh-ram-20261207T115531Z` 为对照，两者内核配置、Salami DTB 与模块符号版本一致。候选启动镜像通过 AVB 校验，Windows 回读 SHA-256 为 `e00c24d517e29869215067944b31c91919819aa8867720f82177a0e58359f61a`。ARM64 QEMU 完成普通用户访问、正确及错误系统标记、温重启回读和六个模拟盘内容比较。通用 QEMU 的设备树没有 Salami MDSS，显示故障消除及用户桌面回归仍须同机按相同入口对照。[显示候选镜像](../build/rpmh-field-20261207/mdss-handoff-artifacts/boot-rpmh-ram.img) · [匹配函数验证](../build/rpmh-field-20261207/mdss-handoff-domain-test.txt) · [QEMU 启动](../build/rpmh-field-20261207/mdss-handoff-qemu/ram-positive-qemu.txt) · [保护回归](../build/rpmh-field-20261207/mdss-handoff-qemu/ram-negative-qemu.txt)
+显示交接候选 `rpmh-ram-20261207T121411Z` 以 `rpmh-ram-20261207T115531Z` 为对照，两者内核配置、Salami DTB 与模块符号版本一致。候选启动镜像通过 AVB 校验，Windows 回读 SHA-256 为 `e00c24d517e29869215067944b31c91919819aa8867720f82177a0e58359f61a`。ARM64 QEMU 完成普通用户访问、正确及错误系统标记、温重启回读和六个模拟盘内容比较。通用 QEMU 的设备树没有 Salami MDSS，显示故障消除及用户桌面回归仍须同机按相同入口对照。显示候选镜像（原档路径 `build/rpmh-field-20261207/mdss-handoff-artifacts/boot-rpmh-ram.img`） · [匹配函数验证](../build/rpmh-field-20261207/mdss-handoff-domain-test.txt) · [QEMU 启动](../build/rpmh-field-20261207/mdss-handoff-qemu/ram-positive-qemu.txt) · [保护回归](../build/rpmh-field-20261207/mdss-handoff-qemu/ram-negative-qemu.txt)
 
 #### 12 月 7 日关机阻塞栈取证候选
 
 按同一 RPMh 源码重新配套构建内核和模块，设置线程连续阻塞约 20 秒后报告调用栈，关闭该报告触发内核 panic 的选项。RAM 版让 systemd 关机进度进入内核日志。ARM64 QEMU 加载单独的测试模块模拟 D 状态线程，确认温重启后 ramoops 中可读到原调用栈。测试模块只装入模拟根。测试前后六个模拟盘内容一致。[模拟阻塞调用栈](../build/rpmh-field-20261207/hung-task-qemu/ram-positive-qemu.txt) · [只读校验](../build/rpmh-field-20261207/hung-task-qemu-summary.log)
 
-真机上的 Ubuntu 软件包在启动后通过 `55-console-messages.conf` 把控制台日志级别设为 4。内核的 ramoops 控制台也受此阈值过滤，可能丢弃阻塞报告和 systemd 关机进度。RAM 版把该阈值设为 7。镜像 `rpmh-ram-20261207T123156Z` 复用同一个编译产物，内核配置、DTB 和 UFS 布局不变，Windows 回读 SHA-256 为 `9aa390f2321fb5796dfd5d76a0a538da541978de9a19a878190dedf007a8ff9f`。QEMU 用相同的初始控制台阈值复测，温重启后同时读回 INFO 级别标记和阻塞调用栈，DEBUG 标记被过滤。正确及错误根的六个模拟盘均通过内容校验。真机关机和按键恢复后能否保留记录，仍待验证。[真机日志阈值](../build/rpmh-field-20261207/stock-console-loglevel.txt) · [临时镜像](../build/rpmh-field-20261207/hung-task-console-artifacts/boot-rpmh-ram.img) · [QEMU 日志回读](../build/rpmh-field-20261207/hung-task-console-qemu/ram-positive-qemu.txt) · [镜像与只读校验](../build/rpmh-field-20261207/hung-task-console-qemu-summary.log)
+真机上的 Ubuntu 软件包在启动后通过 `55-console-messages.conf` 把控制台日志级别设为 4。内核的 ramoops 控制台也受此阈值过滤，可能丢弃阻塞报告和 systemd 关机进度。RAM 版把该阈值设为 7。镜像 `rpmh-ram-20261207T123156Z` 复用同一个编译产物，内核配置、DTB 和 UFS 布局不变，Windows 回读 SHA-256 为 `9aa390f2321fb5796dfd5d76a0a538da541978de9a19a878190dedf007a8ff9f`。QEMU 用相同的初始控制台阈值复测，温重启后同时读回 INFO 级别标记和阻塞调用栈，DEBUG 标记被过滤。正确及错误根的六个模拟盘均通过内容校验。真机关机和按键恢复后能否保留记录，仍待验证。[真机日志阈值](../build/rpmh-field-20261207/stock-console-loglevel.txt) · 临时镜像（原档路径 `build/rpmh-field-20261207/hung-task-console-artifacts/boot-rpmh-ram.img`） · [QEMU 日志回读](../build/rpmh-field-20261207/hung-task-console-qemu/ram-positive-qemu.txt) · [镜像与只读校验](../build/rpmh-field-20261207/hung-task-console-qemu-summary.log)
 
 20:37，机主报告再次通过按键强制重启。Windows 在 20:37:30 重新枚举出 NCM，IPv6 SSH 随后读到原内置 `/dev/sda14`、`7.3.5-salami-phosh-adsp`，40 个基带固件文件仍匹配 COS15 `.831`。上一轮日志截至 20:35:49，最后一组记录属于一次 SSH 用户会话的退出，未见系统管理器进入重启目标。新启动记录 ext4 日志恢复及清理两个孤儿 inode，两处 pstore 都无上一轮记录。[USB 切换](../build/rpmh-field-20261207/latest-forced-restart-usb.txt) · [重启前后日志](../build/rpmh-field-20261207/latest-forced-restart-journals.txt) · [恢复后系统和底包核对](../build/rpmh-field-20261207/latest-forced-restart-identity.txt)
 
@@ -1306,7 +1359,7 @@ ARM64 QEMU 用户态夹具运行从基线和候选驱动提取的实际 C 函数
 
 恢复后的内置 Ubuntu 通过 USB IPv6 SSH 完成 45 次只读采样，覆盖约 90 秒。UFS 控制器和根盘设备出现过活跃及挂起状态，RPMh 与 UFS 中断持续增加。四次采样中 CPU 调频线程短暂在 `rpmh_write_batch` 等待，下一次对应采样均未继续等待。未复现之前的显示或 ext4 阻塞。[重启后同步采样](../build/rpmh-field-20261207/stock-pm-waits-samples.txt)
 
-显示交接补丁已接入 `SALAMI_RPMH_TRIAL=1` 构建入口，并在试验构建的来源清单中记录补丁摘要。合并候选 `rpmh-ram-20261207T124932Z` 在取证版上加入 SM8550 MDSS 的启动交接修复。两版的内核配置、模块符号版本、设备树、UFS 布局及 1,442 个驱动模块逐项一致。Windows 回读新镜像 SHA-256 为 `8599656075fa02195e7de7e738a6dcc126c07df455718be85f9e29fa1034d224`。ARM64 QEMU 通过普通用户启动、错误系统标记拒绝、六盘内容校验、温重启回读 INFO 和阻塞栈。QEMU 使用通用虚拟设备，真机仍需核对 `0x1c00` 转换故障、桌面登录和关机恢复。[试验构建入口](../scripts/build.sh) · [合并候选](../build/rpmh-field-20261207/hung-task-mdss-artifacts/boot-rpmh-ram.img) · [QEMU 回归](../build/rpmh-field-20261207/hung-task-mdss-qemu-summary.log)
+显示交接补丁已接入 `SALAMI_RPMH_TRIAL=1` 构建入口，并在试验构建的来源清单中记录补丁摘要。合并候选 `rpmh-ram-20261207T124932Z` 在取证版上加入 SM8550 MDSS 的启动交接修复。两版的内核配置、模块符号版本、设备树、UFS 布局及 1,442 个驱动模块逐项一致。Windows 回读新镜像 SHA-256 为 `8599656075fa02195e7de7e738a6dcc126c07df455718be85f9e29fa1034d224`。ARM64 QEMU 通过普通用户启动、错误系统标记拒绝、六盘内容校验、温重启回读 INFO 和阻塞栈。QEMU 使用通用虚拟设备，真机仍需核对 `0x1c00` 转换故障、桌面登录和关机恢复。[试验构建入口](../scripts/build.sh) · 合并候选（原档路径 `build/rpmh-field-20261207/hung-task-mdss-artifacts/boot-rpmh-ram.img`） · [QEMU 回归](../build/rpmh-field-20261207/hung-task-mdss-qemu-summary.log)
 
 #### 12 月 7 日 GNOME 会话退出等待复现
 
@@ -1318,7 +1371,7 @@ ARM64 QEMU 用户态夹具运行从基线和候选驱动提取的实际 C 函数
 
 23:08 在 ARM64 QEMU 启动真实 Ubuntu 26.04.1 的 `systemd 259.9-0ubuntu0.1`、logind、D-Bus 和 `user@1000.service`。使用发行版的 `graphical-session-pre.target`，在无显示器的试验镜像内移除依赖图形环境的应用，将其中一个服务的退出延迟设为 5 秒。会话领导进程收到结束信号后，两版都进入等待。原版 worker 在目标已经 `inactive` 后再等 2 秒依然存活，修正版收到状态变更通知并以 0 退出。虚拟机随后正常关机。两份准备好的真机镜像都使用同一份已校验修正版。这项验证覆盖真实 systemd 的用户会话退出路径，仍待手机桌面和整机关机复测。[真实 systemd 串口记录](../build/rpmh-field-20261207/gnome-session-real-systemd-qemu-graph.txt) · [对照结果](../build/rpmh-field-20261207/gnome-session-real-systemd-graph-summary.txt) · [systemd 信号订阅文档](https://freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html)
 
-临时镜像 `rpmh-ram-20261207T131056Z` 复用显示交接和关机取证版的内核，将修正版会话程序装入 RAM 上层。初始根已写保护并以 `ro,noload` 挂载后，先核对内置构建和原会话程序摘要，再启用上层。真机当前内置系统的两项只读回读与预期匹配。本次 Windows 回读镜像 SHA-256 为 `50046b7b2f3e8d3560646bd3690f600cf449ad6d572d731a1ad5907e206f74a4`。ARM64 QEMU 验证了原程序留在只读下层、修正版可由登录界面和普通用户访问、温重启后读回 INFO 和阻塞栈。错误系统标记和错误程序摘要各触发一次拒绝，三轮六个模拟盘内容校验均通过。真机仍待临时启动、实际退出桌面和重启回测。[镜像](../build/rpmh-field-20261207/hung-task-session-artifacts/boot-rpmh-ram.img) · [真机只读预检](../build/rpmh-field-20261207/session-image-stock-preflight.txt) · [QEMU 校验](../build/rpmh-field-20261207/hung-task-session-qemu-summary.log)
+临时镜像 `rpmh-ram-20261207T131056Z` 复用显示交接和关机取证版的内核，将修正版会话程序装入 RAM 上层。初始根已写保护并以 `ro,noload` 挂载后，先核对内置构建和原会话程序摘要，再启用上层。真机当前内置系统的两项只读回读与预期匹配。本次 Windows 回读镜像 SHA-256 为 `50046b7b2f3e8d3560646bd3690f600cf449ad6d572d731a1ad5907e206f74a4`。ARM64 QEMU 验证了原程序留在只读下层、修正版可由登录界面和普通用户访问、温重启后读回 INFO 和阻塞栈。错误系统标记和错误程序摘要各触发一次拒绝，三轮六个模拟盘内容校验均通过。真机仍待临时启动、实际退出桌面和重启回测。镜像（原档路径 `build/rpmh-field-20261207/hung-task-session-artifacts/boot-rpmh-ram.img`） · [真机只读预检](../build/rpmh-field-20261207/session-image-stock-preflight.txt) · [QEMU 校验](../build/rpmh-field-20261207/hung-task-session-qemu-summary.log)
 
 #### 12 月 7 日真机再次复现 RPMh 假死
 
@@ -1332,7 +1385,7 @@ ARM64 QEMU 用户态夹具运行从基线和候选驱动提取的实际 C 函数
 
 实机等待时，三个活动槽只有软件位 `0` 置位，RSC 中断有效状态与 GIC 待处理位均为 0。驱动完成处理先发出清除命令使能和确认旧中断的 MMIO 写入，随后立即将槽交还给提交者。若旧写入仍在传输，后续请求完成后可能被迟到的确认清掉。试验补丁在释放槽软件占用前读取 RSC 中断状态寄存器，使旧清除操作和借用唤醒槽时的中断屏蔽先到达控制器。ARM64 夹具提取实际完成函数，模拟旧 CPU 写入延迟和另一 CPU 复用槽。主动写、主动读与借用唤醒槽三种路径中，旧版丢失下一次完成中断，读回后保留完成中断和其他槽的中断。真机这次丢中断的具体原因仍需对照。[ARM64 模型](../build/rpmh-field-20261207/rpmh-irq-drain-arm64.log) · [试验补丁](../patches/salami-rpmh-irq-drain.patch) · [内核 I/O 排序文档](https://docs.kernel.org/driver-api/io_ordering.html)
 
-`rpmh-ram-20261207T140355Z` 在上次真机镜像上加入完成中断读回。编译产物中，MMIO 读取和读屏障位于清软件占用位前。内核配置、设备树、UFS 布局、GNOME 修正版和 1,442 个驱动模块与上一版一致。镜像通过 AVB 核对，Windows 回读 SHA-256 为 `4a6315533aa4b7522a51c76a3669d6fb6510173d2ea43d04bb68a51026ec71d1`。ARM64 QEMU 三轮通过正向启动、拒绝不匹配系统和拒绝不匹配会话程序，三轮的六盘内容均一致。温重启回读阻塞栈及 INFO 记录通过。通用虚拟机不模拟 SM8550 的 RPMh 控制器，新镜像仍待真机复测。[镜像](../build/rpmh-field-20261207/rpmh-irq-drain-artifacts/boot-rpmh-ram.img) · [指令核对](../build/rpmh-field-20261207/rpmh-irq-drain-objdump.txt) · [模块对照](../build/rpmh-field-20261207/rpmh-irq-drain-module-compare.txt) · [QEMU 回归](../build/rpmh-field-20261207/rpmh-irq-drain-qemu-summary.log)
+`rpmh-ram-20261207T140355Z` 在上次真机镜像上加入完成中断读回。编译产物中，MMIO 读取和读屏障位于清软件占用位前。内核配置、设备树、UFS 布局、GNOME 修正版和 1,442 个驱动模块与上一版一致。镜像通过 AVB 核对，Windows 回读 SHA-256 为 `4a6315533aa4b7522a51c76a3669d6fb6510173d2ea43d04bb68a51026ec71d1`。ARM64 QEMU 三轮通过正向启动、拒绝不匹配系统和拒绝不匹配会话程序，三轮的六盘内容均一致。温重启回读阻塞栈及 INFO 记录通过。通用虚拟机不模拟 SM8550 的 RPMh 控制器，新镜像仍待真机复测。镜像（原档路径 `build/rpmh-field-20261207/rpmh-irq-drain-artifacts/boot-rpmh-ram.img`） · [指令核对](../build/rpmh-field-20261207/rpmh-irq-drain-objdump.txt) · [模块对照](../build/rpmh-field-20261207/rpmh-irq-drain-module-compare.txt) · [QEMU 回归](../build/rpmh-field-20261207/rpmh-irq-drain-qemu-summary.log)
 
 #### 12 月 7 日完成中断读回补丁真机试验
 
@@ -1621,11 +1674,11 @@ WMS 客户端回读为主卡，短信中心地址存在。就绪查询 `0x005c` 
 
 安装版 Chatty 未设置短信代理的 D-Bus 等待时间，GLib 默认约 25 秒。ModemManager 1.25.95 为每段 QMI 短信发送设置了五分钟时限。候选补丁让 Chatty 等待守护进程返回发送结果。在独立 D-Bus 的同一 27 秒模拟应答中，默认代理在 25 秒超时，候选设置接收到应答。观察器在独立 D-Bus 用例中也验证了守护进程连接中断时将结果标为未定。[修正候选](../build/sms-20261205/chatty-mm-wait-on-modem.patch) · [隔离 D-Bus 对照](../build/sms-20261205/dbus-sms-timeout-check.txt) · [观察器回归](../build/sms-20261205/watch-sms-owner-fixture.txt) · [GLib 超时实现](https://github.com/GNOME/glib/blob/main/gio/gdbusconnection.c) · [GIO 超时参数](https://docs.gtk.org/gio/method.DBusConnection.call.html)
 
-23:10 只读复查，同一真机的本地桌面会话处于活跃、锁屏状态。非交互式 Polkit 查询确认安装版 Chatty 持有 `org.freedesktop.ModemManager1.Messaging` 权限，USB SSH 普通进程则被拒绝。此次查询复用已登录的会话，未输入密码，也未发送短信。手机仍在中国电信 LTE 注册。[权限复查](../build/sms-20261205/passwordless-messaging-check.txt)
+23:10 只读复查，同一真机的本地桌面会话处于活跃、锁屏状态。非交互式 Polkit 查询确认安装版 Chatty 持有 `org.freedesktop.ModemManager1.Messaging` 权限，USB SSH 普通进程则被拒绝。此次查询复用已登录的会话，未输入密码，也未发送短信。手机仍在中国电信 LTE 注册。权限复查（原档路径 `build/sms-20261205/passwordless-messaging-check.txt`）
 
-通过 Ubuntu 26.04 ARM64 构建环境产出 `chatty_0.8.9-2+salami1_arm64.deb`。包内 AArch64 程序经反汇编确认会在 `mm_sms_send` 前设置代理等待时间，并在 QEMU、Xvfb 和独立 D-Bus 下通过 `--version` 检查。本次构建跳过上游完整测试套件。包内程序与暂存到真机用户内存目录的程序逐字节一致，真机上运行 `--version` 返回 `0.8.9`，蜂窝 HTTPS 返回 204。23:11 尝试检查候选的桌面入口时，当前安装版窗口未出现在无障碍接口中，候选程序未接管会话。未在真机安装软件包，候选的界面发送及双向送达仍待验收。[软件包](../build/sms-20261205/chatty-timeout-arm64.4EiQ9BU9/chatty_0.8.9-2+salami1_arm64.deb) · [SHA-256 清单](../build/sms-20261205/chatty-timeout-arm64.4EiQ9BU9/SHA256SUMS) · [软件包验证](../build/sms-20261205/chatty-timeout-arm64.4EiQ9BU9/candidate-verification.log) · [真机版本检查](../build/sms-20261205/chatty-timeout-arm64.4EiQ9BU9/runtime-preview-phone.txt) · [桌面检查](../build/sms-20261205/chatty-timeout-arm64.4EiQ9BU9/runtime-preview-desktop.txt)
+通过 Ubuntu 26.04 ARM64 构建环境产出 `chatty_0.8.9-2+salami1_arm64.deb`。包内 AArch64 程序经反汇编确认会在 `mm_sms_send` 前设置代理等待时间，并在 QEMU、Xvfb 和独立 D-Bus 下通过 `--version` 检查。本次构建跳过上游完整测试套件。包内程序与暂存到真机用户内存目录的程序逐字节一致，真机上运行 `--version` 返回 `0.8.9`，蜂窝 HTTPS 返回 204。23:11 尝试检查候选的桌面入口时，当前安装版窗口未出现在无障碍接口中，候选程序未接管会话。未在真机安装软件包，候选的界面发送及双向送达仍待验收。软件包（原档路径 `build/sms-20261205/chatty-timeout-arm64.4EiQ9BU9/chatty_0.8.9-2+salami1_arm64.deb`） · [SHA-256 清单](../build/sms-20261205/chatty-timeout-arm64.4EiQ9BU9/SHA256SUMS) · [软件包验证](../build/sms-20261205/chatty-timeout-arm64.4EiQ9BU9/candidate-verification.log) · [真机版本检查](../build/sms-20261205/chatty-timeout-arm64.4EiQ9BU9/runtime-preview-phone.txt) · [桌面检查](../build/sms-20261205/chatty-timeout-arm64.4EiQ9BU9/runtime-preview-desktop.txt)
 
-23:18 用普通 USB SSH 会话只读复查，电信 LTE 已注册，`ctnet` 承载仍在 `qmapmux0.0` 上。短信中心地址存在，WMS 服务仍报告 3GPP 就绪，短信传输层和网络注册查询仍均返回 QMI 52 `DeviceNotReady`。[短信传输复查](../build/sms-20261205/passwordless-transport-check.txt)
+23:18 用普通 USB SSH 会话只读复查，电信 LTE 已注册，`ctnet` 承载仍在 `qmapmux0.0` 上。短信中心地址存在，WMS 服务仍报告 3GPP 就绪，短信传输层和网络注册查询仍均返回 QMI 52 `DeviceNotReady`。短信传输复查（原档路径 `build/sms-20261205/passwordless-transport-check.txt`）
 
 基于 Ubuntu 的同版本 ModemManager `1.25.95` 构建了 ARM64 WMS 诊断候选。默认关闭，支持 `inspect` 只读和 `set-primary` 对照两种模式。诊断复用 ModemManager 已分配的 QRTR WMS 客户端，先读取 `0x0048` 和 `0x004a`。对照模式再发送 `0x0045` 的主客户端标志并重新读取两项状态。QEMU 的四个合成应答用例确认默认不发诊断命令、只读模式不发送设置请求，以及设置成功和被拒绝时均能继续取证。QEMU 验证包含实际 libqmi 编码、同一客户端 ID 和逐次分配的事务号。真机基带对这项设置的应答仍未测到。[候选补丁](../build/sms-20261205/modemmanager-sms-wms.mH2Y4NXw/modemmanager-wms-primary-trial.patch) · [ARM64 构建](../build/sms-20261205/modemmanager-sms-wms.mH2Y4NXw/build.log) · [QEMU 对照](../build/sms-20261205/modemmanager-sms-wms.mH2Y4NXw/wire-test.log) · [libqmi 1.38.0 QRTR 客户端分发](https://github.com/linux-mobile-broadband/libqmi/blob/1.38.0/src/libqmi-glib/qmi-endpoint-qrtr.c#L491-L515)
 

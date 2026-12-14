@@ -1,5 +1,9 @@
 # COS15 蜂窝数据、通话与短信
 
+12 月 14 日下午，[普通号码四次复测](voice-2026-12-14.md)均在约 18 秒返回 149，电信短号曾接通。HTTP 跳至[电信充值页面](voice-2026-12-14.md#电信联网跳转的实机截图)，蜂窝外网 HTTPS 检查超时。仅凭页面、回铃和结束码无法判定账户状态或拒绝方。IMS 注册、通话接通、双向声音和互联网访问需分别验收。
+
+12 月 14 日 11:42，内置 ModemManager 更新为 [1.25.95-1ubuntu1+salami3](gnss.md)。该版保留 `+salami1` 蜂窝重连修复，加入按需卫星定位，未合入短信试验。安装后已复核蜂窝连接和 IMS 注册。下文的三轮 LTE 重连测试对应 `+salami1`。
+
 12 月 14 日已在内置系统安装 [ModemManager 蜂窝重连崩溃修复包](phb110-cellular-reconnect-2026-12-14.md)。连续三轮 LTE 断开再连接，进程未退出。安装前后经蜂窝接口的 HTTP 都重定向至电信门户，HTTPS 超时。12 月 11 日的短信合并试验包未部署。
 
 此流程沿用国行 PHB110 的 `PHB110_15.0.0.831(CN01)` 原厂基带和当前内置 Ubuntu。12 月 5 日的安装配置曾通过实体 SIM、LTE 上网、WWAN 重连和基带单独重启验收。当前仍需做整机冷启动的蜂窝回归和 5G 实际数据验收。[真机结果](validation.md#12-月-5-日内刷-ubuntu-蜂窝数据复验)
@@ -84,7 +88,9 @@ cat /proc/asound/pcm
 
 ### 短信独立验收
 
-首台 PHB110 的电信主卡已报告 3GPP 短信服务就绪，并提供短信中心地址。基带的传输层和网络注册查询均返回 `DeviceNotReady`，IMS 仍未注册。后续按机主要求，只向运营商官方短信短号做查询测试。中国移动短信营业厅是 `10086`，官网面向中国移动客户说明服务。当前电信 SIM 的跨网短号回复待验证。电信官网另列 `10001` 的只读话费查询指令，可用于本运营商对照。记录 Chatty 发出及收到的状态、回复显示和 LTE 复验结果，保留脱敏记录。[短信实机记录](validation.md#12-月-5-日短信专项) · [中国移动短信营业厅](https://www.10086.cn/support/service/channel/sms/index.html) · [中国电信短信查询](https://m.gd.189.cn/gd/sms/)
+[12 月 14 日并行验证](sms-2026-12-14.md)记录了 GPS 开启期间的短信服务状态、一次实机提交、SIM 卡与基带的短信中心对照及收件确认回归。重启 ModemManager 后，LTE 已连接时 IMS 仍可能正在注册，实发前分别核对 IMS、短信域和 WMS。
+
+12 月 5 日，首台 PHB110 的电信主卡已报告 3GPP 短信服务就绪，并提供短信中心地址。基带的传输层和网络注册查询均返回 `DeviceNotReady`，IMS 仍未注册。后续按机主要求，只向运营商官方短信短号做查询测试。中国移动短信营业厅是 `10086`，官网面向中国移动客户说明服务。当前电信 SIM 的跨网短号回复待验证。电信官网另列 `10001` 的只读话费查询指令，可用于本运营商对照。记录 Chatty 发出及收到的状态、回复显示和 LTE 复验结果，保留脱敏记录。[短信实机记录](validation.md#12-月-5-日短信专项) · [中国移动短信营业厅](https://www.10086.cn/support/service/channel/sms/index.html) · [中国电信短信查询](https://m.gd.189.cn/gd/sms/)
 
 实发时可通过 USB SSH 把本机的 `scripts/watch-sms.py` 传给手机的 `python3 - --timeout 180`。观察器记录新短信的方向、发送或接收状态、PDU 类型和送达回执状态。ModemManager 的 `sent` 表示本机提交成功，对端送达由测试对端确认。网络送达回执和普通回信可通过 PDU 类型区分。[ModemManager 短信对象](https://www.freedesktop.org/software/ModemManager/api/latest/gdbus-org.freedesktop.ModemManager1.Sms.html)
 
@@ -147,5 +153,7 @@ cat /proc/asound/pcm
 [原厂提取工具](../scripts/extract-stock-modem.py)支持从本地验签 OTA 提取 `vendor` 分区。将分区解出后，可用 [WMS 编码检查器](../scripts/probes/inspect-cos15-wms-tlvs.py)核对 831 版本 `libqmiservices.so` 中的 IMS 发送和 ACK 字段。现有 [ModemManager IMS ACK](../patches/modemmanager-wms-ims-ack.patch) 和 [WMS 客户端角色对照](../patches/modemmanager-wms-primary-trial.patch)分别保存在独立补丁中。
 
 [Netlink 生命周期修补](../patches/modemmanager-netlink-lifetime.patch)用于 ModemManager 1.25.95。回归用的 [只读查询程序](../scripts/probes/test-mm-netlink-lifetime-smoke.c)与候选构建中的 Netlink 对象链接，在 ARM64 仿真和实机之间核对普通链路查询结果。[手机本地采集](../scripts/watch-salami-mm-native.sh)使用已经验签并放入 `/run` 的 GDB、同版调试符号和[堆栈记录程序](../scripts/probes/capture-mm-backtrace.py)。回放采集和基带测试的本机记录位于 `build/peripheral-goal-20261210/`。
+
+12 月 11 日续测用独立构建合并了 Netlink 与 WMS 收件 ACK 修复，另留发行版 Chatty 和 `mmcli` 的 `10001` 最小回信对照。[当前装机读数、线级回归与实机窗口](sms-2026-12-11.md)
 
 已验证的 `1.25.95-1ubuntu1-salami-netlink-lifetime` 二进制 SHA-256 为 `612d6f631a5c14b678cef6d35419dbc7b1545469cb25759c59b2be9d85e910e9`。

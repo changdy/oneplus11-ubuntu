@@ -9,6 +9,8 @@
 
 ## 实机操作与回退
 
+- 每次需要机主观察实屏时，在触发对应画面之前单独弹窗提问，说明要看什么，等机主确认在场再操作。首次开机、唤醒和重启恢复分别提醒。未目视确认的画面应单列为未确认。
+- 通过 USB NCM 连接该机时，SSH 用户为 `salami`。本机接入说明保存在不入库的 `build/local/device-access.md`。不要将密码、密钥或设备标识写进跟踪文件或测试日志。
 - 首台 PHB110 在 2026-12-05 经机主授权完成内置单系统安装，从 A 槽启动 Ubuntu，根为原厂 `userdata` 上的 ext4。默认仍用 Bootloader Fastboot 的 `fastboot boot` 临时加载新镜像。RAM 探针在内存中运行，外置完整版 Ubuntu 从单独的 USB-C/OTG 外置介质加载根文件系统。保留现有启动槽、分区表和数据，现场恢复路径见 [验证记录](docs/validation.md#这台-phb110-的回退路径)。
 - 手机内置分区仅做必要的只读探测和固件读取。内置部署、切换槽位、刷写或擦除分区、重划 GPT/`userdata`、改动 BL 锁定状态和更换底包均需本次明确授权。初始化测试盘时，先核对目标是指定的外置介质。
 - 维持外置根筛选条件。只接受 USB 总线上的 ext4 分区，GPT 分区名为 `salami_phosh_usb`，先用 `ro,noload` 核对 `/etc/salami-phosh-release` 和 `/sbin/init`，再切换外置根；同名内置分区应被跳过。
@@ -16,6 +18,8 @@
 - RAM 诊断环境的 180 秒计时从 initramfs 运行时开始。若早期卡死，需现场按键恢复。完整 Ubuntu 在 `switch_root` 后自行处理关机和重启。试验收尾时卸载外置盘或关机拔盘，必要时从 Fastboot 正常重启并核对当前槽中的系统完成开机。现机恢复 ColorOS 另需恢复原厂 `boot_a` 并格式化 `userdata`，此操作需重新确认范围和授权。
 
 ## 参考和构建入口
+
+- 直接从 Git 根目录工作。Windows 与 WSL 指向同一份检出，源码、档案和本机 `build/` 同级。用 `git rev-parse --show-toplevel` 确认位置。版本、恢复材料和试验分支见[项目档案](docs/archive.md)。不要把本地日志、迁移包、WSL 磁盘或第三方源码副本整目录加入 Git。
 
 | 路径 | 使用方式 |
 | --- | --- |
@@ -31,8 +35,8 @@
 
 ## 迁移顺序与验收
 
-1. 从 [当前进度](docs/status.md) 和 [验证记录](docs/validation.md) 接续。已验证 COS15 ADSP、OTG 供电、外置 Phosh 及当时恢复原槽 Android，也已验证现机内置启动、内屏 GPU、音频录放、蓝牙扫描和熄屏 Wi-Fi。外置、内置与模拟结果各自引用对应记录。
-2. 优先接续 [蜂窝数据](docs/cellular.md) 的 5G 实测，保留当前 COS15 原厂固件和可用 4G。用 ModemManager、QMI 和蜂窝绑定 HTTPS 同时确认承载和流量。SIM 识别、LTE 数据和断线重连已经实测。
+1. 从[当前进度](docs/status.md)和[验证记录](docs/validation.md)接续。12 月 14 日光感临时启动结束后，[返回内置系统时连接异常](docs/ambient-light.md#回到内置系统时连接异常)。下次实机工作先确认启动身份、实际可用性和上一轮日志。保留 12 月 13 日内置回退组，F1.1 + USB 合并版尚待真机验收。
+2. 蜂窝实测先核查[当前 LTE 外网和通话问题](docs/cellular.md)，保留 COS15 原厂固件和 4G 回落能力。5G 验收用 ModemManager、QMI 和蜂窝绑定 HTTPS 同时确认承载和流量。按实际镜像、软件包和试验环境分别记录结果。
 3. 正式交付需在实际交付镜像逐项验证内屏、触控、软键盘、GPU 加速、Wi-Fi、蓝牙、音频、充电、休眠唤醒和蜂窝数据，并跑通内核更新和已知可用镜像的回滚。摄像头、屏下指纹和蜂窝通话留作后续，用户可调整验收优先级。
 4. 每轮先做可执行的构建校验和相关 QEMU 回归，再做真机测试。Phosh 外置根回归使用 [scripts/verify-phosh.sh](scripts/verify-phosh.sh)。更新验证记录时注明设备与底包、构建编号、测试入口、实际观测、日志及待验证项。参考项目结果、QEMU 结果和真机结果分别标明。
 
