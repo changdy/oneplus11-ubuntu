@@ -356,6 +356,10 @@ if [[ $profile == phosh ]]; then
     # After switching root, the GPU firmware importer mounts Android vendor read-only.
     "$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" \
         --module EROFS_FS --enable BT_LE --module SND_SOC_TFA987X
+    docker_config=$project/config/docker-netfilter.config
+    KCONFIG_CONFIG="$stage/kernel/kernel.config" \
+        "$work/kernel/scripts/kconfig/merge_config.sh" -m -O "$stage/kernel" \
+        "$stage/kernel/kernel.config" "$docker_config"
     # The reference build copies the staged DTS into the kernel tree.
     git -C "$stage" apply "$project/patches/phosh-torch-name.patch"
 fi
@@ -472,6 +476,13 @@ if [[ $profile == probe ]]; then
 else
     test -s "$kernel_deb"
     [[ $(dpkg-deb -f "$kernel_deb" Version) == "$kernel_package_version" ]]
+    while IFS= read -r config; do
+        [[ $config == CONFIG_*=* ]] || continue
+        if ! grep -Fxq "$config" "$work/kernel-package/kernel.config"; then
+            echo "Missing Docker bridge kernel setting: $config" >&2
+            exit 1
+        fi
+    done < "$docker_config"
     if ! grep -Fxq 'CONFIG_BT_LE=y' "$work/kernel-package/kernel.config"; then
         echo 'Missing Bluetooth Low Energy support in the Phosh kernel.' >&2
         exit 1
