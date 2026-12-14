@@ -1,18 +1,18 @@
 # 一加 11 重启假死与五项硬件试验
 
-> 试验源码见[本地存档分支](archive.md#本地试验分支) `archive/phb110-lab-20261214`。文中试验命令按该分支的文件执行。
+> 试验源码见[试验分支](archive.md#试验分支与恢复工作树) `archive/phb110-lab-20261214`。文中试验命令按该分支的文件执行。
 
 2026 年 12 月 12 日，北京时间，PHB110。**最早能定位到一次故障，尚不能定位到一次引入故障的修改。** 12 月 11 日 13:02 临时启动 NAT 镜像，镜像发出了亮屏命令，网络测试通过。13:05 自动重启回内置 #4，启动标识 `5bddc079`，开机第 56.800 秒视频探测超时。随后根盘日志写入也受阻。[电脑端时序](../build/coordination-20261211/nat-field-live-20261211/observer.log) · [第一条警告和调用栈](../build/coordination-20261211/nat-field-live-20261211/relay-collect.log#L376) · [未完成的 MM1 请求](../build/coordination-20261211/nat-field-live-20261211/relay-collect.log#L685)
 
 ## 反重力当时怎么定位
 
-1. 12 月 10 日先提高早期 USB 和 SSH 的可用性，再换 IPA 模块。前两轮能登录，第三轮在 55.262 秒复现。电脑在重启前就启动内核日志接收，分别记录 USB 断开、重新枚举、新启动标识、SSH 和存储状态。即使 SSH 登录不了，也能看到内核卡在哪一步。它还间隔 0.4 秒两次检查阻塞线程，避免把短暂等一帧算作假死。[原报告](../build/antigravity-monitor-20261210/REPORT.md) · [监测脚本](../build/antigravity-monitor-20261210/monitor.py) · [第三轮时间线](../build/antigravity-monitor-20261210/round3-soak/observer.log)
+1. 12 月 10 日先提高早期 USB 和 SSH 的可用性，再换 IPA 模块。前两轮能登录，第三轮在 55.262 秒复现。电脑在重启前就启动内核日志接收，分别记录 USB 断开、重新枚举、新启动标识、SSH 和存储状态。即使 SSH 登录不了，也能看到内核卡在哪一步。它还间隔 0.4 秒两次检查阻塞线程，避免把短暂等一帧算作假死。[原报告](../build/antigravity-monitor-20261210/REPORT.md) · [监测脚本](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/antigravity-monitor-20261210/monitor.py) · [第三轮时间线](../build/antigravity-monitor-20261210/round3-soak/observer.log)
 2. 在临时系统对比显示时钟配置。第一版能进 SSH，仍有 DSI 发包和刷新超时。把显示和 GPU 时钟驱动保留为模块后，这组错误消失。内置 #4、NAT、两份通话镜像、D 和 Docker 对照版都仍用模块。现有证据不支持这次又把它们改成内建。[第一版日志](../build/antigravity-monitor-20261210/ram-trial-live-1/trial-dmesg.log) · [内核配置差异](../build/regression-20261212/feature-audit/kernel-delta.tsv)
 3. #4 安装后的三轮重启和后续长测的四轮重启都有独立启动标识，七份启动日志均有亮屏命令，未检出 RPMh 超时和 SMMU 地址转换错误。长测后来遇到电脑意外重启，不能把整个计划的五小时计作通过。另一次刷写造成的启动槽属性变化也已在当时修复。本次六盘分区表和启动分区通过校验，未动分区。[七轮结果](../build/regression-20261212/feature-audit/antigravity.tsv) · [中断与恢复](../build/antigravity-monitor-20261210/soak-5h-20261210/state.json) · [当前摘要](../build/regression-20261212/feature-audit/identity.log)
 
 ## 对上了哪些，哪些仍有差异
 
-用[离线重算程序](../build/regression-20261212/feature-audit/replay.py)按启动标识和内核消息序号去重。对每次启动取第一次 RPMh 警告的调用栈，并独立读取命令槽。下表的 13 次取自[逐条记录](../build/regression-20261212/feature-audit/cases.tsv)里有 MM0 或 MM1 未完成快照的启动。没有记录到内核身份的标志页停留单列为未知。样本经过筛选，不用于估算发生概率。
+用[离线重算程序](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/regression-20261212/feature-audit/replay.py)按启动标识和内核消息序号去重。对每次启动取第一次 RPMh 警告的调用栈，并独立读取命令槽。下表的 13 次取自[逐条记录](../build/regression-20261212/feature-audit/cases.tsv)里有 MM0 或 MM1 未完成快照的启动。没有记录到内核身份的标志页停留单列为未知。样本经过筛选，不用于估算发生概率。
 
 | 范围 | 直接观测 | 能解释的现象 |
 | --- | --- | --- |
@@ -20,7 +20,7 @@
 | 本轮 5 次显示 MM0 | 其中 4 次与旧调用点完全一致，包括[通话和 IMS 试机返回](../build/coordination-20261211/voice-ims-field-live-20261211-201953/relay-collect.log#L365)。另一次是修过错误处理的 [C 版](../build/regression-20261212/mm-pair-c-live/critical.log)，MM0 仍缺回执，但 SSH 和读盘可用。 | 显示模块影响超时后的后果。尚不能据此认定它导致第一笔请求丢失。 |
 | 本轮 8 次视频 MM1 | 全部是 `v4l_id` 经 `iris_set_icc_bw+0xc8/0xf4` 请求带宽。包括 NAT 返回和本次[按键恢复后原版](../build/regression-20261212/watch-d-2h/kernel.log#L361)。 | 开机自动识别视频编解码器就会进入此路径，无须先打开通话或视频应用。只恢复显示模块无法覆盖这条路径。 |
 
-上述 13 份对应的转发记录里都未检出旧的 `Unhandled context fault`。另检索 12 月 5 至 10 日存档中指定类型、单文件不超过 40 MiB 的日志，在 7 日和 8 日找到了三处 MM0 同样缺回执的记录，未在此范围找到对应 MM1 记录。[检索范围](../build/regression-20261212/feature-audit/scan.py) · [三处原始行号](../build/regression-20261212/feature-audit/pre-11.tsv)
+上述 13 份对应的转发记录里都未检出旧的 `Unhandled context fault`。另检索 12 月 5 至 10 日存档中指定类型、单文件不超过 40 MiB 的日志，在 7 日和 8 日找到了三处 MM0 同样缺回执的记录，未在此范围找到对应 MM1 记录。[检索范围](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/regression-20261212/feature-audit/scan.py) · [三处原始行号](../build/regression-20261212/feature-audit/pre-11.tsv)
 
 ## Codex 在反重力之后实际修好了什么
 
@@ -35,7 +35,7 @@
 | 22:39 | 同时恢复旧显示控制器初始化和旧 SMMU 启动映射 | [熄屏前后](../build/black-screen-20261210/wqhd-stock-startup-wake-acceptance.log)都读到面板电源状态 `0x9f` 和型号 `0xa70701`。机主在该轮看到了 Ubuntu 密码页。[同轮现场确认](../build/black-screen-20261210/wqhd-stock-startup-confirmed-physical.log) |
 | 22:47 | 保留 SMMU 改动，改为首次恢复成功后在内核中持有电源引用 | [日志显示控制器 On](../build/black-screen-20261210/wqhd-late-hold-wake-negative.log)，没有读到上述两项有效回包。 |
 | 22:51 | 只恢复旧 SMMU 映射，保留反重力显示模块 | [唤醒复查](../build/black-screen-20261210/wqhd-smmu-startup-wake-negative.log)同样没取得有效回包。 |
-| 22:56 | 保留 #4 的 SMMU 交接，换成 22:39 验证过的显示模块 | [面板状态和型号](../build/black-screen-20261210/wqhd-mdss-startup-wake-acceptance.log)在熄屏前和唤醒后两次匹配。[打包脚本](../build/black-screen-20261210/build-wqhd-mdss-startup.sh)核对了 #4 的 SMMU 补丁。 |
+| 22:56 | 保留 #4 的 SMMU 交接，换成 22:39 验证过的显示模块 | [面板状态和型号](../build/black-screen-20261210/wqhd-mdss-startup-wake-acceptance.log)在熄屏前和唤醒后两次匹配。[打包脚本](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/black-screen-20261210/build-wqhd-mdss-startup.sh)核对了 #4 的 SMMU 补丁。 |
 
 **最终保留的组合。** 约 23:01 只备份并替换根盘的 `msm.ko`，保留 #4 启动镜像、原面板模块、SMMU 交接和底层 RPMh 改动。显示模块在枚举子设备前不再强制唤醒 MDSS。既有 `salami-mdss-hold` 服务等 MDSS 进入活动状态才保持供电。该服务在安装后的首次启动约第 53.71 秒完成。随后通过一次熄屏唤醒。[安装凭据](../build/black-screen-20261210/mdss-installed-module.log) · [运行版本和保活检查](../build/black-screen-20261210/mdss-installed-reboot-health.log) · [服务脚本](../build/regression-20261212/display-hold-check.log)
 
@@ -43,7 +43,7 @@
 
 ### 用已验收的组合作为本轮对照
 
-- [离线重算](../build/regression-20261212/feature-audit/check_codex.py)从五个内核包读取模块，对比了 12 日 19:01 的实机文件清单、实际加载标识、启动服务、D 版和两份对照版。内置系统仍使用 10 日晚装好的显示模块 `2042adce…` 和相同保活程序。D 的 `mdss_probe` 与当晚成功版的 205 条指令字及 27 个直接调用位置和目标均一致。D 另外改了失败处理和带宽投票，整套行为仍需实机验证。[核对输出](../build/regression-20261212/feature-audit/codex-display-check.log) · [实机标识](../build/regression-20261212/feature-audit/identity.log)
+- [离线重算](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/regression-20261212/feature-audit/check_codex.py)从五个内核包读取模块，对比了 12 日 19:01 的实机文件清单、实际加载标识、启动服务、D 版和两份对照版。内置系统仍使用 10 日晚装好的显示模块 `2042adce…` 和相同保活程序。D 的 `mdss_probe` 与当晚成功版的 205 条指令字及 27 个直接调用位置和目标均一致。D 另外改了失败处理和带宽投票，整套行为仍需实机验证。[核对输出](../build/regression-20261212/feature-audit/codex-display-check.log) · [实机标识](../build/regression-20261212/feature-audit/identity.log)
 - 反重力原包的显示模块 `020d8a4c…` 在 `mdss_probe+0x228` 另有一次提前唤醒。直接换回它会重新引入当时绕开的路径。NAT 和通话临时版采用了 10 日晚的显示初始化逻辑。[模块对照](../build/mm-module-provenance-20261212/HANDOFF.md)
 - **复用排查方法。** 先区分卡在启动标志、系统可用但面板无回包、带宽超时后根盘也不动三种现场。沿用当晚的显示顺序，一轮只改变一个条件。现在有 8 份 MM1 记录指向开机识别视频设备，优先隔离该动作。显示保活服务仅在 MDSS 已活动后介入，无法覆盖更早的探测。另有 `48def3a6` 先在 71.648 秒出现显示超时，直到 102.551 秒才记录保活成功。[服务时刻](../build/regression-20261212/display-hold-history.tsv)
 
@@ -136,7 +136,7 @@
 
 ### 首次带宽申请来自登录账户的插件扫描
 
-21:41 临时启动诊断版 `bb9cee53`，启动标识 `43a3ae3e`。与第三版相比只增加[带宽调用记录](../build/regression-20261212/iris-vote-trace.patch)。在开机前 120 秒最多记录 12 个来自 `aa00000.video-codec` 的非零请求，只为第一次输出调用栈。未改变实际申请值。第 66.194 秒，UID 100、PID 2775 的 `gst-plugin-scan` 通过 `v4l2_open → iris_open → iris_core_init → iris_vpu_power_on → iris_set_icc_bw` 进入同一带宽路径。两次请求的平均带宽参数分别是 1,000 和 15,000,000。该次有两次中断，累计活动 1,942 毫秒。此处记录的是成功启动中的申请，不能将历史 8 次 `v4l_id` 超时归给 GStreamer。[直接调用栈](../build/regression-20261212/mm-pair-d-iris-trace-live/gst-open.log) · [进程所属服务](../build/regression-20261212/mm-pair-d-iris-trace-live/gst-scope.log) · [模拟核验](../build/regression-20261212/mm-pair-d-iris-trace-qemu-v2/summary.txt)
+21:41 临时启动诊断版 `bb9cee53`，启动标识 `43a3ae3e`。与第三版相比只增加[带宽调用记录](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/regression-20261212/iris-vote-trace.patch)。在开机前 120 秒最多记录 12 个来自 `aa00000.video-codec` 的非零请求，只为第一次输出调用栈。未改变实际申请值。第 66.194 秒，UID 100、PID 2775 的 `gst-plugin-scan` 通过 `v4l2_open → iris_open → iris_core_init → iris_vpu_power_on → iris_set_icc_bw` 进入同一带宽路径。两次请求的平均带宽参数分别是 1,000 和 15,000,000。该次有两次中断，累计活动 1,942 毫秒。此处记录的是成功启动中的申请，不能将历史 8 次 `v4l_id` 超时归给 GStreamer。[直接调用栈](../build/regression-20261212/mm-pair-d-iris-trace-live/gst-open.log) · [进程所属服务](../build/regression-20261212/mm-pair-d-iris-trace-live/gst-scope.log) · [模拟核验](../build/regression-20261212/mm-pair-d-iris-trace-qemu-v2/summary.txt)
 
 电脑上的参考根中两个插件与手机摘要不同。使用从手机只读取得的 ARM64 插件、核心库和扫描器，在隔离的模拟设备上重新测试。只保留 `libgstvideo4linux2.so` 时仍尝试打开两节点，只保留 `libgstv4l2codecs.so` 时没有观察到打开。两组都保留基础和音频组件。[插件对照](../build/iris-udev-d2-20261212/gst/results.log)
 

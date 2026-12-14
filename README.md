@@ -1,6 +1,6 @@
 # OnePlus 11 Ubuntu + Phosh
 
-[项目档案与恢复材料](docs/archive.md) · [当前进度](docs/status.md) · [构建](#构建) · [验证记录](docs/validation.md)
+[项目档案与恢复材料](docs/archive.md) · [源码归档](docs/source-archive.md) · [当前进度](docs/status.md) · [构建](#构建) · [验证记录](docs/validation.md)
 
 目标设备为 Bootloader 已解锁的国行一加 11 `PHB110`（`salami`）。参考项目基于 ColorOS 16，本机使用 ColorOS 15 `PHB110_15.0.0.831(CN01)`，已实测从外置 U 盘进入 Phosh，正常关机后回到 ColorOS 原 A 槽。系统使用 Linux `7.3.5` 的 Salami 补丁栈、Ubuntu 26.04 LTS ARM64（`resolute` 及其更新仓库）、Phosh 和 Phrog 登录界面。
 

@@ -44,7 +44,7 @@
 | [4 · f7e4b75f](../build/mm-recovery-20261213/attended-1010/run4/after.log) | 53.38 秒 | 121.76 秒 | 4195 → 4196 | 185 秒 | 一次通过 |
 | [5 · 5840fc5c](../build/mm-recovery-20261213/attended-1010/run5/after.log) | 60.89 秒 | 121.82 秒 | 4162 → 4163 | 185 秒 | 一次通过 |
 
-[逐轮核对表](../build/mm-recovery-20261213/attended-1010/verified.csv)和[复核程序](../build/mm-recovery-20261213/audit-reboots.py)。每轮均收到 MM0、MM1 硬件回执，释放时零带宽掩码为 `0x2`。登录页视频硬件活动和中断均为零。显示上下电测试中 MDSS 持续活动，120 Hz 模式恢复，DSI 中断推进且 SMMU 故障中断为零。每轮最终检查均通过 64 KiB 存储直读、四个启动相关分区和六组主备 GPT 校验，无失败服务或阻塞线程。第二轮的一次备用 Wi-Fi 连接在握手时超时，同轮已通过 USB 核验，后续仅在 USB 不通时尝试备用连接。
+[逐轮核对表](../build/mm-recovery-20261213/attended-1010/verified.csv)和[复核程序](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/mm-recovery-20261213/audit-reboots.py)。每轮均收到 MM0、MM1 硬件回执，释放时零带宽掩码为 `0x2`。登录页视频硬件活动和中断均为零。显示上下电测试中 MDSS 持续活动，120 Hz 模式恢复，DSI 中断推进且 SMMU 故障中断为零。每轮最终检查均通过 64 KiB 存储直读、四个启动相关分区和六组主备 GPT 校验，无失败服务或阻塞线程。第二轮的一次备用 Wi-Fi 连接在握手时超时，同轮已通过 USB 核验，后续仅在 USB 不通时尝试备用连接。
 
 **第一轮。** [GPU 准备服务](../build/mm-recovery-20261213/attended-1010/run1/gpu.log)启动后超过 20 秒时限。[显示记录](../build/mm-recovery-20261213/attended-1010/run1/hardware.log)在第 71.11 秒有六条未找到编码器的错误，后四轮未见。确认 GPU 和 IOMMU 已绑定、Phoc 已使用渲染节点后，于第 144 秒单独运行一次准备服务，约 40 毫秒成功，登录服务 PID 仍为 1119。未更改持久超时时间。另有一处监测误报，原告警正则匹配了 `ramoops:` 的后缀，核实日志后已修正。[历次 GPU 服务记录](../build/mm-recovery-20261213/attended-1010/gpu-timeline.txt)中，昨天 D-Iris4 也有同类超时。
 
@@ -54,7 +54,7 @@
 
 ## 追加十轮临时启动
 
-12 月 13 日 10:57:15 至 11:32:49，机主要求再重启十次。以上一批第 5 轮的 `5840fc5c` 为起点，先核对上一批产物和运行中的内核，再依次执行十次正常重启至 Bootloader 和 `fastboot boot`。使用相同设备、A 槽、底包和镜像，未刷写。两组共 15 个不同的新启动标识，每轮的前后标识相接。[全部 15 轮明细](../build/mm-recovery-20261213/attended-1056/all-15.csv) · [复核程序](../build/mm-recovery-20261213/attended-1056/all-rounds.py) · [本批校验清单](../build/mm-recovery-20261213/attended-1056/SHA256SUMS)
+12 月 13 日 10:57:15 至 11:32:49，机主要求再重启十次。以上一批第 5 轮的 `5840fc5c` 为起点，先核对上一批产物和运行中的内核，再依次执行十次正常重启至 Bootloader 和 `fastboot boot`。使用相同设备、A 槽、底包和镜像，未刷写。两组共 15 个不同的新启动标识，每轮的前后标识相接。[全部 15 轮明细](../build/mm-recovery-20261213/attended-1056/all-15.csv) · [复核程序](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/mm-recovery-20261213/attended-1056/all-rounds.py) · [本批校验清单](../build/mm-recovery-20261213/attended-1056/SHA256SUMS)
 
 - 追加的十次均进入登录界面，GPU、熄屏唤醒、刷新帧和服务检查均一次通过。首次面板初始化完成时间为 51.79 至 62.60 秒，平均 57.63 秒。每轮在约 122 秒时释放启动保护，至少运行 184 秒后结束本轮检查。两路带宽请求都有回执，视频活动与中断为零，64 KiB 存储直读、四个启动相关分区和六组主备 GPT 摘要均正常。
 - 本批第 5 轮从 `d7f42138` 到 `eaf37c69`，同步完成并确认 Bootloader 参数后 SSH 提前断开，少收到远端脚本最后一行。功能检查通过后，批次停在日志核验。通过[前一启动的本机日志](../build/mm-recovery-20261213/attended-1056/run5/shutdown-evidence.log)、[USB 内核日志](../build/mm-recovery-20261213/attended-1056/run5/relay.log)和 [Fastboot 结果](../build/mm-recovery-20261213/attended-1056/run5/fastboot.log)确认正常关机和新启动，核验通过后从第 6 轮继续。这一轮只计一次。
@@ -62,6 +62,6 @@
 
 ## 构建与回退
 
-[生成器](../scripts/prepare-salami-mm-boot.py)与[交接模板](../scripts/initramfs/salami-mm-handoff.sh.in)仅支持已核对的 D 驱动和 Iris v3。对匹配的 `mm-boot` 构建，在 [userdata 构建入口](../scripts/build-userdata-boot.sh)同时设置 `SALAMI_MM_DRIVERS` 和 `SALAMI_MM_IRIS_V3`，分别指向驱动目录和已核对的服务包。禁止与旧的一次性规则选项混用。本地精确重建使用[原机封装流程](../build/mm-recovery-20261213/pack.sh)，保留 #4 的构建路径、工具链、固件和基线比对。工作树起点为 `c1c0a8f` 加本地补丁，不能只按 Git 提交还原。
+[生成器](../scripts/prepare-salami-mm-boot.py)与[交接模板](../scripts/initramfs/salami-mm-handoff.sh.in)仅支持已核对的 D 驱动和 Iris v3。对匹配的 `mm-boot` 构建，在 [userdata 构建入口](../scripts/build-userdata-boot.sh)同时设置 `SALAMI_MM_DRIVERS` 和 `SALAMI_MM_IRIS_V3`，分别指向驱动目录和已核对的服务包。禁止与旧的一次性规则选项混用。本地精确重建使用[原机封装流程](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/mm-recovery-20261213/pack.sh)，保留 #4 的构建路径、工具链、固件和基线比对。工作树起点为 `c1c0a8f` 加本地补丁，不能只按 Git 提交还原。
 
 实机试验需现场确认已保存工作、注销至登录页、无通话，保持 USB 连接。先核对设备、底包和回退镜像，进入 Bootloader 后复核已解锁、A 槽成功状态和镜像摘要。只运行一次 `fastboot boot`。内核和驱动在内存中，现有 Ubuntu 根盘仍正常读写，应用数据和日志会保留。核对本轮内核、两驱动、视频探测、屏幕触控、熄屏唤醒、120 秒释放、180 秒后的存储和服务。USB 失联时用已配对的 Wi-Fi 连接复核启动标识。任何异常停止后续重启，按[实机回退路径](validation.md#这台-phb110-的回退路径)恢复内置 #4。持续稳定性、功耗及内置部署尚待验证。

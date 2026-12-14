@@ -101,7 +101,7 @@ Linux ICC core 使用全局 `icc_bw_lock` 保护带宽聚合和同步 `provider-
 
 因此那次根盘停滞可由软件锁链解释，无需假设 UFS 和 MDSS 同时发生独立硬件故障。ext4 在强制重启后的日志恢复也更像非正常断电的后果，不是存储先坏的证据。
 
-独立互连 QEMU 夹具进一步验证：人工暂扣显示 provider 的应答时，另一个独立 provider 的存储请求也无法在放行前完成；候选在熄屏后不再重复申请显示带宽时，存储请求可以先完成。见[六组对照](../build/mdss-icc-wait-20261208/comparison.txt)和[夹具实现](../build/mdss-icc-wait-20261208/guest.sh)。
+独立互连 QEMU 夹具进一步验证：人工暂扣显示 provider 的应答时，另一个独立 provider 的存储请求也无法在放行前完成；候选在熄屏后不再重复申请显示带宽时，存储请求可以先完成。见[六组对照](../build/mdss-icc-wait-20261208/comparison.txt)和[夹具实现](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/mdss-icc-wait-20261208/guest.sh)。
 
 该夹具证明的是**跨 provider 的 ICC 全局软件锁**，没有模拟真实 RPMh、AOSS、UFS 硬件或物理面板。
 

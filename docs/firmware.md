@@ -175,7 +175,7 @@ sudo bash probe-salami-cdsp-runtime.sh cdsp-firmware --require-fastrpc -- \
     ./probe-salami-htp "$qairt_libs/libQnnHtp.so" htp
 ```
 
-设备仍由协调窗口安排临时验证。宿主 HTP 通过后，用 [Immich 验收脚本](../build/htp-diagnostic-20261211/verify-immich-htp.py)在测试容器中向 `/predict` 提交同一张脸部样图，分别核对 `buffalo_l` 检测和特征提取的 QNN 图分配、实际执行事件、检测结果和 512 维向量。离线 ARM64 容器 CPU 对照返回 HTTP 200、1 张脸和 512 维向量，两个模型各有 125 和 182 条 CPU 执行事件。现有实机结果是两个模型均分配 0 个 QNN 节点，完成的请求由 CPU 执行。[CPU 对照日志](../build/htp-diagnostic-20261211/immich-cpu-control.log)
+设备仍由协调窗口安排临时验证。宿主 HTP 通过后，用 [Immich 验收脚本](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/htp-diagnostic-20261211/verify-immich-htp.py)在测试容器中向 `/predict` 提交同一张脸部样图，分别核对 `buffalo_l` 检测和特征提取的 QNN 图分配、实际执行事件、检测结果和 512 维向量。离线 ARM64 容器 CPU 对照返回 HTTP 200、1 张脸和 512 维向量，两个模型各有 125 和 182 条 CPU 执行事件。现有实机结果是两个模型均分配 0 个 QNN 节点，完成的请求由 CPU 执行。[CPU 对照日志](../build/htp-diagnostic-20261211/immich-cpu-control.log)
 
 ### Android QAIRT 兼容性试验
 

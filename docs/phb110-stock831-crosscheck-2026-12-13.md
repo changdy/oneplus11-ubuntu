@@ -32,7 +32,7 @@
 
 [实机存档设备树](../build/black-screen-20261210/stock-831-display.dts#L9687)与 [GitHub 设备树](../build/phb110-stock831-crosscheck-20261213/op-modules/vendor/qcom/proprietary/display-devicetree/display/kalama-sde.dtsi#L217)的三项峰值参数一致，均为 2500000、0、800000 kB/s。[驱动解析](../build/phb110-stock831-crosscheck-20261213/op-modules/vendor/qcom/opensource/display-drivers/msm/sde_power_handle.c#L487)转换为字节每秒。普通启用时，显示到缓存请求 2.5 GB/s、缓存到内存请求 0.8 GB/s。主线 mdp0-mem 将两段连为一条，首次请求为 0.4 GB/s。**把整条路径直接调到 2.5 GB/s 会连带改变其他资源，不能复现原厂分段行为。**
 
-[回放程序](../build/phb110-stock831-crosscheck-20261213/verify.py)分别从原厂与主线抽取 qcom_icc_aggregate、bcm_div、bcm_aggregate 和 tcs_cmd_gen，使用各自的标签和命令宏、[实机命令表](../build/rpmh-field-20261207/stock-rpmh-command-database.txt#L71)与节点参数，交叉编译后在 QEMU ARM64 用户态运行。以下只计算普通 MM0 单独位于同组末尾、没有其他消费者和初始节点下限时的数值，不代表实际下发顺序。初始保活单独按原厂初始化标志运行。
+[回放程序](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/phb110-stock831-crosscheck-20261213/verify.py)分别从原厂与主线抽取 qcom_icc_aggregate、bcm_div、bcm_aggregate 和 tcs_cmd_gen，使用各自的标签和命令宏、[实机命令表](../build/rpmh-field-20261207/stock-rpmh-command-database.txt#L71)与节点参数，交叉编译后在 QEMU ARM64 用户态运行。以下只计算普通 MM0 单独位于同组末尾、没有其他消费者和初始节点下限时的数值，不代表实际下发顺序。初始保活单独按原厂初始化标志运行。
 
 | 模型输入 | MM0 活动命令 |
 |---|---|
@@ -50,4 +50,4 @@
 - 保留 F/F1 系列为非零对照。沿用原会话的现场要求，G 首先只验证撤回顺序。记录启动保护已结束、CN1 实际归零与批次结果、MM0 真实撤回及完成、挂起计数、首次恢复命令和确认、实屏、存储。若没有真实撤回，单列为未覆盖。G 保持控制器活跃时的开机成功不能作为结果。
 - 如果 G 仍失败，先离线比较整条路径和分段路径在相同数值下的命令分组，再单独比较峰值差异。保持其他变量一致。关注 MM0 同批的 SH0/SH1 等共享资源以及各路完成位。[旧回放](../build/phb110-mm-research-20261213/spread.log)显示分段后仍可能与 CPU 共享地址。独立 RSC、供电引用、QoS 和视频首次打开需各自验证。无需由此推断必须换底包。
 
-[71 份源文件及提交、Git 对象和 SHA-256 清单](../build/phb110-stock831-crosscheck-20261213/sources.tsv) · [核验输出](../build/phb110-stock831-crosscheck-20261213/verify.log) · [下载脚本](../build/phb110-stock831-crosscheck-20261213/fetch.py)。在 WSL 的仓库根目录执行 `(cd build/phb110-stock831-crosscheck-20261213 && python3 verify.py)` 可离线复核。需要 aarch64-linux-gnu-gcc、qemu-aarch64-static 和原始项目日志。
+[71 份源文件及提交、Git 对象和 SHA-256 清单](../build/phb110-stock831-crosscheck-20261213/sources.tsv) · [核验输出](../build/phb110-stock831-crosscheck-20261213/verify.log) · [下载脚本](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/phb110-stock831-crosscheck-20261213/fetch.py)。在 WSL 的仓库根目录执行 `(cd build/phb110-stock831-crosscheck-20261213 && python3 verify.py)` 可离线复核。需要 aarch64-linux-gnu-gcc、qemu-aarch64-static 和原始项目日志。
