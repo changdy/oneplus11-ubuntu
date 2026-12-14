@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Watch a single SSC light subscription without changing the screen or flash."""
+
+import argparse
+from datetime import datetime
+from decimal import Decimal
+import os
+import re
+import subprocess
+import sys
+import time
+
+
+LUX = re.compile(rb"Light sensor measurement: ([0-9]+(?:\.[0-9]+)?) Lux\r?\n")
+NO_SERVICE = b"Unable to initialize light sensor: SSC QMI Service not found"
+
+
+def collect(stream, emit=print, clock=time.monotonic_ns):
+    first = None
+    count = 0
+    for line in stream:
+        if line.rstrip(b"\r\n") == NO_SERVICE:
+            emit("SSC QMI service 400 is unavailable", file=sys.stderr)
+            return 2
+        match = LUX.fullmatch(line)
+        if not match:
+            continue
+        value = Decimal(match[1].decode("ascii"))
+        now = clock()
+        stamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
+        count += 1
+        if first is None:
+            first = now, value
+        elapsed = now - first[0]
+        emit(f"{stamp} +{elapsed / 1e9:.3f}s {value} lux", flush=True)
+        # Do not count a burst of queued events as separate observation times.
+        if elapsed >= 1_000_000_000 and value != first[1]:
+            emit(f"PASS {first[1]} -> {value} lux ({count} samples)", flush=True)
+            return 0
+    if not count:
+        emit("No SSC light measurements received", file=sys.stderr)
+        return 2
+    emit(f"No confirmed change in {count} samples", file=sys.stderr)
+    return 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--seconds", type=int, default=120)
+    parser.add_argument("--ssccli", default="ssccli")
+    args = parser.parse_args()
+    if not 2 <= args.seconds <= 86400:
+        parser.error("--seconds must be between 2 and 86400")
+
+    # libssc uses GLib timeouts. Bound discovery and shutdown separately.
+    cmd = ["timeout", "-k", "2", str(args.seconds + 8), "stdbuf", "-oL",
+           args.ssccli, "--sensor=light", f"--timeout={args.seconds}"]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                          env=dict(os.environ, LC_ALL="C")) as child:
+        try:
+            result = collect(child.stdout)
+            if result and child.wait() != 0:
+                return 2
+            return result
+        finally:
+            if child.poll() is None:
+                child.terminate()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

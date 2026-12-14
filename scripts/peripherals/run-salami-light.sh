@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Start the listener only on explicit request and keep one light subscription.
+set -euo pipefail
+umask 077
+export LC_ALL=C
+cd "$(dirname "$0")/.."
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+has_ssc() {
+    qrtr-lookup 400 | awk '$1 == 400 && $4 == 5 {found = 1} END {exit !found}'
+}
+
+measure() {
+    LD_LIBRARY_PATH="$PWD/bin" python3 -IB bin/check-salami-light.py \
+        --ssccli "$PWD/bin/ssccli" --seconds "$seconds"
+}
+
+mode=${1:-sample}
+seconds=${2:-120}
+if (( $# > 2 )) || [[ ! $mode =~ ^(attach|sample|stage)$ || ! $seconds =~ ^[1-9][0-9]{0,3}$ ]] ||
+    (( seconds < 2 || seconds > 3600 )); then
+    echo "Usage: $0 [sample|stage|attach] [2..3600 seconds]" >&2
+    exit 2
+fi
+if [[ $EUID != 0 || $(pwd -P) != /run/salami-als.* || $(stat -c %u:%a .) != 0:700 ||
+      $(findmnt -no FSTYPE -T .) != tmpfs ]] || ! grep -azxq oneplus,salami /proc/device-tree/compatible; then
+    echo "Expected a private PHB110 /run/salami-als.* trial directory" >&2
+    exit 2
+fi
+sha256sum --quiet -c SHA256SUMS
+if [[ $mode == sample ]] || has_ssc; then
+    measure
+    exit
+fi
+
+# Restrict the attachment experiment to the validated Ubuntu kernel and ADSP.
+sha256sum --quiet -c - <<'SHA'
+27ffc4426d6d835b1b5eefed88942f827b15e3239f1eb6652fc42dd916d14395  /sys/kernel/notes
+e8087043291a00b847b0eb681c759df7e9965494540e1b1440aff01ced209509  /lib/firmware/qcom/sm8550/oneplus/salami/adsp.mdt
+SHA
+if [[ $mode == stage ]]; then
+    python3 -IB bin/stage-salami-ssc-live.py
+    exit
+fi
+exec 9>/run/salami-als.lock
+flock -n 9
+if [[ ! -c /dev/fastrpc-adsp ]] || fuser -s /dev/fastrpc-adsp; then
+    echo "ADSP FastRPC is missing or already in use. Leaving existing clients alone." >&2
+    exit 2
+fi
+python3 -IB bin/stage-salami-ssc-live.py
+unit=${PWD##*/}-sensors
+log=$PWD/rpc.log
+systemd-run --quiet --collect --unit="$unit" \
+    -p ProtectSystem=strict -p ProtectHome=yes -p "ReadWritePaths=$PWD/live/sensors/persist" \
+    -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p UMask=0077 \
+    -p RuntimeMaxSec="$((seconds + 160))s" -p MemoryMax=96M -p LimitFSIZE=12582912 \
+    -p "StandardOutput=file:$log" -p StandardError=inherit \
+    "$PWD/bin/hexagonrpcd" -f /dev/fastrpc-adsp -d adsp -s -R "$PWD/live"
+trap 'systemctl stop "$unit" 2>/dev/null || true' EXIT
+trap 'exit 2' INT TERM HUP
+for ((i=0; i<120; ++i)); do
+    if has_ssc; then
+        measure
+        exit
+    fi
+    systemctl is-active --quiet "$unit" || break
+    sleep 1
+done
+echo "ADSP did not publish SSC service 400. See $log" >&2
+exit 2

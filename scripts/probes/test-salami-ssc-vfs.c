@@ -1,0 +1,42 @@
+/* Check the paths and metadata seen by the DSP, including duplicate names. */
+#include "hexagonfs.h"
+#include "rpcd_builder.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+
+int main(int argc, char **argv)
+{
+    struct hexagonfs_fd *fds[HEXAGONFS_MAX_FD] = {0};
+    const struct {
+        const char *path, *content;
+        time_t mtime;
+    } cases[] = {
+        {"/vendor/etc/sensors/config/qsh_ble.json", "vendor", 1750315881},
+        {"/system/vendor/etc/sensors/config/qsh_ble.json", "vendor", 1750315881},
+        {"/odm/etc/sensor/config/qsh_ble.json", "odm", 1750319091},
+        {"/vendor/etc/sensors/sns_reg_config",
+         "file=input=json.lst\nfile=config=/odm/etc/sensor/config\n", 0},
+        {"/vendor/etc/sensors/config/json.lst", "qsh_ble.json\n", 0},
+    };
+    assert(argc == 2);
+    int root = hexagonfs_open_root(fds, construct_root_dir(argv[1], "adsp"));
+    assert(root >= 0);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        struct stat st;
+        char buf[128];
+        size_t len = strlen(cases[i].content);
+        int fd = hexagonfs_openat(fds, root, root, cases[i].path);
+        assert(fd >= 0);
+        assert(!hexagonfs_fstat(fds, fd, &st));
+        assert(!cases[i].mtime || st.st_mtime == cases[i].mtime);
+        assert(hexagonfs_read(fds, fd, sizeof(buf), buf) == (ssize_t)len);
+        assert(!memcmp(buf, cases[i].content, len));
+        hexagonfs_close(fds, fd);
+    }
+    hexagonfs_close(fds, root);
+    puts("HexagonFS separate vendor and ODM paths and timestamps passed");
+    return 0;
+}

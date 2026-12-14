@@ -1,0 +1,22 @@
+--- a/hexagonrpcd/rpcd_builder.c
++++ b/hexagonrpcd/rpcd_builder.c
+@@ -169,0 +170,2 @@
++	const char *odm_suffix = "/sensors/odm-config/";
++	char *odm_cfg;
+@@ -172,0 +175,6 @@
++	odm_cfg = malloc(n_prefix + strlen(odm_suffix) + 1);
++	if (!odm_cfg)
++		return NULL;
++	strcpy(odm_cfg, prefix);
++	strcat(odm_cfg, odm_suffix);
++
+@@ -232 +240,8 @@
+-	return hfs_mkdir("/", 6,
++	return hfs_mkdir("/", 7,
++			hfs_mkdir("odm", 1,
++				hfs_mkdir("etc", 1,
++					hfs_mkdir("sensor", 1,
++						hfs_map_or_empty("config", odm_cfg)
++					)
++				)
++			),
