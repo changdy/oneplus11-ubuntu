@@ -59,17 +59,20 @@ do
 done
 ```
 
-## 本地试验分支
+## 试验分支与恢复工作树
+
+[源码归档](source-archive.md)记录 377 个原始路径与 364 个 Git 文件的对应关系，含原件校验、复核结果和取回方法。
 
 - `archive/phb110-lab-20261214` 保存定位、短信、通话路由、Iris 服务和试机打包等未验收改动。专题记录中的试验命令按此分支的源码编写。`experiments/` 保存从本机产物中筛出的研究源码和回归工具，依赖的固件、模型、编译目录和实机日志需另备。
 - `archive/phb110-mm-g-p-20261214` 保留 [G 至 P 的显示试验](phb110-f1-1-2026-12-14.md#复查后续实验)，最后提交 `0aa567b`。
 - `recovery/phb110-boot-20261210` 保留较早的独立恢复工作树，最后提交 `a138495`。
 
-查看本地试验实现无需切换主线。
+查看试验实现无需切换主线。下列命令取回两个已发布分支，恢复工作树保留在建档机。
 
 ```bash
-git branch -vv
-git diff --stat main...archive/phb110-lab-20261214
-git show archive/phb110-lab-20261214:scripts/salami-gnss.py
-git show archive/phb110-lab-20261214:experiments/README.md
+git fetch origin
+git branch -avv
+git diff --stat main...origin/archive/phb110-lab-20261214
+git show origin/archive/phb110-lab-20261214:scripts/salami-gnss.py
+git show origin/archive/phb110-lab-20261214:experiments/README.md
 ```

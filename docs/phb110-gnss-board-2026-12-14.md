@@ -1,6 +1,6 @@
 # 一加 11 北斗与 L5 的板级核查
 
-> 试验源码见[本地存档分支](archive.md#本地试验分支) `archive/phb110-lab-20261214`。文中试验命令按该分支的文件执行。
+> 试验源码见[试验分支](archive.md#试验分支与恢复工作树) `archive/phb110-lab-20261214`。文中试验命令按该分支的文件执行。
 
 2026 年 12 月 14 日，PHB110，项目 22811，底包 ColorOS 15 `PHB110_15.0.0.831(CN01)`。本轮以原厂量产镜像为准，对照公开源码与 Ubuntu 内核、设备树。**目前没有证据指向某一根漏开的 GNSS 天线使能线或电源。** 原厂有射频排线检测和额外的常开电源配置，是否影响 GNSS 仍待实测。没有在手机上改动引脚、供电、共享内存、固件、NV 或服务。
 
@@ -22,7 +22,7 @@
 
 - 用本机 OTA 证书复核 [.831 提取记录](../build/phb110-gnss-fix-20261214/board-1344/stock.log)和[模块分区记录](../build/phb110-gnss-fix-20261214/board-1344/dlkm.log)。从 `vendor_boot` 和 `dtbo` 的[镜像目录](../build/phb110-gnss-fix-20261214/board-1344/dt-list.log)选出四个 Kalama / KalamaP 基树及项目 22811 的叠加树 2、3、8。用 `fdtoverlay` [交叉合成 12 份树](../build/phb110-gnss-fix-20261214/board-1344/merge.log)来检查共同配置。具体由引导程序选中哪一个修订尚未确认。[量产镜像摘要](../build/phb110-gnss-fix-20261214/board-1344/stock-images.sha256)可供复核。
 - [公开源码](../references/oneplus11-android15/README.md)来自 .860，内核 `c462ef8f` 和模块与设备树 `02413474`。用它解释量产配置，未假设两个版本一致。
-- [本机核查脚本](../build/phb110-gnss-fix-20261214/board-1344/audit.py)通过 libfdt 解析资源引用，并对照 Ubuntu 7.3.5 内置启动镜像存档 `mm-recovery-20261213/mm1` 和 `sscboot2` 试验树。[核查结果](../build/phb110-gnss-fix-20261214/board-1344/audit.log)包含启动镜像摘要验证和追加 DTB 的逐字节比较。未将存档视作本轮在线回读。
+- [本机核查脚本](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/phb110-gnss-fix-20261214/board-1344/audit.py)通过 libfdt 解析资源引用，并对照 Ubuntu 7.3.5 内置启动镜像存档 `mm-recovery-20261213/mm1` 和 `sscboot2` 试验树。[核查结果](../build/phb110-gnss-fix-20261214/board-1344/audit.log)包含启动镜像摘要验证和追加 DTB 的逐字节比较。未将存档视作本轮在线回读。
 
 | 核查项 | 原厂与 Ubuntu 的差异 | 判断 |
 | --- | --- | --- |

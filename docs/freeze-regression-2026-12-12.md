@@ -35,7 +35,7 @@
 
 **实现和边界**　D 沿用 C 的三个 UFS 保护、RPMh 冲突检查、迟到回执重试和显示、视频模块。新增的[启动带宽补丁](../patches/salami-mm-boot-continuity.patch)只作用于已核对的 Salami APPS RSC 的活动请求。在 120 秒内，把本来要发出的零请求改成 MM0 最低值或 MM1 使能值，保留实际的非零需求和休眠、唤醒配置。到期后停止添加最低值，延迟工作在取得锁后按最新需求释放。释放失败会报错，不清空仍在用的槽。尚未测量 UFS 保护对长期功耗的影响。C 出错后还出现过带宽错误日志密集重复，D 成功启动这一轮没有覆盖该故障路径。
 
-**复现方法**　[临时打包脚本](../build/rpmh-boot-pack-20261212/mm-pair-d.sh)先逐字节重建 #4，再构建 D。D 的 GNU Build ID 为 `ecdd41870ba03368ead185e792968e727e9e3c14`，启动镜像 SHA-256 为 `f93df5308f666bf1a15cb68cb4473e2ac9aea2e6bbba0fe05d31a6d156bcccec`。[运行版本核验](../build/regression-20261212/timing/check-id-d.log) · [两次正常切根、错误根及错误 GPT](../build/regression-20261212/mm-pair-d-qemu/summary.txt)
+**复现方法**　[临时打包脚本](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/rpmh-boot-pack-20261212/mm-pair-d.sh)先逐字节重建 #4，再构建 D。D 的 GNU Build ID 为 `ecdd41870ba03368ead185e792968e727e9e3c14`，启动镜像 SHA-256 为 `f93df5308f666bf1a15cb68cb4473e2ac9aea2e6bbba0fe05d31a6d156bcccec`。[运行版本核验](../build/regression-20261212/timing/check-id-d.log) · [两次正常切根、错误根及错误 GPT](../build/regression-20261212/mm-pair-d-qemu/summary.txt)
 
 常规入口 [scripts/build.sh](../scripts/build.sh) 新增可选配置 `SALAMI_RPMH_TRIAL=mm-boot`。选用它时，显示和视频驱动从源码构建，使用包含设备指针初始化修正的[诊断和重试补丁](../patches/salami-rpmh-mm-boot-retry.patch)。已对照临时版核验 probe 和 phosh 的内核参数、涉及文件和补丁反向应用，并检查原有选项保持不变。该检查没有重新制作完整发行根文件系统。用 `python3 scripts/probes/test-salami-mm-boot.py <内核源码目录>` 在 Linux 上做 ARM64 投票回归。模拟测试覆盖自动释放、真实带宽保留、超时和迟到回执。[入口检查](../build/regression-20261212/mm-pair-d-integration.log) · [回归结果](../build/regression-20261212/mm-boot-repo-test.log)
 
@@ -51,7 +51,7 @@
 
 **停用含有此缺陷的旧试验包**　`mm-pair-a`、`guard-bcm-a`、`guard-observe-a`、`mm-diag`、`iris-run-a`、`guard-bcm-nocontainer` 仅保留用于回溯。下文原有测试结果只说明各自的测试范围。
 
-**修正版 `mm-pair-b`**　[增量补丁](../build/regression-20261212/probe-fix/fix.patch) 只提前了设备指针赋值。[最终内核反汇编](../build/regression-20261212/mm-pair-b-probe.asm) 中写入发生在 `0x808f95ec`，诊断分配前读取在 `0x808f98c4`，均列低 32 位。[打包结果](../build/rpmh-boot-pack-20261212/mm-pair-b-artifacts/SHA256SUMS) 的启动镜像 SHA-256 为 `43e052099c3ebdc22240583b9ff1c13939e345996fbbe0ed29b89ca5f5ae92b1`。已通过专门的初始化路径测试、[冲突故障注入](../build/regression-20261212/mm-pair-b-rpmh.log) 及[四项切根检查](../build/regression-20261212/mm-pair-b-qemu/summary.txt)。没有把离线通过计作真机修复。
+**修正版 `mm-pair-b`**　[增量补丁](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/regression-20261212/probe-fix/fix.patch) 只提前了设备指针赋值。[最终内核反汇编](../build/regression-20261212/mm-pair-b-probe.asm) 中写入发生在 `0x808f95ec`，诊断分配前读取在 `0x808f98c4`，均列低 32 位。[打包结果](../build/rpmh-boot-pack-20261212/mm-pair-b-artifacts/SHA256SUMS) 的启动镜像 SHA-256 为 `43e052099c3ebdc22240583b9ff1c13939e345996fbbe0ed29b89ca5f5ae92b1`。已通过专门的初始化路径测试、[冲突故障注入](../build/regression-20261212/mm-pair-b-rpmh.log) 及[四项切根检查](../build/regression-20261212/mm-pair-b-qemu/summary.txt)。没有把离线通过计作真机修复。
 
 ## 现场卡死经过与回放
 
@@ -59,14 +59,14 @@
 
 - [九份槽记录](../build/regression-20261212/timing/slots.tsv) 共 45 条命令。活动槽 0 中 MC0、SH0、ACV 完成，SH1 未要求回执。唯一要求回执但未完成的命令位于第 4 项，4 次为 MM0、5 次为 MM1。另有 7 次中断控制器没有待处理中断，2 次有。因此单看中断状态并不能识别这九次共同的故障。
 - [阻塞线程](../build/regression-20261212/timing/waits.tsv) 中有 8 次能看到基带交接中断处理线程在 `icc_set_bw` 等待。该回调是在撤掉启动时的带宽请求。以 [6f10e7ba](../build/regression-20261212/mm-pair-a-live/relay-collect.log#L220) 为例，视频带宽请求先报超时，随后采样看到基带和存储线程一起等待。没有证据据此认定基带发起了第一个错误请求。空白项只表示未采到对应堆栈。
-- 用 [ARM64 用户态测试](../build/regression-20261212/replay/replay.py) 核对每一行原始记录，再把相同的地址、请求属性和完成状态交给 B 版实际的带宽锁和超时处理函数。现场没有记录请求数据字，测试用占位值区分提交和回滚。未复现硬件为何缺回执。
+- 用 [ARM64 用户态测试](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/regression-20261212/replay/replay.py) 核对每一行原始记录，再把相同的地址、请求属性和完成状态交给 B 版实际的带宽锁和超时处理函数。现场没有记录请求数据字，测试用占位值区分提交和回滚。未复现硬件为何缺回执。
 
 | 在同一份代码上回放九组样本 | 关闭冲突保护 | 开启冲突保护 |
 | --- | --- | --- |
 | 初次超时和软件回滚累计等待 | 20 秒 | 10 秒 |
 | 再串行请求同一槽内的五个地址后，累计等待 | 70 秒 | 10 秒 |
 
-表中均为模拟等待计数。九组均验证冲突返回真实错误、无关请求可通过。再单独模拟迟到的完成中断，原槽可以释放，之后手动重试的带宽申请成功。未声称真机有迟到回执，也未证明屏幕能自主恢复。[对照结果](../build/regression-20261212/replay/verify.log) · [测试条件](../build/regression-20261212/replay/samples-test.h)
+表中均为模拟等待计数。九组均验证冲突返回真实错误、无关请求可通过。再单独模拟迟到的完成中断，原槽可以释放，之后手动重试的带宽申请成功。未声称真机有迟到回执，也未证明屏幕能自主恢复。[对照结果](../build/regression-20261212/replay/verify.log) · [测试条件](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/regression-20261212/replay/samples-test.h)
 
 ## 硬件迟到回执与重新探测
 
@@ -74,15 +74,15 @@ B 版能在中断到来后释放原命令槽。不过，如果一次性扫描已
 
 **候选 C** 仅在原槽已标记为 MM0 或 MM1 超时，随后中断到来，且原批所有需要回执的项都已确认完成时，才异步通知驱动核心再检查待探测的设备。每个控制器最多安排两次，已绑定的设备不重新绑定。不会伪造硬件成功，也不处理 DRM 已注册后首次模式设置失败的情形。没有中断时仍无法靠这项改动恢复出图。
 
-在 MM0、MM1 回执分别迟到 2 秒和 20 秒的模拟中，B 仍等待外部触发，C 会重新探测并重新申请带宽。未完成的回执不会启动额外探测。测试还覆盖入队竞争、重复中断与触发上限。[ARM64 结果](../build/mm-display-boot-fix-20261212/retry/verify.log) · [独立头文件版增量](../build/mm-display-boot-fix-20261212/retry/private/fix.patch) · [重试逻辑一致性](../build/mm-display-boot-fix-20261212/retry/private/verify.log)
+在 MM0、MM1 回执分别迟到 2 秒和 20 秒的模拟中，B 仍等待外部触发，C 会重新探测并重新申请带宽。未完成的回执不会启动额外探测。测试还覆盖入队竞争、重复中断与触发上限。[ARM64 结果](../build/mm-display-boot-fix-20261212/retry/verify.log) · [独立头文件版增量](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/mm-display-boot-fix-20261212/retry/private/fix.patch) · [重试逻辑一致性](../build/mm-display-boot-fix-20261212/retry/private/verify.log)
 
-[C 版启动镜像](../build/rpmh-boot-pack-20261212/mm-pair-c-artifacts/SHA256SUMS) SHA-256 为 `b4222d1d8a68b1d66b6b143ee8f91522be0a83b76d348c256dbf6543a7c26ae6`。保留 B 的模块、内存文件系统、原设备树和模块导出符号。新增内核参数 `qcom_rpmh.salami_mm_late_probe_retry=1`。正常切根和冷启动两次均在模拟机中检查运行内核、保护开关和重试开关。错误根标识和错误备 GPT 均在写入前被拒绝。[源码比对与模拟启动](../build/regression-20261212/mm-pair-c-qemu/summary.txt) · [完整镜像脚本](../build/rpmh-boot-pack-20261212/mm-pair-c.sh)
+[C 版启动镜像](../build/rpmh-boot-pack-20261212/mm-pair-c-artifacts/SHA256SUMS) SHA-256 为 `b4222d1d8a68b1d66b6b143ee8f91522be0a83b76d348c256dbf6543a7c26ae6`。保留 B 的模块、内存文件系统、原设备树和模块导出符号。新增内核参数 `qcom_rpmh.salami_mm_late_probe_retry=1`。正常切根和冷启动两次均在模拟机中检查运行内核、保护开关和重试开关。错误根标识和错误备 GPT 均在写入前被拒绝。[源码比对与模拟启动](../build/regression-20261212/mm-pair-c-qemu/summary.txt) · [完整镜像脚本](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/rpmh-boot-pack-20261212/mm-pair-c.sh)
 
 ## 运行版本的核对方法
 
 C 的 GNU Build ID 为 `42529c3bb0271f7af48d88ea4e8f84eb1837a4f2`。核对程序会拒绝把 B 当作 C，也会拒绝重试开关关闭的 C。桌面、SSH、根盘进展、内屏和故障恢复需另外核对。
 
-使用同一条已配对连接读取运行中内核的 `/sys/kernel/notes`，对照打包镜像中的 GNU Build ID。原版为 `65d65875e032ab5a8c6211adb4a69883e70e1d97`，旧版 A 为 `4beb87d47fde57669526876f63a3db5bb6a2e36a`，B 为 `7e56a1e22c9da1a399cc9a80d2abbe32720142a7`。[只读核对程序](../build/regression-20261212/timing/live-id.py) 还核对本次与上次启动标识不同、有效命令行、模块构建标识、临时挂载和保护开关。程序在 [原版实机](../build/regression-20261212/timing/live-as-stock.log) 读回符合预期，把同一系统当作 B 时[明确拒绝](../build/regression-20261212/timing/live-as-mm-pair-b.log)。[镜像与模拟输入](../build/regression-20261212/timing/check-id.log) · [B 版两次模拟启动的运行内核记录](../build/regression-20261212/mm-pair-b-identity/summary.txt)
+使用同一条已配对连接读取运行中内核的 `/sys/kernel/notes`，对照打包镜像中的 GNU Build ID。原版为 `65d65875e032ab5a8c6211adb4a69883e70e1d97`，旧版 A 为 `4beb87d47fde57669526876f63a3db5bb6a2e36a`，B 为 `7e56a1e22c9da1a399cc9a80d2abbe32720142a7`。[只读核对程序](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/regression-20261212/timing/live-id.py) 还核对本次与上次启动标识不同、有效命令行、模块构建标识、临时挂载和保护开关。程序在 [原版实机](../build/regression-20261212/timing/live-as-stock.log) 读回符合预期，把同一系统当作 B 时[明确拒绝](../build/regression-20261212/timing/live-as-mm-pair-b.log)。[镜像与模拟输入](../build/regression-20261212/timing/check-id.log) · [B 版两次模拟启动的运行内核记录](../build/regression-20261212/mm-pair-b-identity/summary.txt)
 
 既有 USB 内核日志转发程序不依赖 SSH，可保存首次回执和超时记录。回放只保留最近 2,400 条匹配记录，连接过晚或断线重连可能丢失早期事件。现场需保留从重启前就开始的连续采集，缺记录时按未知处理。[转发验证](../build/regression-20261212/relay-audit/HANDOFF.md)
 
@@ -112,7 +112,7 @@ C 的 GNU Build ID 为 `42529c3bb0271f7af48d88ea4e8f84eb1837a4f2`。核对程序
 | 三项 UFS 保护，定时关机 | [d44e66c6](../build/coordination-20261211/ufs-runtime-guard-live-20261211-215128/relay-collect.log#L272) | 53.668 秒发出亮屏命令，后续持续运行超过 17 小时 |
 | MM 保护加三项 UFS 保护，定时关机 | [c96c317f](../build/rpmh-boot-pack-20261212/live-mm-ram-b-20261212-1524/relay-collect.log#L269) | 57.569 秒 MDSS 显示请求 MM0 超时 |
 
-五次有四次紧接着卡住。两次按键恢复 `6512b0c5`、`623c5e52` 以及两次临时版自身 `85d9dee9`、`48def3a6` 也遇到缺回执。样本少，选择和时序均不随机，不能将比例解释成故障概率，或断言临时镜像改变了硬件。更早的 `fad8baec` 有相似的外观，其 QUP2 完成位已置，与本轮 MM 未完成的快照不同。[原先的 QUP2](../build/black-screen-20261210/live-fhd-manual/return-installed-kernel.log#L577) · [重算脚本](../build/regression-20261212/compare.py)
+五次有四次紧接着卡住。两次按键恢复 `6512b0c5`、`623c5e52` 以及两次临时版自身 `85d9dee9`、`48def3a6` 也遇到缺回执。样本少，选择和时序均不随机，不能将比例解释成故障概率，或断言临时镜像改变了硬件。更早的 `fad8baec` 有相似的外观，其 QUP2 完成位已置，与本轮 MM 未完成的快照不同。[原先的 QUP2](../build/black-screen-20261210/live-fhd-manual/return-installed-kernel.log#L577) · [重算脚本](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/regression-20261212/compare.py)
 
 ## 哪些改动可能影响启动
 
@@ -120,13 +120,13 @@ C 的 GNU Build ID 为 `42529c3bb0271f7af48d88ea4e8f84eb1837a4f2`。核对程序
 - **视频驱动**　实装 Iris 在申请失败后缓存了未生效的带宽，重试时可能跳过申请。已在离线环境逐字节复现当前两个模块，单独改为成功后才缓存。ARM64 故障注入验证两条路径都要真正重试成功才启动固件。这只修复失败后的行为。[驱动补丁](../patches/salami-iris-icc-confirmed-vote.patch) · [故障注入](../build/mm-recovery-20261212/fault-injection.log) · [模块复编](../build/regression-20261212/pair-iris-a.log)
 - **启动服务**　`48def3a6` 中 `docker.socket` 在第 16.469 秒监听，containerd 和 Docker 服务的启动记录在第 95.794、114.154 秒，晚于首次超时。部分失败启动无法将日志完整写盘。现有证据不支持把所有故障归因于容器服务实际运行。早期套接字和服务依赖改变时序的可能性仍在。
 
-仅在本机准备了两份带同样保护和首次超时记录的对照镜像。两份内核源码、设备树、模块导出、内嵌启动脚本和其余配置一致。第二份仅通过单次启动参数屏蔽 `docker.socket`、`docker.service`、`containerd.service`。与实机摘要一致的 systemd 生成器已在 ARM64 模拟下核验只产生这三项屏蔽。两份均通过两次正常切根和两项拒绝错误输入的测试。两份均未在手机运行，都仍使用内置模块，未包含后续的独立模块修复。[对照验证](../build/regression-20261212/verify-control.log) · [验证脚本](../build/regression-20261212/verify-control.py)
+仅在本机准备了两份带同样保护和首次超时记录的对照镜像。两份内核源码、设备树、模块导出、内嵌启动脚本和其余配置一致。第二份仅通过单次启动参数屏蔽 `docker.socket`、`docker.service`、`containerd.service`。与实机摘要一致的 systemd 生成器已在 ARM64 模拟下核验只产生这三项屏蔽。两份均通过两次正常切根和两项拒绝错误输入的测试。两份均未在手机运行，都仍使用内置模块，未包含后续的独立模块修复。[对照验证](../build/regression-20261212/verify-control.log) · [验证脚本](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/regression-20261212/verify-control.py)
 
 ## 修复候选与对照的差别
 
 **驱动修复**　[显示启动补丁](../patches/salami-mdss-dsi-boot-fix.patch) 以夜测时的替换模块为起点。仅在 Salami 首次发布 DRM 前，带宽失败就停止启用显示时钟，回收此前投票。DSI、PHY 和 KMS 的探测路径同时检查电源状态，避免读未供电寄存器，允许后续重试。保留原成功路径、面板和 WQHD 配置。原子提交和发布后唤醒不在本次修改范围内。[显示故障注入](../build/mm-display-boot-fix-20261212/fault-injection.log) · [实施边界](../build/mm-display-boot-fix-20261212/HANDOFF.md)
 
-[独立 Iris 补丁](../patches/salami-iris-icc-confirmed-vote.patch) 只在设备接受带宽申请后才缓存，未改变默认构建。复编时先比对真机和重建的两个模块的字节摘要，再检查新模块与 #4 的依赖、内核符号和版本。[编译脚本](../build/regression-20261212/verify-modules.sh) · [仅 Iris 复编](../build/regression-20261212/pair-iris-a/SHA256SUMS) · [同时复编显示与视频](../build/regression-20261212/pair-mdss-1.log)
+[独立 Iris 补丁](../patches/salami-iris-icc-confirmed-vote.patch) 只在设备接受带宽申请后才缓存，未改变默认构建。复编时先比对真机和重建的两个模块的字节摘要，再检查新模块与 #4 的依赖、内核符号和版本。[编译脚本](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/regression-20261212/verify-modules.sh) · [仅 Iris 复编](../build/regression-20261212/pair-iris-a/SHA256SUMS) · [同时复编显示与视频](../build/regression-20261212/pair-mdss-1.log)
 
 **组合镜像 `mm-pair-a`**　启动镜像 SHA-256 为 `2d8785753fe7a449db7fe9205b524f250b2478f42a306c2c6acaf7b6f340b7ed`。沿用 `guard-bcm-a` 的 UFS 保护、RPMh 和 BCM 冲突检查、首次超时记录。正常挂载内置可写 Ubuntu，核对实装的两个模块摘要后，将修复版从内存只读挂载到对应路径。任一文件不匹配便跳过两份替换。未屏蔽容器服务，也未改变视频设备探测。没有自动关机或回退定时器，切根前仍沿用原内置引导故障兜底。临时内核加载需要现场配合，不可凭离线结果安装。
 

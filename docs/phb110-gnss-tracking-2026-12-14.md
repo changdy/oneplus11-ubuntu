@@ -1,6 +1,6 @@
 # PHB110 原位搜星对照
 
-> 试验源码见[本地存档分支](archive.md#本地试验分支) `archive/phb110-lab-20261214`。文中试验命令按该分支的文件执行。
+> 试验源码见[试验分支](archive.md#试验分支与恢复工作树) `archive/phb110-lab-20261214`。文中试验命令按该分支的文件执行。
 
 2026 年 12 月 14 日 11:53 至 12:09，北京时间。国行一加 11，PHB110 / 22811，COS15 `PHB110_15.0.0.831(CN01)` 基带，内置 Ubuntu 构建 `phb110-ubuntu-userdata-20261205T050700Z`，内核 `7.3.5-salami-phosh-adsp-rpmh-trial`，[ModemManager +salami3](gnss.md)。沿用同次启动的机型、基带文件和进程摘要核验，以及[当天 Fastboot 的 A 槽与解锁读数](../build/mm-lab-20261214/series-P2/P/fastboot.log)。手机保持原位，USB 为 `high-speed`，使用本机独立模式，未启动网络辅助会话。所有实机记录只含汇总信息。
 

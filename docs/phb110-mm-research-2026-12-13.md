@@ -102,4 +102,4 @@ do
 done
 ```
 
-[归档审计](../build/phb110-mm-research-20261213/audit.py) · [同步回放](../build/phb110-mm-research-20261213/replay.py)与[测试夹具](../build/phb110-mm-research-20261213/sync.c) · [档位与显示恢复](../build/phb110-mm-research-20261213/power.py) · [跨路径冲突](../build/phb110-mm-research-20261213/spread.py) · [前一轮逐次验证](../build/phb110-boot-review-20261213/verification.log)
+[归档审计](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/phb110-mm-research-20261213/audit.py) · [同步回放](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/phb110-mm-research-20261213/replay.py)与[测试夹具](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/phb110-mm-research-20261213/sync.c) · [档位与显示恢复](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/phb110-mm-research-20261213/power.py) · [跨路径冲突](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/phb110-mm-research-20261213/spread.py) · [前一轮逐次验证](../build/phb110-boot-review-20261213/verification.log)

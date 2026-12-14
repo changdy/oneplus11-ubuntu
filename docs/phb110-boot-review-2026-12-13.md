@@ -49,7 +49,7 @@
 
 ## 本次新增的离线对照
 
-用[复现脚本](../build/phb110-boot-review-20261213/compare-icc.py)从同一棵 7.3.5 源码提取 Iris、ICC 核心和高通提供者的实际函数，交叉编译后用 QEMU ARM64 测试。模拟一条 video-mem 路径，第一次让带宽提交返回超时 `-110`，第二次相同请求允许成功。没有模拟硬件供电、真实中断、并发或多路径聚合。详见[原始输出](../build/phb110-boot-review-20261213/verification.log)。
+用[复现脚本](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/phb110-boot-review-20261213/compare-icc.py)从同一棵 7.3.5 源码提取 Iris、ICC 核心和高通提供者的实际函数，交叉编译后用 QEMU ARM64 测试。模拟一条 video-mem 路径，第一次让带宽提交返回超时 `-110`，第二次相同请求允许成功。没有模拟硬件供电、真实中断、并发或多路径聚合。详见[原始输出](../build/phb110-boot-review-20261213/verification.log)。
 
 | 源码组合 | 第一次返回 | 失败后的 Iris 缓存 | 第二次是否重新请求 |
 | --- | --- | --- | --- |

@@ -54,7 +54,7 @@
 
 ## 建议下一位从这里接手
 
-1. **先解决诊断依赖 SSH 太晚的问题。** 现有面板采集器等配对 SSH 进入临时用户空间后才运行。建议让只读 RAM 镜像在 USB 就绪时自行启动采集，优先保留首次 MDSS 上电、Iris7 旁路和面板复位、DCS `0x0a` 收包、DPU 四类中断以及回退服务的时间点。用同一块屏、同一码流分别采一次出图成功和失败的样本。已有 DSI 主机调试能区分接收寄存器的原始值、ACK 错误包和无效响应头。`ENODATA` 本身无法作这一区分。[现场采集器](../build/panel-readback-20261208/field-read.sh) · [内核日志转发筛选](../build/freeze-20261208/stream.py) · [DPU 中断采集器](../scripts/report-salami-display-irqs.py)
+1. **先解决诊断依赖 SSH 太晚的问题。** 现有面板采集器等配对 SSH 进入临时用户空间后才运行。建议让只读 RAM 镜像在 USB 就绪时自行启动采集，优先保留首次 MDSS 上电、Iris7 旁路和面板复位、DCS `0x0a` 收包、DPU 四类中断以及回退服务的时间点。用同一块屏、同一码流分别采一次出图成功和失败的样本。已有 DSI 主机调试能区分接收寄存器的原始值、ACK 错误包和无效响应头。`ENODATA` 本身无法作这一区分。[现场采集器](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/panel-readback-20261208/field-read.sh) · [内核日志转发筛选](https://github.com/changdy/oneplus11-ubuntu/blob/ef9a4d4a93cbe0c1d95af9b8fb4f908c3d55ca44/experiments/freeze-20261208/stream.py) · [DPU 中断采集器](../scripts/report-salami-display-irqs.py)
 2. **沿已复现的日常唤醒路径比较 MM0 请求。** 采同一组成功和超时的命令数据、资源、应答位、TCS 槽状态、IRQ 和单调时钟时间戳，同时取 Phoc、UFS、GPU 的栈。MDSS 保活、互连错误传播和首次上电检查均有模拟回归，真实硬件仍需要逐项验收。比较基带影响时固定显示配置和操作顺序，两组都记录唤醒总次数及失败次数。[已试补丁及其范围](freeze-diagnosis.md) · [显示与 UFS 的互连拓扑](../build/freeze-mdss-20261208/icc-topology.txt)
 3. **验收要能从机主和电脑两端复查。** 同一轮记录机主看见登录页、滑动有可见反馈、熄屏后短按能恢复画面。电脑同步记录内核、根挂载、开机标识、USB SSH、存储响应及回退结果。在确认本机型号与 YF07 样本相符后，再单独比较 FHD 与 WQHD。USB 活性检查应绑定当时的实际 NCM 接口，分别记录 ICMP、TCP、SSH 版本行及登录后的命令结果。[试机和回退约定](../AGENTS.md) · [此前的实机与 QEMU 验证](validation.md#12-月-8-日只读试机的八分钟自动复位)
 
