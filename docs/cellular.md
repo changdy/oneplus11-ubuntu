@@ -1,5 +1,7 @@
 # COS15 蜂窝数据、通话与短信
 
+12 月 14 日已在内置系统安装 [ModemManager 蜂窝重连崩溃修复包](phb110-cellular-reconnect-2026-12-14.md)。连续三轮 LTE 断开再连接，进程未退出。安装前后经蜂窝接口的 HTTP 都重定向至电信门户，HTTPS 超时。12 月 11 日的短信合并试验包未部署。
+
 此流程沿用国行 PHB110 的 `PHB110_15.0.0.831(CN01)` 原厂基带和当前内置 Ubuntu。设备上的安装配置已通过实体 SIM、LTE 上网、WWAN 重连和基带单独重启验收。当前仍需做整机冷启动的蜂窝回归和 5G 实际数据验收。[真机结果](validation.md#12-月-5-日内刷-ubuntu-蜂窝数据复验)
 
 ## 固件和 NV 基线
@@ -52,13 +54,15 @@ sudo python3 scripts/verify-cellular.py --require-nr --wait 60
 
 Phosh 镜像使用 Ubuntu 软件源的 GNOME Calls、Chatty、callaudiod 和 `81voltd`。完成本机固件与 NV 校验后，81voltd 随 ModemManager 启动。它在 QRTR 注册服务 770，基带可通过该服务请求 IMS 数据承载。镜像覆盖发行版单元的 `PrivateNetwork=yes`，因为当前 Salami 内核只允许在初始网络命名空间创建 QRTR socket。[Ubuntu 81voltd](https://packages.ubuntu.com/en/resolute/81voltd) · [Ubuntu Chatty](https://packages.ubuntu.com/resolute/chatty)
 
-12 月 6 日，首台 PHB110 的内置 Ubuntu 在当前启动中运行 `sudo systemctl start 81voltd.service` 后回读到 IMS 已注册、语音可用。随后用原有的 ModemManager 实拨另一个手机号码并接通约 15.6 秒。相同设备之前在 IMS 未注册时，拨号返回 QMI 48。复测呼出可先在已启动的 Ubuntu 检查这组状态，免去一次 Bootloader 往返。当前这台设备的 81voltd 仍是手动启动。镜像尚未包含诊断工具时，可通过已配对的 USB SSH 运行仓库中的脚本。[内置系统实拨](validation.md#内置-ubuntu-实拨第二个号码) · [IMS 诊断脚本](../scripts/check-salami-ims.py)
+12 月 14 日，首台 PHB110 已补上 `ModemManager.service.wants/81voltd.service`，正常重启后自动注册 IMS，语音可用。[启动配置](../config/salami-81voltd.conf)先等调制解调器连续两次处于已驻网或已连接状态，间隔 2 秒。等候超过 45 秒仍交给 81voltd 处理，避免无信号时一直等待。启动后先只读检查，手动启动会影响对自动注册的判断。[实机时序与回退](phb110-volte-boot-2026-12-14.md)
+
+12 月 6 日，内置 Ubuntu 在 IMS 未注册时拨号曾返回 QMI 48，手动启动 81voltd 后拨通另一台手机约 15.6 秒。12 月 14 日在修改启动配置前，临时启动 81voltd 后拨通电信 `10000`。这两次接通均未验证双向声音。[内置系统实拨](validation.md#内置-ubuntu-实拨第二个号码) · [IMS 诊断脚本](../scripts/check-salami-ims.py)
 
 电信 `10000` 的下行语音已在临时镜像通过实测。17:40 由监听器通过 ModemManager 的 `Voice.CallAdded` 识别指定外拨，客服 2.44 秒接通，机主听清了自动播报。18:59 用正式构建的发行版 ModemManager 再拨，2.29 秒接通。随包的 `voice-audio --follow-call` 自行识别活动通话，启动 `Voice1` 播放与采集并选通右扬声器，挂机后恢复混音器。内置系统已验证拨号及对端接听，其原声卡尚未提供这两路专用通话 PCM。麦克风上行仍需对端确认。[内置系统实测](validation.md#内置-ubuntu-拨打-10000-的下行声音) · [临时镜像听音验收](validation.md#临时镜像听清电信客服播报) · [正式构建复验](validation.md#正式-phosh-构建的通话复验)
 
 ```bash
-sudo systemctl start 81voltd.service
-sudo /usr/lib/salami/check-ims --settings --pdp
+systemctl show 81voltd.service -p UnitFileState -p WantedBy -p ActiveState -p NRestarts
+sudo /usr/lib/salami/check-ims --settings
 systemctl status 81voltd.service
 mmcli -L
 cat /proc/asound/pcm
