@@ -12,11 +12,13 @@ import time
 
 
 LUX = re.compile(rb"Light sensor measurement: ([0-9]+(?:\.[0-9]+)?) Lux\r?\n")
+DIRECT = re.compile(rb"SSC light event ([1-9][0-9]{0,19}) ns ([0-9]+(?:\.[0-9]+)?) Lux\r?\n")
 NO_SERVICE = b"Unable to initialize light sensor: SSC QMI Service not found"
 
 
-def collect(stream, emit=print, clock=time.monotonic_ns):
+def collect(stream, emit=print, clock=time.monotonic_ns, *, direct=False):
     first = None
+    last_event = 0
     count = 0
     for line in stream:
         if line.startswith(b"SSC direct "):
@@ -25,18 +27,26 @@ def collect(stream, emit=print, clock=time.monotonic_ns):
         if line.rstrip(b"\r\n") == NO_SERVICE:
             emit("SSC QMI service 400 is unavailable", file=sys.stderr)
             return 2
-        match = LUX.fullmatch(line)
+        match = (DIRECT if direct else LUX).fullmatch(line)
         if not match:
             continue
-        value = Decimal(match[1].decode("ascii"))
-        now = clock()
+        if direct:
+            now = int(match[1])
+            if not last_event < now < (1 << 64):
+                continue
+            last_event = now
+            event_label = f" event_ns={now}"
+        else:
+            now = clock()
+            event_label = ""
+        value = Decimal(match[2 if direct else 1].decode("ascii"))
         stamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
         count += 1
         if first is None:
             first = now, value
         elapsed = now - first[0]
-        emit(f"{stamp} +{elapsed / 1e9:.3f}s {value} lux", flush=True)
-        # Do not count a burst of queued events as separate observation times.
+        emit(f"{stamp} +{elapsed / 1e9:.3f}s {value} lux{event_label}", flush=True)
+        # Prefer the timestamp from the channel over the arrival time in a pipe.
         if elapsed >= 1_000_000_000 and value != first[1]:
             emit(f"PASS {first[1]} -> {value} lux ({count} samples)", flush=True)
             return 0
@@ -67,7 +77,7 @@ def main():
                "-f", "/dev/fastrpc-adsp", "-d", "adsp", "-s", "-R", args.direct_root]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as child:
         try:
-            result = collect(child.stdout)
+            result = collect(child.stdout, direct=bool(args.direct_root))
             if result and child.wait() != 0:
                 return 2
             return result

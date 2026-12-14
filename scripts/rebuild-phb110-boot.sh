@@ -6,10 +6,13 @@ umask 077
 export LC_ALL=C TZ=Asia/Shanghai
 lab=none
 usb_trial=0
+ssc_trial=0
 if [[ $# == 5 && $4 == --lab && $5 =~ ^[ABCDEFG]$ ]]; then
     lab=$5
 elif [[ $# == 4 && $4 == --usb-trial ]]; then
     usb_trial=1
+elif [[ $# == 4 && $4 == --ssc-trial ]]; then
+    ssc_trial=1
 elif [[ $# == 4 && $4 == --f11-usb ]]; then
     lab=F
     usb_trial=1
@@ -17,7 +20,7 @@ elif [[ $# != 3 ]]; then
     lab=invalid
 fi
 if [[ $lab == invalid || $EUID != 0 ]]; then
-    echo 'Usage (Linux root): rebuild-phb110-boot.sh BASE AOSP_TOOLS NEW_OUTPUT [--lab A|B|C|D|E|F|G | --usb-trial | --f11-usb]' >&2
+    echo 'Usage (Linux root): rebuild-phb110-boot.sh BASE AOSP_TOOLS NEW_OUTPUT [--lab A|B|C|D|E|F|G | --usb-trial | --f11-usb | --ssc-trial]' >&2
     exit 2
 fi
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -52,8 +55,8 @@ SUMS
 )
 # Use separate private overlays: the modules were built at the original
 # absolute paths while the final Image was relinked at the userdata paths.
-unshare --mount --propagation private bash -eu -o pipefail -s -- "$work" "$base" "$repo" "$out" "$lab" "$usb_trial" <<'BUILD'
-work=$1 base=$2 repo=$3 out=$4 lab=$5 usb_trial=$6
+unshare --mount --propagation private bash -eu -o pipefail -s -- "$work" "$base" "$repo" "$out" "$lab" "$usb_trial" "$ssc_trial" <<'BUILD'
+work=$1 base=$2 repo=$3 out=$4 lab=$5 usb_trial=$6 ssc_trial=$7
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BUILD_USER=root
 KBUILD_BUILD_HOST=$(cat "$base/build-host")
 [[ $KBUILD_BUILD_HOST =~ ^[a-zA-Z0-9.-]+$ ]]
@@ -138,7 +141,24 @@ link_boot() {
     MAKEFILES="$out/weak.mk" make -C "$src" O="$obj" ARCH=arm64 LOCALVERSION= \
         -j"${JOBS:-8}" Image qcom/sm8550-oneplus-salami.dtb
     gzip -dc "$obj/usr/initramfs_inc_data" | cmp - "$cpio"
-    cmp "$base/work/kernel-build/$dtb" "$obj/$dtb"
+    if [[ $1 == ssc-trial ]]; then
+        # Only the new sleepstate entry may differ in the boot device tree.
+        dtc=$obj/scripts/dtc/dtc
+        "$dtc" -q -I dtb -O dts "$base/work/kernel-build/$dtb" > "$out/installed.dts"
+        "$dtc" -q -I dtb -O dts "$obj/$dtb" > "$out/ssc.dts"
+        python3 - "$out/installed.dts" "$out/ssc.dts" <<'PY'
+import sys
+from pathlib import Path
+old, new = (Path(path).read_bytes() for path in sys.argv[1:])
+node = (b'\n\t\tsleepstate {\n\t\t\tqcom,entry-name = "sleepstate";\n'
+        b'\t\t\t#qcom,smem-state-cells = <0x01>;\n\t\t};\n')
+adsp = new.split(b'\n\tsmp2p-adsp {\n', 1)[1].split(b'\n\t};', 1)[0] + b'\n'
+if node not in adsp or new.count(node) != 1 or new.replace(node, b'') != old:
+    sys.exit('Unexpected change outside the ADSP sleepstate entry')
+PY
+    else
+        cmp "$base/work/kernel-build/$dtb" "$obj/$dtb"
+    fi
     if [[ $1 == baseline || $lab == none ]]; then
         awk '$3 == "vmlinux"' "$base/work/kernel-build/Module.symvers" | cmp - "$obj/vmlinux.symvers"
     else
@@ -213,13 +233,22 @@ link_boot repaired
 cf08fba56d73bfd83775a9b5024257a1fdabde0c12818faf3844eca1898d2071  boot.img
 SUMS
 )
-if (( usb_trial )); then
-    # Only built-in USB code changes. Keep the verified recovery image intact.
-    usb_changes
-    link_boot usb-trial
-    cmp "$out/repaired/kernel.config" "$out/usb-trial/kernel.config"
-    [[ $(stat -c %s "$out/usb-trial/boot.img") == 201326592 ]]
-    grep -Fq 'boot: Successfully verified' "$out/usb-trial/evidence/avb.txt"
+if (( usb_trial || ssc_trial )); then
+    # Keep the verified recovery image intact. Both trials reuse its modules.
+    if (( ssc_trial )); then
+        trial=ssc-trial
+        grep -Fxq CONFIG_QCOM_SMP2P=y "$obj/.config"
+        grep -Fxq CONFIG_QCOM_Q6V5_PAS=y "$obj/.config"
+        apply salami-ssc-early-trial
+        cp "$repo/patches/salami-ssc-early-trial.patch" "$out/ssc.patch"
+    else
+        trial=usb-trial
+        usb_changes
+    fi
+    link_boot "$trial"
+    cmp "$out/repaired/kernel.config" "$out/$trial/kernel.config"
+    [[ $(stat -c %s "$out/$trial/boot.img") == 201326592 ]]
+    grep -Fq 'boot: Successfully verified' "$out/$trial/evidence/avb.txt"
     aarch64-linux-gnu-objcopy --dump-section .notes="$out/kernel.notes" "$obj/vmlinux" "$out/tmp/vmlinux-copy"
     cp "$obj/$dtb" "$out/salami.dtb"
 fi
@@ -252,4 +281,7 @@ echo "Verified installed boot_a image: $out/repaired/boot.img"
 if (( usb_trial )); then
     sha256sum usb.patch kernel.notes salami.dtb usb-trial/{kernel.config,Image,boot.img} >> SHA256SUMS
     echo "Offline PHB110 USB trial (unverified on hardware): $out/usb-trial/boot.img"
+elif (( ssc_trial )); then
+    sha256sum ssc.patch kernel.notes salami.dtb installed.dts ssc.dts ssc-trial/{kernel.config,Image,boot.img} >> SHA256SUMS
+    echo "Offline PHB110 SSC trial (unverified on hardware): $out/ssc-trial/boot.img"
 fi

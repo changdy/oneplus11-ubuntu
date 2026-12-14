@@ -216,7 +216,7 @@ static int watch(unsigned char *ring, int dma, int source, unsigned seconds, uin
             } else if (source >= 0 && event == SENSOR_EVENT && ts > last) {
                 float lux;
                 if (decode_light(p, len, &lux)) {
-                    printf("Light sensor measurement: %.9f Lux\n", lux);
+                    printf("SSC light event %" PRIu64 " ns %.9f Lux\n", ts, lux);
                     last = ts;
                 }
             }

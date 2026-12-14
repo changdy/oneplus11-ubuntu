@@ -33,6 +33,22 @@ class LightTest(unittest.TestCase):
     def test_queued(self):
         self.check([(0, "12"), (999_999_999, "24")], 1)
 
+    def test_direct_event_time(self):
+        output = []
+        lines = [b"SSC light event 3000000000 ns 8 Lux\n",
+                 b"SSC light event 3000000000 ns 12 Lux\n",
+                 b"SSC light event 2000000000 ns 9 Lux\n",
+                 b"SSC light event 18446744073709551616 ns 19 Lux\n",
+                 b"Light sensor measurement: 32 Lux\n",
+                 b"SSC light event 3999999999 ns 13 Lux\n"]
+        emit = lambda line, **kwargs: output.append(line)
+        self.assertEqual(collect(lines, emit, direct=True), 1)
+        self.assertEqual(len(output), 3)
+        self.assertIn("event_ns=3000000000", output[0])
+        lines.append(b"SSC light event 4000000000 ns 9 Lux\n")
+        self.assertEqual(collect(lines, emit, direct=True), 0)
+        self.assertEqual(output[-1], "PASS 8 -> 9 lux (3 samples)")
+
     def test_no_sample(self):
         self.check([], 2)
 

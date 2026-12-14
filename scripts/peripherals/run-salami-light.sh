@@ -33,9 +33,17 @@ if [[ $mode == sample ]] || has_ssc; then
     exit
 fi
 
-# Restrict the attachment experiment to the validated Ubuntu kernel and ADSP.
+# Restrict attachment to the installed Ubuntu kernel or the exact SSC trial.
+notes=$(sha256sum /sys/kernel/notes)
+case ${notes%% *} in
+    27ffc4426d6d835b1b5eefed88942f827b15e3239f1eb6652fc42dd916d14395) ;;
+    ec2df0bb5eb94f2c22ba97e3507a28ccc9df3f3a4155fbcced757c8f11e5e4b0)
+        grep -azxq sleepstate /proc/device-tree/smp2p-adsp/sleepstate/qcom,entry-name
+        echo "Detected PHB110 SSC trial kernel and sleepstate entry" >&2
+        ;;
+    *) echo "Unknown kernel. Refusing FastRPC attachment." >&2; exit 2 ;;
+esac
 sha256sum --quiet -c - <<'SHA'
-27ffc4426d6d835b1b5eefed88942f827b15e3239f1eb6652fc42dd916d14395  /sys/kernel/notes
 e8087043291a00b847b0eb681c759df7e9965494540e1b1440aff01ced209509  /lib/firmware/qcom/sm8550/oneplus/salami/adsp.mdt
 SHA
 if [[ $mode == stage ]]; then
