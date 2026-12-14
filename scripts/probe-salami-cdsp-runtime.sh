@@ -5,12 +5,23 @@ umask 077
 
 fail() { printf '%s\n' "$1" >&2; exit 1; }
 
-[[ $EUID == 0 && ( $# == 1 || ( $# == 2 && $2 == --require-fastrpc ) ) ]] ||
-    fail "Usage: sudo bash $0 VERIFIED_CDSP_FIRMWARE_TREE [--require-fastrpc]"
+usage() { fail "Usage: sudo bash $0 VERIFIED_CDSP_FIRMWARE_TREE [--require-fastrpc [-- COMMAND [ARG ...]]]"; }
+[[ $EUID == 0 && $# -ge 1 ]] || usage
+source_tree=$(realpath -e -- "$1")
+shift
+require_fastrpc=
+if (( $# )); then
+    [[ $1 == --require-fastrpc ]] || usage
+    require_fastrpc=1
+    shift
+    if (( $# )); then
+        [[ $1 == -- && $# -ge 2 ]] || usage
+        shift
+    fi
+fi
 tr '\000' '\n' < /sys/firmware/devicetree/base/compatible | grep -Fxq oneplus,salami ||
     fail 'The live device tree does not identify a OnePlus Salami.'
 
-source_tree=$(realpath -e -- "$1")
 manifest=CDSP-SHA256SUMS
 
 exec {lock}>/run/lock/salami-cdsp-runtime.lock
@@ -34,7 +45,6 @@ device=${devices[0]}
     fail 'The selected CDSP firmware name does not match Salami.'
 [[ $(<"$device/state") == offline ]] || fail 'The CDSP is not offline.'
 
-require_fastrpc=${2:-}
 if [[ -n $require_fastrpc ]]; then
     platform=$(dirname "$(dirname "$(realpath -e -- "$device")")")
     channel=$(tr -d '\000' < "$platform/of_node/glink-edge/fastrpc/qcom,glink-channels") ||
@@ -133,4 +143,8 @@ if [[ -n $require_fastrpc ]]; then
     [[ -e /sys/class/misc/fastrpc-cdsp && -c /dev/fastrpc-cdsp ]] ||
         fail 'The CDSP FastRPC driver bound without exposing the non-secure character device.'
     printf 'CDSP FastRPC is available on %s as /dev/fastrpc-cdsp.\n' "${endpoint##*/}"
+fi
+
+if (( $# )); then
+    "$@"
 fi
