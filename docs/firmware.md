@@ -158,6 +158,8 @@ ARM64 QEMU 用此候选内核和归档启动到登录入口，并通过拒绝未
 
 ## 拨杆和 NFC 的 RAM 探针
 
+2026 年 12 月 13 日内置启动镜像的拨杆安装、验证和回退见[内置 Ubuntu 三段拨杆](hall-slider.md)。下面的 RAM 探针和外置系统记录保留各自的测试范围。
+
 `probe-cos15-hall-nfc-20261210T170621Z` 包含 PHB110 的 Hall 与 SN110T 设备树、配套内核模块，以及通过 SHA-256 核对的 ARM64 `neard`。进入 RAM 环境后，探针先观察拨杆，再开始 NFC 轮询。USB 维护端点的 `/hall-nfc.txt` 记录当前阶段，`/hall-slider.txt` 与 `/nfc.txt` 记录各自结果。实物验收需要在拨杆观察窗内操作三档，并在 NFC 观察窗内把 NDEF 标签靠近手机背面。[ARM64 neard 软件包](https://packages.debian.org/sid/arm64/neard/download) · [镜像校验](../build/peripheral-goal-20261210/hall-nfc-probe-checked/SHA256SUMS)
 
 使用候选镜像内的驱动和用户空间文件，在 ARM64 QEMU 对两类模拟 Hall 芯片验证了配对、三档、30/31 阈值和供电引用恢复。SN110T 模拟链路通过了无标签和连续两轮 Type 4 NDEF 读取，各轮均关电、释放标签并卸载模块。原样候选在通用虚拟机跳过 Salami 外设采集，从 `/init` 起约 180 秒后重启。[驱动与 NDEF 回归](../build/peripheral-goal-20261210/hall-nfc-probe-checked/full-transport-qemu.log) · [原样镜像回退](../build/peripheral-goal-20261210/hall-nfc-probe-checked/qemu.log)
