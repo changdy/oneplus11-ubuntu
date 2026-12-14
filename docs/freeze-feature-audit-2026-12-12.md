@@ -49,7 +49,7 @@
 
 ## 五项功能逐个核查
 
-12 月 12 日 19:01 通过配对 USB 只读核对 `65ef495a`。运行中内核和两驱动均为内置版本。与 12 月 11 日 11:26 的备份相比，2,830 个选定的文件和链接无差异，包括 1,454 个内核模块目录条目、550 个固件条目和 165 个 udev 条目。范围不含全部用户数据、外设内部状态或上次重启留下的电源状态。[文件范围](../build/regression-20261212/boot-inventory.py) · [这次比对](../build/regression-20261212/feature-audit/feature-inventory.log) · [运行状态](../build/regression-20261212/feature-audit/feature-state.log)
+12 月 12 日 19:01 通过配对 USB 只读核对 `65ef495a`。运行中内核和两驱动均为内置版本。与 12 月 11 日 11:26 的备份相比，2,830 个选定的文件和链接无差异，包括 1,454 个内核模块目录条目、550 个固件条目和 165 个 udev 条目。范围不含全部用户数据、外设内部状态或上次重启留下的电源状态。[文件范围](../scripts/probes/phb110-boot-inventory.py) · [这次比对](../build/regression-20261212/feature-audit/feature-inventory.log) · [运行状态](../build/regression-20261212/feature-audit/feature-state.log)
 
 | 功能 | 时序与持久性 | 当前判断 |
 | --- | --- | --- |

@@ -97,7 +97,7 @@ C 的 GNU Build ID 为 `42529c3bb0271f7af48d88ea4e8f84eb1837a4f2`。核对程序
 | --- | --- |
 | 启动与分区 | `boot_a` 的 SHA-256 为 `258aa4ad2c94a1ada036c9422b91acc6243639c0ccc3e90c02246b15ef62a18b`，与夜测及备份一致。三份底包有效范围、六盘主备 GPT、显示模块均通过原校验。[设备读回](../build/regression-20261212/boot-hashes.log) · [备份摘要](../backups/phb110-ubuntu-20261211/SHA256SUMS) |
 | 已安装的软件 | 1,001 个软件包的包名、版本和架构全部相同，18 个关键文件逐个通过 SHA-256 核对。[软件包对照](../build/regression-20261212/matching.log) · [文件核对](../build/regression-20261212/installed-check.log) |
-| 开机相关文件 | 先校验加密备份，再流式比对 2,830 个文件和链接，包括当前内核模块、SM8550 固件、systemd、udev、模块加载规则、设备助手等。路径、内容或链接目标、权限及属主清单完全一致。未比较全部用户数据、运行状态或固件内部状态。[范围和方法](../build/regression-20261212/boot-inventory.py) · [备份清单](../build/regression-20261212/baseline.tsv) · [设备清单](../build/regression-20261212/now.tsv) |
+| 开机相关文件 | 先校验加密备份，再流式比对 2,830 个文件和链接，包括当前内核模块、SM8550 固件、systemd、udev、模块加载规则、设备助手等。路径、内容或链接目标、权限及属主清单完全一致。未比较全部用户数据、运行状态或固件内部状态。[范围和方法](../scripts/probes/phb110-boot-inventory.py) · [备份清单](../build/regression-20261212/baseline.tsv) · [设备清单](../build/regression-20261212/now.tsv) |
 | 已加载驱动 | 本次 `0f697ecb` 内存中 `msm` 的构建标识为 `d2d0eec4289212eeb42776763c2501ab6138fee0`，匹配 12 月 10 日晚更换版。NAT、通话和只读保护镜像中的模块文件摘要不同，四个关键 MDSS 函数的指令及重定位一致。[内存读回](../build/regression-20261212/loaded-modules.tsv) · [模块和反汇编对照](../build/mm-module-provenance-20261212/HANDOFF.md) |
 
 ## 还原每次故障
@@ -117,7 +117,7 @@ C 的 GNU Build ID 为 `42529c3bb0271f7af48d88ea4e8f84eb1837a4f2`。核对程序
 ## 哪些改动可能影响启动
 
 - **显示模块**　12 月 10 日晚的替换恢复了原来的显示初始化顺序，同时失去了最初软件包中的部分失败检查。实装模块在首个带宽请求失败后仍会发下一笔请求并开时钟。单独让父设备报告失败，还会留下 DSI 未检查父设备恢复结果便读取寄存器的路径。[故障注入](../build/mm-recovery-20261212/mdss-audit.log) 原来的防熄屏卡死服务仍能在显示激活后设置保活，启动早期无法靠它拦截首次带宽错误。比如 `48def3a6` 第 71.648 秒已超时，第 102.551 秒服务才报告保活成功。[保活历史](../build/regression-20261212/display-hold-history.tsv) · [当前电源状态](../build/regression-20261212/display-hold-check.log)
-- **视频驱动**　实装 Iris 在申请失败后缓存了未生效的带宽，重试时可能跳过申请。已在离线环境逐字节复现当前两个模块，单独改为成功后才缓存。ARM64 故障注入验证两条路径都要真正重试成功才启动固件。这只修复失败后的行为。[驱动补丁](../build/mm-recovery-20261212/iris-icc-confirmed-vote.patch) · [故障注入](../build/mm-recovery-20261212/fault-injection.log) · [模块复编](../build/regression-20261212/pair-iris-a.log)
+- **视频驱动**　实装 Iris 在申请失败后缓存了未生效的带宽，重试时可能跳过申请。已在离线环境逐字节复现当前两个模块，单独改为成功后才缓存。ARM64 故障注入验证两条路径都要真正重试成功才启动固件。这只修复失败后的行为。[驱动补丁](../patches/salami-iris-icc-confirmed-vote.patch) · [故障注入](../build/mm-recovery-20261212/fault-injection.log) · [模块复编](../build/regression-20261212/pair-iris-a.log)
 - **启动服务**　`48def3a6` 中 `docker.socket` 在第 16.469 秒监听，containerd 和 Docker 服务的启动记录在第 95.794、114.154 秒，晚于首次超时。部分失败启动无法将日志完整写盘。现有证据不支持把所有故障归因于容器服务实际运行。早期套接字和服务依赖改变时序的可能性仍在。
 
 仅在本机准备了两份带同样保护和首次超时记录的对照镜像。两份内核源码、设备树、模块导出、内嵌启动脚本和其余配置一致。第二份仅通过单次启动参数屏蔽 `docker.socket`、`docker.service`、`containerd.service`。与实机摘要一致的 systemd 生成器已在 ARM64 模拟下核验只产生这三项屏蔽。两份均通过两次正常切根和两项拒绝错误输入的测试。两份均未在手机运行，都仍使用内置模块，未包含后续的独立模块修复。[对照验证](../build/regression-20261212/verify-control.log) · [验证脚本](../build/regression-20261212/verify-control.py)
