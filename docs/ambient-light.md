@@ -177,6 +177,21 @@ Wi-Fi 上的 SSH 都出现过 TCP 连接建立后等不到服务器版本行的�
 [Wi-Fi 长连接](../build/phb110-als-20261214/sscboot2/wifi-final.log) ·
 [电脑端状态](../build/phb110-als-20261214/sscboot2/return-observation.log)
 
+### 13:53 至 14:01 远程恢复复查
+
+USB IPv4 和配对的链路本地 IPv6 均收到 `OpenSSH_10.2p1 Ubuntu-2ubuntu3.8`
+版本行。客户端发出 `SSH2_MSG_KEXINIT` 后未收到对端的同类消息，未完成身份验证，
+没有执行手机端命令。USB IPv6 对端的 MAC 与本机 USB 配置一致。第一次等待了
+196 秒，缩小协商报文后再次等待 110 秒，均只结束了电脑端的检查进程。
+Wi-Fi 两次长连接均在约 81 秒时被对端关闭。
+
+复查途中电脑 USB 网卡原有 IPv4 租约失效，仅对此接口请求续租，未收到 DHCP 响应。
+USB IPv6 独立于该租约，仍停在相同的 SSH 阶段。两条 USB 路径均未取得认证内核日志。
+14:01:37 仍无 Fastboot 设备。此次未重启，未变更手机或电脑的持久网络配置。
+
+[连接摘要](../build/phb110-als-20261214/recovery-1353/ssh-summary.txt) ·
+[USB 网卡续租](../build/phb110-als-20261214/recovery-1353/ncm-renew.txt)
+
 ## 复验流程
 
 遵循 [实机操作与回退](../AGENTS.md) 的设备、底包、解锁状态、槽位和恢复条件核对要求。
