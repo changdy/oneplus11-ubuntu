@@ -69,6 +69,15 @@
   `default_sensors.ambient_light`、`sns_cm` 和 `dae`。固件内 `use_sdc=0`，
   原厂只读副本仍为 1。读回只证明注册表的值，无法证明采集引擎实际切换了模式。
   13:20 已清理此次 RAM 目录，USB 和 Wi-Fi 在线，阈值 75% 和 80%。此轮未重启。
+- 13:26:59 至 13:27:24 在原内核同一次启动中使用新版采样器执行 `direct 120`。
+  105 个路径与时间戳核验成功，注册表标识非空。前后光感在 15 秒发现窗口内均未发布标识，
+  返回 2，未进入 120 秒采样阶段。没有照度样本。13:27:38 清理了临时目录和锁，
+  核对 ADSP 正在运行、FastRPC 空闲、USB 和 Wi-Fi 在线、充电阈值 75% 和 80%。
+- 13:27:54 只读检查当前内核的设备清单。三个 IIO 设备均未导出照度通道。
+  现有 I²C 适配器的设备树地址是 `a90000`、`a98000` 和 `884000`，
+  注册的客户端为触控、功放和霍尔器件。`geniqup@9c0000` 及其 I²C 子节点均为
+  `disabled`。不能以固件中的 `bus_instance` 直接匹配 Linux 的 `/dev/i2c-N` 编号。
+  未对总线发起扫描、读写寄存器或更改控制器归属。
 
 ## 待验证的内核时序
 
@@ -165,5 +174,8 @@ SHA-256 后在该目录解包。按需要选择一种模式，使用新目录重
 [镜像清单](../build/phb110-als-20261214/sscboot2/SHA256SUMS) ·
 [USB 回归](../build/phb110-als-20261214/usb-control.sha256) ·
 [试验内核 QEMU](../build/phb110-als-20261214/qemu-ssc-final.log) ·
-[新版采样器测试](../build/phb110-als-20261214/test7.log)。
+[新版采样器测试](../build/phb110-als-20261214/test7.log) ·
+[新版真机复测](../build/phb110-als-20261214/test7-final-direct.log) ·
+[临时资源清理](../build/phb110-als-20261214/final-direct-clean.log) ·
+[当前内核控制器](../build/phb110-als-20261214/final-controllers.log)。
 本机日志、私有校准数据、二进制和固件不随代码分发。
