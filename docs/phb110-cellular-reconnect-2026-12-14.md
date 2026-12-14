@@ -24,7 +24,7 @@
 
 ## 软件包与验证
 
-本机目录为 `build/phb110-cellular-reconnect-20261214/`。原版来自 Ubuntu resolute main 的 ARM64 软件源，源包和原版 deb 均按签名索引核对。修复版是本地构建。以下摘要可与 [SHA256SUMS](../build/phb110-cellular-reconnect-20261214/SHA256SUMS) 交叉核对。
+本机目录为 `build/phb110-cellular-reconnect-20261214/`。原版来自 Ubuntu resolute main 的 ARM64 软件源，源包和原版 deb 均按签名索引核对。修复版是本地构建。复编时用原包时间 `SOURCE_DATE_EPOCH=1797207229` 生成 deb，避免归档时间变化。12 月 14 日从源码重新编译，守护进程与原先完全一致，固定时间后 deb 也逐字节一致。以下摘要可与 [SHA256SUMS](../build/phb110-cellular-reconnect-20261214/SHA256SUMS) 交叉核对。
 
 | 文件 | SHA-256 |
 | --- | --- |

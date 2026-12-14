@@ -54,6 +54,8 @@ node merged i2c@884000 | grep -F 'status = "okay";'
 node merged hall-sensor@c | grep -F 'interrupts = <0x11 0x02>;'
 node merged hall-sensor@d | grep -F 'interrupts = <0x0e 0x02>;'
 
+# Keep the outer output private, but generate installable package directories.
+umask 022
 mkdir -p "$root"/{DEBIAN,etc/systemd/system}
 sh "$repo/scripts/stage-salami-hall-slider.sh" "$root" "$release" "$modules"
 # The installer enables the service only after checking the running kernel.

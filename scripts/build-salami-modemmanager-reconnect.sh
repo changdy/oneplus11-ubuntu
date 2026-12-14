@@ -58,7 +58,8 @@ sed -i "s/^Version: .*/Version: $version/" package/DEBIAN/control
     md5sum --quiet --strict -c DEBIAN/md5sums
 )
 fixed=modemmanager_${version}_arm64.deb
-dpkg-deb --root-owner-group --build package "$fixed"
+# Original package build time. Normalize generated files and archive headers.
+SOURCE_DATE_EPOCH=1797207229 dpkg-deb --root-owner-group --build package "$fixed"
 [[ $(dpkg-deb -f "$fixed" Version) == "$version" ]]
 sha256sum "$fixed" package/usr/sbin/ModemManager > SHA256SUMS
 sha256sum "$stock" "$cross" "$fix" "$repo/scripts/build-salami-modemmanager-reconnect.sh" > BUILD-INPUTS.sha256
