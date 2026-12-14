@@ -57,6 +57,26 @@ bash "$pin" python3 -B scripts/probes/test-phb110-before-gdsc.py \
 python3 -B scripts/probes/test-phb110-mm0-cycle.py -v
 ```
 
-## 实机判定
+## 12 月 14 日首次实机记录（北京时间）
 
-本次开发仅完成离线验证和内置版只读状态检查。P 的首次实机试验待确认。先测试真实归零 60 秒的窗口。若中途任一条件不成立或发生超时，终止同版后续验收，保留 USB 记录并按约恢复内置版。成功才进入首启和三至四次重启的连续回归。每次均需检查真实撤回和重新申请、显示帧与背光、启动告警差异、存储及恢复状态。`--before-gdsc` 用于复核 P 的日志。首次提前申请单独超时可另传 `--expect-timeout` 核对寄存器，后续步骤的其他故障需单独诊断。即使恢复成功，也不等于已验证整机深睡、视频或续航。
+**P 启动未能验收，60 秒挂起与唤醒未执行。重启后已确认回到原内置版。** 本轮按日志验收。P 没有传回新的内核启动标识、面板状态或 MM0 记录，不能判定实屏，也不能把本次计入 [G 至 O 的 17 轮唤醒记录](phb110-mm-evidence-2026-12-14.tsv)。
+
+- 08:04:54 内置系统通过机型、根盘、`boot_a` 和 16 项摘要检查。08:06:19 确认空闲，随后同步文件系统，正常重启到引导程序。[主机记录](../build/mm-lab-20261214/series-P1/P/events.log)显示当前 A 槽可启动，08:06:34 唯一一次 `fastboot boot` 的传输和启动请求均返回 OKAY。未刷写分区或切槽。
+- [Windows USB 记录](../build/mm-lab-20261214/series-P1/usb-timeline.log)显示原 USB 网卡在 08:06:24 离线，引导程序于 08:06:28 出现，08:06:35 离线。到 08:19:10 核查时仍未观察到新的手机 USB 设备。08:12:54 启动检查超时。试验前内置系统的[内核记录](../build/mm-lab-20261214/series-P1/relay.log)停在正常关机同步阶段，不能用来定位 P 停在何处。
+- [挂起脚本](../build/mm-lab-20261214/series-P1/window.py)只在系统上线并通过预检后才设置试验结束的重启定时器。本轮没有进入该脚本。初始内存盘的恢复计时在[切换根盘前](../build/mm-lab-20261214/P/handoff#L230)取消，不能保证启动后自动重启。
+
+### 如何区分启动和唤醒故障
+
+[复核 H、O、P 的实发镜像](../build/mm-lab-20261214/series-P1/packaging.log)，三者的启动头页、内核配置、设备树、初始内存盘、交接脚本和 MSM、Iris 模块相同，每个镜像内的内核数据都与各自构建的 Image 一致。该结果不能排除内核行为或启动时序差异。
+
+[H 至 O 的八次首启](../build/mm-lab-20261214/series-P1/boot-comparison.csv)从引导程序返回到主机首次读出新系统用时 61.4 至 69.6 秒。按各自的内核运行时间，首次读出在 59.9 至 68.1 秒，启动带宽交接在约 121.8 秒，首次记录 MM0 归零在 约 189.8 至 245.4 秒。P 的[提前申请分支](../patches/salami-mm0-before-gdsc.patch)要求交接完成且之后已成功撤回 MM0。没有证据说明本轮执行到了 `pre-gdsc`，也不能排除设备已启动但通信中断。
+
+### 恢复与后续判定
+
+机主反馈手机已重启。[USB 网卡](../build/mm-lab-20261214/series-P1/usb-status-return.log)于 08:23:10 重新出现，08:23:50 [重新认证](../build/mm-lab-20261214/series-P1/events.log)。新启动标识 `213e7d66`、内核 notes 与内置版匹配。未再次发出重启指令。第 78 秒[采到登录界面、面板开启和背光 102](../build/mm-lab-20261214/series-P1/observed-return/display.log)，随后按空闲策略[熄屏](../build/mm-lab-20261214/series-P1/observed-return/window.log)，MDSS 始终处于常开控制。这里没有做运行时挂起。
+
+[持久日志](../build/mm-lab-20261214/series-P1/observed-return/monotonic.log)中上一轮是试验前的内置版 `cf421ab3`，中间没有 P 的启动记录。恢复初期手机尚未校时，按主机时间、启动标识和内核运行时间对齐。P 的[内核配置和设备树](../build/mm-lab-20261214/series-P1/kernel-context.log)启用 ramoops 控制台并预留 2 MiB。恢复后 pstore 为空，systemd 归档也未找到 P 的记录。缺少日志不足以证明故障发生在挂载根盘前。
+
+08:25:47 [内置版复核](../build/mm-lab-20261214/series-P1/observed-return/installed.log)通过，含 16 项摘要与 64 KiB UFS 直读。第 121.8 秒释放启动带宽保护，未见 MM0 卡死、显示超时、存储错误或阻塞线程。相对试验前多出一组 [PCIe 非致命完成超时](../build/mm-lab-20261214/series-P1/observed-return/restored-reviewed.log)，与[历史记录](../build/mm-lab-20261213/night-f1-1/v2/after-net.log)逐行一致。[第 203 秒复查](../build/mm-lab-20261214/series-P1/observed-return/final-health.log)计数仍为 1，Wi-Fi、蜂窝网络已连接，蓝牙和 GPU 准备服务正常，无遗留重启定时器。
+
+后续有完整的真实归零记录时，使用 `--before-gdsc` 复核。首次提前申请单独超时可另传 `--expect-timeout` 核对寄存器。未经确认的启动不进入连续重启验收。
