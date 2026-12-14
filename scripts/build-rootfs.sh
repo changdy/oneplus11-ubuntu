@@ -41,6 +41,12 @@ chmod 755 "$root"
 SALAMI_BUILD_WORK=$work SALAMI_BUILD_KERNEL=$kernel_deb \
     bash "$project/scripts/customize-phosh.sh" "$root"
 
+# Only apply the local reconnect backport on the matching Ubuntu base.
+if [[ -n ${SALAMI_MM_RECONNECT_DIR:-} ]]; then
+    bash "$project/scripts/stage-mm-reconnect.sh" "$root" "$SALAMI_MM_RECONNECT_DIR" \
+        "$work/delivery/modemmanager-reconnect.sha256"
+fi
+
 chroot "$root" dpkg --audit > "$work/dpkg-audit.txt"
 if [[ -s $work/dpkg-audit.txt ]]; then
     cat "$work/dpkg-audit.txt" >&2

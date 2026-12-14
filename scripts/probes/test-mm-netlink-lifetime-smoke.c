@@ -24,18 +24,24 @@ get_address_ready (GObject *source, GAsyncResult *result, gpointer user_data)
 }
 
 int
-main (void)
+main (int argc, char **argv)
 {
     const guint count = 24;
+    const guint rounds = argc == 2 && g_str_equal (argv[1], "--repeat") ? 100 : 1;
     const guint ifindex = if_nametoindex ("lo");
     MMNetlink *netlink = mm_netlink_get ();
     g_autoptr(GMainLoop) loop = g_main_loop_new (NULL, FALSE);
     Check check = { .loop = loop, .pending = count };
 
     g_assert_cmpuint (ifindex, >, 0);
-    for (guint i = 0; i < count; i++)
-        mm_netlink_get_hwaddr (netlink, ifindex, NULL, get_address_ready, &check);
-    g_main_loop_run (loop);
-    g_print ("%u ordinary RTM_GETLINK lookups completed with the repaired object\n", count);
+    g_assert_true (argc == 1 || rounds == 100);
+    for (guint round = 0; round < rounds; round++) {
+        check.pending = count;
+        for (guint i = 0; i < count; i++)
+            mm_netlink_get_hwaddr (netlink, ifindex, NULL, get_address_ready, &check);
+        g_main_loop_run (loop);
+        g_assert_cmpuint (check.pending, ==, 0);
+    }
+    g_print ("%u ordinary RTM_GETLINK lookups completed with the repaired object\n", count * rounds);
     return 0;
 }
