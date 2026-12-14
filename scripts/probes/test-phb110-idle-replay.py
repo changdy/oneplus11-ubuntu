@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the D timeout or E success through D, E and optionally F, G, H, I, J, K, L, M, N, O on ARM64.
+"""Replay the D timeout or E success through D, E and optionally F on ARM64.
 Only the MM part of each active batch is reproduced. Responses are injected.
 """
 from pathlib import Path
@@ -54,9 +54,6 @@ __EVENTS__
     }
 #ifdef LAB_E
     assert(changes==!FIELD_E && scheduled==1);
-#elif defined(LAB_M)
-    assert(changes==FIELD_E && scheduled==1 && voter.mm1_deferred);
-    puts("MM1 release deferred. Vote counts exclude release work.");
 #elif defined(LAB_F)
     assert(changes==!FIELD_E && !scheduled);
 #else
@@ -83,12 +80,7 @@ def events(path):
     for i, (ns, owner, op, addr, raw, sent, _, _) in enumerate(events):
         if op == "release":
             assert raw == 2 and sent == 1
-            steps.append("""jiffies=voter.mm_floor_deadline; release_floor();
-#ifdef LAB_M
-assert(mm1_wire==0x60000001 && voter.mm1_deferred);
-#else
-assert(mm1_wire==0x40000000);
-#endif""")
+            steps.append("jiffies=voter.mm_floor_deadline; release_floor(); assert(mm1_wire==0x40000000);")
         elif op == "dsi-frame":
             steps.append("salami_mm_frame_done(); assert(salami_mm_handed_off());")
         elif op == "vote":
@@ -116,10 +108,10 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Assertions required")
     kernel, d, e, history, *extra = map(Path, sys.argv[1:])
-    assert len(extra) <= 11
+    assert len(extra) <= 2
     harness = events(history)
     lab["test_voter"].__globals__["run"] = replay
-    for label, pkg in zip("DEFGHIJKLMNOP", (d, e, *extra)):
+    for label, pkg in zip("DEFG", (d, e, *extra)):
         assert (pkg / f"lab-{label}/boot.img").is_file()
         print(label, flush=True)
         subprocess.run(["sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS"], cwd=pkg, check=True)

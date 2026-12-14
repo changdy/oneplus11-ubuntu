@@ -117,5 +117,5 @@ def check(pkg, rev, out, negatives):
 
 if __name__ == "__main__":
     pkg, rev, out = sys.argv[1:4]
-    assert rev in ("A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P")
+    assert rev in ("A", "B", "C", "D", "E", "F", "G")
     check(Path(pkg).resolve(), rev, Path(out).resolve(), "--extra" in sys.argv[4:])
