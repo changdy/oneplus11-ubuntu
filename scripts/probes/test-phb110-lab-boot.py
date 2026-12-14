@@ -14,9 +14,9 @@ import tempfile
 if not __debug__:
     raise RuntimeError("Keep assertions enabled")
 os.umask(0o077)
-repo = Path.cwd()
-sys.path.insert(0, str(repo / "build/ufs-installed-qemu-20261212"))
-import verify as v
+import phb110_qemu as v
+
+repo = Path(__file__).resolve().parents[2]
 
 drivers = "usr/lib/modules/7.3.5-salami-phosh-adsp-rpmh-trial/kernel/drivers"
 paths = {"msm.ko": "gpu/drm/msm/msm.ko", "qcom-iris.ko": "media/platform/qcom/iris/qcom-iris.ko"}
@@ -41,7 +41,7 @@ def make_guest(tmp, busybox, rev, pkg, wrong=False):
     for name, relative in paths.items():
         path = tree / drivers / relative
         path.parent.mkdir(parents=True)
-        shutil.copyfile(repo / "build/regression-20261212/pair-mdss-1/reference" / name, path)
+        shutil.copyfile(v.BUILD / "regression-20261212/pair-mdss-1/reference" / name, path)
         checks.append(f"{v.digest((pkg / 'modules' / name).read_bytes())}  /{drivers}/{relative}")
     if wrong:
         (tree / "usr/local/lib/salami-iris-boot/identify").unlink()
@@ -74,14 +74,15 @@ poweroff -f
 
 def check(pkg, rev, out, negatives):
     v.run("sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS", cwd=pkg)
-    boot = (pkg / ("lab-" + rev) / "boot.img").read_bytes()
+    artifact = pkg / ("usb-trial" if rev == "USB" else "lab-" + rev)
+    boot = (artifact / "boot.img").read_bytes()
     assert boot[:8] == b"ANDROID!" and len(boot) == 201326592
     size, rd = struct.unpack_from("<II", boot, 8)
     assert not rd and struct.unpack_from("<I", boot, 40)[0] == 4
     payload = boot[4096:4096+size]
     dtb = (pkg / "salami.dtb").read_bytes()
     assert v.digest(dtb) == "150f4551fe3f8f3118772d75a348bcd9d00a5c18d18afddc25448b40973524d7"
-    assert payload.endswith(dtb) and payload == (pkg / ("lab-" + rev) / "Image").read_bytes()
+    assert payload.endswith(dtb) and payload == (artifact / "Image").read_bytes()
     out.mkdir(mode=0o700)
     print(rev, "packaged boot", v.digest(boot), flush=True)
     with tempfile.TemporaryDirectory(dir=out) as temp:
@@ -117,5 +118,5 @@ def check(pkg, rev, out, negatives):
 
 if __name__ == "__main__":
     pkg, rev, out = sys.argv[1:4]
-    assert rev in ("A", "B", "C", "D", "E", "F", "G")
+    assert rev in ("A", "B", "C", "D", "E", "F", "G", "USB")
     check(Path(pkg).resolve(), rev, Path(out).resolve(), "--extra" in sys.argv[4:])

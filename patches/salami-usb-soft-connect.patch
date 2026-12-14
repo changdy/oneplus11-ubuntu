@@ -1,0 +1,61 @@
+diff --git a/drivers/usb/gadget/udc/core.c b/drivers/usb/gadget/udc/core.c
+--- a/drivers/usb/gadget/udc/core.c
++++ b/drivers/usb/gadget/udc/core.c
+@@ -1264,6 +1264,12 @@
+ 
+ 	udc->gadget->ops->udc_stop(udc->gadget);
+ 	udc->started = false;
++	/*
++	 * A timed-out pullup(0) can leave connected set even though
++	 * this UDC is now stopped. Both soft_connect and a configfs
++	 * rebind must issue pullup(1) on the next start.
++	 */
++	udc->gadget->connected = false;
+ }
+ 
+ /**
+@@ -1810,7 +1816,7 @@
+ 		struct device_attribute *attr, const char *buf, size_t n)
+ {
+ 	struct usb_udc		*udc = container_of(dev, struct usb_udc, dev);
+-	ssize_t			ret;
++	ssize_t			ret = 0;
+ 
+ 	device_lock(&udc->gadget->dev);
+ 	if (!udc->driver) {
+@@ -1821,24 +1827,26 @@
+ 
+ 	if (sysfs_streq(buf, "connect")) {
+ 		mutex_lock(&udc->connect_lock);
+-		usb_gadget_udc_start_locked(udc);
+-		usb_gadget_connect_locked(udc->gadget);
++		if (!udc->started)
++			ret = usb_gadget_udc_start_locked(udc);
++		if (!ret)
++			ret = usb_gadget_connect_locked(udc->gadget);
+ 		mutex_unlock(&udc->connect_lock);
+ 	} else if (sysfs_streq(buf, "disconnect")) {
+ 		mutex_lock(&udc->connect_lock);
+-		usb_gadget_disconnect_locked(udc->gadget);
+-		usb_gadget_udc_stop_locked(udc);
++		ret = usb_gadget_disconnect_locked(udc->gadget);
++		if (udc->started)
++			usb_gadget_udc_stop_locked(udc);
+ 		mutex_unlock(&udc->connect_lock);
+ 	} else {
+ 		dev_err(dev, "unsupported command '%s'\n", buf);
+ 		ret = -EINVAL;
+-		goto out;
+-	}
+-
+-	ret = n;
++	}
+ out:
+ 	device_unlock(&udc->gadget->dev);
+-	return ret;
++	if (ret < 0)
++		return ret;
++	return n;
+ }
+ static DEVICE_ATTR_WO(soft_connect);
+ 

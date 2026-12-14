@@ -5,13 +5,19 @@ set -euo pipefail
 umask 077
 export LC_ALL=C TZ=Asia/Shanghai
 lab=none
+usb_trial=0
 if [[ $# == 5 && $4 == --lab && $5 =~ ^[ABCDEFG]$ ]]; then
     lab=$5
+elif [[ $# == 4 && $4 == --usb-trial ]]; then
+    usb_trial=1
+elif [[ $# == 4 && $4 == --f11-usb ]]; then
+    lab=F
+    usb_trial=1
 elif [[ $# != 3 ]]; then
     lab=invalid
 fi
 if [[ $lab == invalid || $EUID != 0 ]]; then
-    echo 'Usage (Linux root): rebuild-phb110-boot.sh BASE AOSP_TOOLS NEW_OUTPUT [--lab A|B|C|D|E|F|G]' >&2
+    echo 'Usage (Linux root): rebuild-phb110-boot.sh BASE AOSP_TOOLS NEW_OUTPUT [--lab A|B|C|D|E|F|G | --usb-trial | --f11-usb]' >&2
     exit 2
 fi
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -46,8 +52,8 @@ SUMS
 )
 # Use separate private overlays: the modules were built at the original
 # absolute paths while the final Image was relinked at the userdata paths.
-unshare --mount --propagation private bash -eu -o pipefail -s -- "$work" "$base" "$repo" "$out" "$lab" <<'BUILD'
-work=$1 base=$2 repo=$3 out=$4 lab=$5
+unshare --mount --propagation private bash -eu -o pipefail -s -- "$work" "$base" "$repo" "$out" "$lab" "$usb_trial" <<'BUILD'
+work=$1 base=$2 repo=$3 out=$4 lab=$5 usb_trial=$6
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BUILD_USER=root
 KBUILD_BUILD_HOST=$(cat "$base/build-host")
 [[ $KBUILD_BUILD_HOST =~ ^[a-zA-Z0-9.-]+$ ]]
@@ -171,7 +177,23 @@ else
 fi
 sh -n "$out/handoff"
 install -m 0400 "$out/fixed.cpio" "$cpio"
+usb_changes() {
+    apply salami-usb-soft-connect salami-usb-831-device
+    git -C "$src" diff --binary HEAD -- drivers/usb/gadget/udc/core.c \
+        drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c > "$out/usb.patch"
+}
 if [[ $lab != none ]]; then
+    if (( usb_trial )); then
+        [[ $lab == F ]]
+        link_boot original-F
+        (cd "$out"; sha256sum --strict -c - <<'SUMS'
+395c5158a074ff128c019528861f774d0505a6ba69379d807fcfbb4e62e2ab45  original-F/boot.img
+629297b6682c04ce935b98721fb5e056442b044f318c1c95679e72a7a825ac74  lab-kernel.patch
+7b7b8917c5aee577e3f2d86673355e65c52f4c81cd72fc10323f5d56fb7597e5  lab-modules.patch
+SUMS
+        )
+        usb_changes
+    fi
     link_boot "lab-$lab"
     artifact="$out/lab-$lab"
     [[ $(stat -c %s "$artifact/boot.img") == 201326592 ]]
@@ -191,13 +213,43 @@ link_boot repaired
 cf08fba56d73bfd83775a9b5024257a1fdabde0c12818faf3844eca1898d2071  boot.img
 SUMS
 )
+if (( usb_trial )); then
+    # Only built-in USB code changes. Keep the verified recovery image intact.
+    usb_changes
+    link_boot usb-trial
+    cmp "$out/repaired/kernel.config" "$out/usb-trial/kernel.config"
+    [[ $(stat -c %s "$out/usb-trial/boot.img") == 201326592 ]]
+    grep -Fq 'boot: Successfully verified' "$out/usb-trial/evidence/avb.txt"
+    aarch64-linux-gnu-objcopy --dump-section .notes="$out/kernel.notes" "$obj/vmlinux" "$out/tmp/vmlinux-copy"
+    cp "$obj/$dtb" "$out/salami.dtb"
+fi
 BUILD
 cd "$out"
 if [[ $lab != none ]]; then
     sha256sum base.patch modules.patch kernel.patch lab-*.patch modules/*.ko fixed.cpio handoff \
         Module.symvers kernel.notes build-ids salami.dtb lab-"$lab"/{kernel.config,boot.img} > SHA256SUMS
+    if (( usb_trial )); then
+        # Bind the manual F1.1 runtime window to this kernel only. Leave the
+        # original policy, hold service and original F entry point intact.
+        sha256sum --strict -c - <<'SUMS'
+f4f42a3ec18c5a41f7bfad634749f4fd45a4bc35b90457eff9a8d89e45893560  lab-F/boot.img
+6e8c5b38cf0d8e0afc3ef6204c067dd0a9fd45e10798720636e9043ce4bcf08c  kernel.notes
+502c286097965298e460b7e9d8006ef2e0f91a53c73918cd4a149d4e7f06fc69  usb.patch
+SUMS
+        (cd "$repo"; echo 'c046d3790c320882939d4bcf2e4b0c973c24193ac699f8464f1a3c1c8bc613a5  scripts/phb110-mdss-idle.py' | sha256sum -c -)
+        sed 's/^NOTES = "40bb91da39d468706168dfb2e33a7eae4eedec4d47abec746e3756ee6dacff29"$/NOTES = "6e8c5b38cf0d8e0afc3ef6204c067dd0a9fd45e10798720636e9043ce4bcf08c"/' \
+            "$repo/scripts/phb110-mdss-idle.py" > phb110-mdss-idle.py
+        echo '05030796e3c5becf13492ddf7f8da47485a61046a0d0f282ee7e2dd7a7784274  phb110-mdss-idle.py' | sha256sum -c -
+        sha256sum original-F/boot.img usb.patch lab-F/Image phb110-mdss-idle.py >> SHA256SUMS
+        echo "Combined F1.1 + USB candidate: $out/lab-F/boot.img"
+        exit 0
+    fi
     echo "Offline PHB110 experiment $lab (unverified on hardware): $out/lab-$lab/boot.img"
     exit 0
 fi
 sha256sum base.patch modules.patch kernel.patch modules/*.ko fixed.cpio handoff repaired/{kernel.config,boot.img} > SHA256SUMS
 echo "Verified installed boot_a image: $out/repaired/boot.img"
+if (( usb_trial )); then
+    sha256sum usb.patch kernel.notes salami.dtb usb-trial/{kernel.config,Image,boot.img} >> SHA256SUMS
+    echo "Offline PHB110 USB trial (unverified on hardware): $out/usb-trial/boot.img"
+fi
