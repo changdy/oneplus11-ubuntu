@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Recheck the saved PHB110 G through O captures and emit a shareable TSV.
+"""Recheck the saved PHB110 G through P captures and emit a shareable TSV.
 
 The table describes recorded APPS commands, not physical clock/power states.
 first_addr and first_word refer to the first MM0/MM1 command requiring
@@ -37,6 +37,8 @@ CASES = (
     ("M", "expire-M/M", 60, 0x600001DF),
     ("N", "series-N1/N", 60, 0x60000001),
     ("O", "series-O1/O", 60, 0x60000001),
+    # P1 never reached the test window. P2 used the same image.
+    ("P", "series-P2/P", 60, 0x600001DF),
 )
 
 
@@ -74,6 +76,25 @@ def check_idle(d, ident, minimum, after, zero, wake):
                 and all(avg == peak == "0" for _, avg, peak in nodes), "unexpected MMSS bandwidth")
 
 
+def check_pre_power_failure(d, ident, wake, failure):
+    """Correlate P's controller dump, requesting task and post-timeout state."""
+    stack = read(d, "stack.log")
+    heading, sep, frames = stack.partition("Call trace:")
+    require(sep and re.search(rf"rpmh_write_batch\+.*phoc/{wake.pid}$", heading, re.M),
+            "wrong task for pre-power timeout")
+    regs = [line for line in failure.splitlines() if "MM boot registers " in line]
+    require(len(regs) == 1 and regs[0] in heading.splitlines(), "different controller dump")
+    for name in ("rpmh_write_batch", "qcom_icc_bcm_voter_commit", "icc_set_bw",
+                 "salami_mm0_before_gdsc", "genpd_runtime_resume"):
+        _, found, frames = frames.partition(" " + name + "+")
+        require(found, "missing or disordered pre-power frame " + name)
+    status = read(d, "late-status.log").splitlines()
+    require(len(status) >= 3 and status[0] == ident and status[:2] == read(d, "initial.log").splitlines()[:2]
+            and "control=on pm=suspended" in status[2], "unexpected post-timeout display state")
+    require(re.search(r"^mdss_gdsc\s+off-\d+\s+0$", read(d, "after-domains.log"), re.M),
+            "display power domain not off after pre-power timeout")
+
+
 def check(root, label, location, minimum, pending):
     d = root / location
     ident = str(UUID(read(d, "boot-id")))
@@ -83,7 +104,7 @@ def check(root, label, location, minimum, pending):
     mode = dict(split=label != "G", domain=label in "IK", peak=label in "JKL",
                 word=cycle["AVG_PEAK"] if label == "L" else cycle["PEAK"],
                 defer=label == "M", expired=location == "expire-M/M",
-                pulse=label in "NO", pair=label == "O")
+                pulse=label in "NO", pair=label == "O", early=label == "P")
     with contextlib.redirect_stdout(io.StringIO()):
         if pending:
             failure = read(d, "failure.log")
@@ -111,6 +132,8 @@ def check(root, label, location, minimum, pending):
     require(wake.ns - zero.ns >= minimum * 1_000_000_000, "short withdrawal")
     if minimum >= 60:
         check_idle(d, ident, minimum, after, zero, wake)
+    if mode["early"] and pending:
+        check_pre_power_failure(d, ident, wake, failure)
     mm1 = [r for r in after if r.ns < wake.ns and r.addr == cycle["MM1"] and r.event == "irq-rr"][-1]
     require(mm1.b == 0x10101 and mm1.a == (0x60000001 if mode["defer"] and not mode["expired"]
                                          else cycle["ZERO"]), "wrong MM1 at wake")

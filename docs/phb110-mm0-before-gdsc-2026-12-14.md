@@ -2,7 +2,7 @@
 
 2026-12-14，国行 PHB110（22811），ColorOS 15.0.0.831，Ubuntu 26.04.1，Linux 7.3.5。
 
-**这是一版独立的时序实验。** [G 至 O 实机记录](phb110-mm-evidence-2026-12-14.tsv)中，MM0 与 MM1 都完成归零后，6 轮至少一分钟的显示挂起都在恢复时超时。保留 MM1 的 [M](phb110-mm1-defer-2026-12-14.md) 在同等或更长时间内有 3 次成功。P 不保留 MM1，也不提高带宽，重点改变从零恢复时向普通 APPS 控制器提交 MM0 的时刻。
+**P 复测能开机，双路归零 60 秒后唤醒仍超时。** [G 至 P 实机记录](phb110-mm-evidence-2026-12-14.tsv)中，MM0 与 MM1 都完成归零后，7 轮至少一分钟的显示挂起都在恢复时超时。保留 MM1 的 [M](phb110-mm1-defer-2026-12-14.md) 在同等或更长时间内有 3 次成功。P 不保留 MM1，也不提高带宽，重点改变从零恢复时向普通 APPS 控制器提交 MM0 的时刻。
 
 ## .831 供电和时钟顺序
 
@@ -79,4 +79,40 @@ python3 -B scripts/probes/test-phb110-mm0-cycle.py -v
 
 08:25:47 [内置版复核](../build/mm-lab-20261214/series-P1/observed-return/installed.log)通过，含 16 项摘要与 64 KiB UFS 直读。第 121.8 秒释放启动带宽保护，未见 MM0 卡死、显示超时、存储错误或阻塞线程。相对试验前多出一组 [PCIe 非致命完成超时](../build/mm-lab-20261214/series-P1/observed-return/restored-reviewed.log)，与[历史记录](../build/mm-lab-20261213/night-f1-1/v2/after-net.log)逐行一致。[第 203 秒复查](../build/mm-lab-20261214/series-P1/observed-return/final-health.log)计数仍为 1，Wi-Fi、蜂窝网络已连接，蓝牙和 GPU 准备服务正常，无遗留重启定时器。
 
-后续有完整的真实归零记录时，使用 `--before-gdsc` 复核。首次提前申请单独超时可另传 `--expect-timeout` 核对寄存器。未经确认的启动不进入连续重启验收。
+## 同一镜像复测，08:44 至 08:53
+
+**P 启动成功，显示唤醒失败，已正常重启回内置版。** `series-P2` 是第二次实机尝试，沿用 `dc2b463` 的原始镜像，SHA-256 不变。只执行一次临时启动和一次 60 秒测试，没有刷写分区或切换槽位。按系统日志验收，未目视确认。
+
+### 启动与通信
+
+08:34:11 内置版运行时 USB 网卡断开，08:34:13 Windows 报设备描述符错误 43。重新接线前后内置版启动标识仍是 `213e7d66`。本次能确认 USB 连接中断不一定伴随整机重启，首次 P 失联原因仍未知。复测前重新认证 USB 和 Wi-Fi，在机主确认保存工作后通过桌面会话管理器正常注销。[主机记录](../build/mm-lab-20261214/series-P2/events.log)确认 USB 稳定超过 6 分钟。注销前内置版有 [9 条显示编码器查询错误](../build/mm-lab-20261214/series-P2/installed-prior-display.log)，注销后到重启前没有增加，未将这些告警豁免用于新启动。
+
+08:44:21 [临时启动请求完成](../build/mm-lab-20261214/series-P2/P/events.log)，08:44:49 [USB 网卡重新出现](../build/mm-lab-20261214/series-P2/host-usb.log)。新启动标识 `5dd870a8`，第 59.784 秒有 DSI 帧完成，第 67.86 秒[登录界面和背光 102](../build/mm-lab-20261214/series-P2/P/display.log)均可读。P 本轮比试验前多 5 条 [IPA GSI 命令超时](../build/mm-lab-20261214/series-P2/P/boot-reviewed.log)，均有相同历史记录，[蜂窝和 Wi-Fi 随后连接成功](../build/mm-lab-20261214/series-P2/P/network.log)。启动交接和设备检查通过后才在手机上设置 155 秒的普通重启定时器。
+
+### 60 秒显示挂起与恢复
+
+| 内核运行时间 | 证据 |
+|---|---|
+| 121.820 秒 | 启动保护交接，MM1 的 `0x40000000` 有完成回执，之后未检测到新 MM1 请求。 |
+| 196.518 秒 | CN1 和 MM0 撤回，MM0 的归零请求收到回执。 |
+| 207.71 秒 | [挂起中采样](../build/mm-lab-20261214/series-P2/P/idle-mid.log)显示 MDSS 和显示控制器已挂起，`mdss_gdsc` 关闭，`mmcx` 仍开。配置通路和 13 个 MMSS 节点的平均及峰值带宽均为零。 |
+| 256.803 秒 | [互连记录](../build/mm-lab-20261214/series-P2/P/after.log)先出现 `pre-gdsc`。共享内存 SH0、ACV 返回成功，随后单发 MM0 `0x600001df`。距离 MM0 归零 IRQ 为 60.284882060 秒。 |
+| 266.975 秒 | 等待约 10.17 秒后返回 `-110`。[寄存器](../build/mm-lab-20261214/series-P2/P/failure.log)中 TCS 0 的命令地址为 `0x50030`，请求完成标志为 1，状态为 `0x101`，最近一次有回执的 MM0 仍是撤回命令。 |
+
+[现场调用栈](../build/mm-lab-20261214/series-P2/P/stack.log)定位到任务 1220 在 `genpd_runtime_resume` 进入 `salami_mm0_before_gdsc` 后，经 `icc_set_bw`、`qcom_icc_bcm_voter_commit` 阻塞于 `rpmh_write_batch`。没有 `gdsc-on` 或驱动第二次申请。显示提交被拦截，时钟未打开。控制策略恢复为常开后[设备仍处于挂起](../build/mm-lab-20261214/series-P2/P/late-status.log)。USB 可用，[UFS 只读 64 KiB](../build/mm-lab-20261214/series-P2/P/storage.log)成功。
+
+### 恢复与结论
+
+[定时任务](../build/mm-lab-20261214/series-P2/return/return-check.log)发起正常重启。08:51:29 确认内置版 `40c88d6d` [亮屏并进入登录界面](../build/mm-lab-20261214/series-P2/return/display.log)。08:53:34 [核对内置镜像、16 项摘要和 UFS 直读](../build/mm-lab-20261214/series-P2/return/installed.log)通过，定时器已退出。内置版开机第 60.77 秒前出现 [WCD938x 音频检测告警](../build/mm-lab-20261214/series-P2/return/audio-boot.log)，与试验前相比新增 21 条，5 种内容在 12 月 10 日的日志中均有记录。声卡已枚举，未做实际音频功能验收。
+
+[18 轮实机表](phb110-mm-evidence-2026-12-14.tsv)只新增本轮。两路都撤回至少 60 秒时有 7 次超时，保留 MM1 的 3 次长窗口均恢复。样本分属不同实验，不能据此断言 MM1 是唯一原因。P 证明仅将 MM0 请求提前至显示域上电前不足以解决超时。下一项可单独对照关闭顺序，验证在显示域关闭后才撤回数据带宽，仍能否完成双路归零并正常恢复。应先验证撤回失败时如何处理，保留已知可用的内置版。
+
+[检查器](../scripts/probes/check-phb110-mm-evidence.py)交叉核对本轮调用栈、寄存器整行、任务、面板状态和电源域。[5 项反例](../build/mm-lab-20261214/series-P2/P/evidence-negative.log)均被拒绝。可从项目根目录复核本次失败和完整样本表。
+
+```bash
+b=build/mm-lab-20261214
+r="$b/series-P2/P"
+python3 -B scripts/probes/check-phb110-mm0-cycle.py "$r/before.log" "$r/after.log" \
+    --before-gdsc --expect-timeout "$r/failure.log"
+python3 -B scripts/probes/check-phb110-mm-evidence.py "$b" | cmp - docs/phb110-mm-evidence-2026-12-14.tsv
+```
