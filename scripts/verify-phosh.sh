@@ -54,6 +54,13 @@ chroot "$root" dpkg --print-architecture | tee "$destination/arm64-smoke.txt"
 chroot "$root" /usr/libexec/phosh --version | tee -a "$destination/arm64-smoke.txt"
 chroot "$root" phoc --version | tee -a "$destination/arm64-smoke.txt"
 chroot "$root" dpkg-query -W phrog | tee -a "$destination/arm64-smoke.txt"
+if [[ -f $root/usr/lib/udev/rules.d/80-salami-charge-limit.rules ]]; then
+    # udevadm requires /proc when opening the rules file. The unpacked root has none.
+    udevadm verify "$root/usr/lib/udev/rules.d/80-salami-charge-limit.rules"
+    systemctl --root="$root" is-enabled upower.service | tee -a "$destination/arm64-smoke.txt"
+    grep -qx '[01]' "$root/var/lib/upower/charging-threshold-status"
+    test "$(stat -c %s "$root/var/lib/upower/charging-threshold-status")" = 1
+fi
 if [[ -f $root/usr/lib/salami/check-ims ]]; then
     chroot "$root" dpkg-query -W modemmanager 81voltd gnome-calls callaudiod chatty \
         | tee -a "$destination/arm64-smoke.txt"

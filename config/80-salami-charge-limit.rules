@@ -1,0 +1,5 @@
+# UPower owns the saved switch. The SM8550 battery driver enforces both limits.
+# Never reapply thresholds on a change event after the user has turned them off.
+ACTION!="remove", SUBSYSTEM=="power_supply", KERNEL=="qcom-battmgr-bat", \
+  TEST=="charge_control_start_threshold", TEST=="charge_control_end_threshold", \
+  ENV{CHARGE_LIMIT}="75,80"

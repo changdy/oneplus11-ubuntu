@@ -13,6 +13,7 @@ python3-evdev
 zstd
 dmsetup
 phosh-core
+upower
 phrog
 phosh-osk-stevia
 xdg-desktop-portal-gtk
