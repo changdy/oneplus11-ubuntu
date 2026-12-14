@@ -2,7 +2,9 @@
 
 目标设备为 Bootloader 已解锁的国行一加 11 `PHB110`（`salami`）。参考项目基于 ColorOS 16，本机使用 ColorOS 15 `PHB110_15.0.0.831(CN01)`，已实测从外置 U 盘进入 Phosh，正常关机后回到 ColorOS 原 A 槽。系统使用 Linux `7.3.5` 的 Salami 补丁栈、Ubuntu 26.04 LTS ARM64（`resolute` 及其更新仓库）、Phosh 和 Phrog 登录界面。
 
-2026 年 12 月 5 日，这台测试机完成内置单系统安装。普通开机从 A 槽进入 Ubuntu，根文件系统是原厂约 456.2 GiB `userdata` 上的 ext4。内屏 Phosh 已使用 Adreno，双扬声器、双麦、蓝牙扫描、熄屏 Wi-Fi 和 4G 数据及重连通过真机验收。5G 实际数据仍待验收。[当前进度](docs/status.md) · [内置安装与回退记录](docs/validation.md#12-月-5-日单系统-userdata-安装)
+**当前主线为 [PHB110 F1.1 + USB 配套版](docs/phb110-f1-1-2026-12-14.md#主线组合与重建)。** `--f11-usb` 重建启动镜像，配套包提供蜂窝重连、VoLTE 开机注册、三段拨杆和限充。合并镜像已通过离线回归，尚未上机。手机仍使用 12 月 13 日内置启动修复版。两者的拨杆包和显示脚本不能混用。
+
+2026 年 12 月 5 日，这台测试机完成内置单系统安装。普通开机从 A 槽进入 Ubuntu，根文件系统是原厂约 456.2 GiB `userdata` 上的 ext4。内屏 Phosh 已使用 Adreno，双扬声器、双麦、蓝牙扫描、熄屏 Wi-Fi 和 4G 数据及重连在当日通过真机验收。12 月 14 日实测 LTE 重连与正常重启后的 IMS 注册已恢复，蜂窝外网 HTTPS 仍超时。5G 实际数据仍待验收。[当前进度](docs/status.md) · [内置安装与回退记录](docs/validation.md#12-月-5-日单系统-userdata-安装)
 
 这台建档电脑用 USB 数据线建立 NCM 链路。在仓库根目录打开 PowerShell，可使用本机已有的客户端密钥和已核验的手机主机公钥连接。
 
