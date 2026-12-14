@@ -22,6 +22,8 @@ DIGESTS = {
     "odm_a": "bebacb997b24f4dc2c659f4a782bdfa24278f29114ad6e5b995695445119207c",
 }
 PERSIST = "/dev/disk/by-partlabel/persist"
+DIRECT_LIB = "libsns_direct_channel_skel.so"
+DIRECT_SHA = "a3b827743369a2a0f24c155d891f1c26f517e6c721a54a3dbc52e6659d4005dc"
 
 
 def require_read_only(device):
@@ -136,7 +138,9 @@ def self_test():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true")
-    if parser.parse_args().self_test:
+    parser.add_argument("--direct", action="store_true")
+    args = parser.parse_args()
+    if args.self_test:
         self_test()
         return
     os.umask(0o077)
@@ -156,6 +160,16 @@ def main():
     with mounted(PERSIST, work / "persist", "ext4") as persist:
         copy_registry(persist / "sensors/registry", base / "sensors/persist")
     verify_index(base / "sensors")
+    if args.direct:
+        with mounted("/dev/disk/by-partlabel/dsp_a", work / "dsp_a", "ext4") as dsp:
+            source = dsp / "adsp" / DIRECT_LIB
+            if source.resolve() != source or not source.is_file():
+                raise ValueError("Unexpected DSP library path")
+            target = base / "dsp/adsp" / DIRECT_LIB
+            target.parent.mkdir(parents=True)
+            shutil.copyfile(source, target)
+            if check_output(["sha256sum", target]).decode().split()[0] != DIRECT_SHA:
+                raise ValueError("Unexpected PHB110 direct channel library")
     print("Prepared a private copy of the PHB110 sensor registry")
 
 

@@ -17,9 +17,9 @@ measure() {
 
 mode=${1:-sample}
 seconds=${2:-120}
-if (( $# > 2 )) || [[ ! $mode =~ ^(attach|sample|stage)$ || ! $seconds =~ ^[1-9][0-9]{0,3}$ ]] ||
+if (( $# > 2 )) || [[ ! $mode =~ ^(attach|sample|stage|direct)$ || ! $seconds =~ ^[1-9][0-9]{0,3}$ ]] ||
     (( seconds < 2 || seconds > 3600 )); then
-    echo "Usage: $0 [sample|stage|attach] [2..3600 seconds]" >&2
+    echo "Usage: $0 [sample|stage|attach|direct] [2..3600 seconds]" >&2
     exit 2
 fi
 if [[ $EUID != 0 || $(pwd -P) != /run/salami-als.* || $(stat -c %u:%a .) != 0:700 ||
@@ -48,8 +48,16 @@ if [[ ! -c /dev/fastrpc-adsp ]] || fuser -s /dev/fastrpc-adsp; then
     echo "ADSP FastRPC is missing or already in use. Leaving existing clients alone." >&2
     exit 2
 fi
-python3 -IB bin/stage-salami-ssc-live.py
 unit=${PWD##*/}-sensors
+if [[ $mode == direct ]]; then
+    python3 -IB bin/stage-salami-ssc-live.py --direct
+    exec systemd-run --quiet --collect --wait --pipe --unit="$unit" \
+        -p ProtectSystem=strict -p ProtectHome=yes -p "ReadWritePaths=$PWD/live/sensors/persist" \
+        -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p UMask=0077 \
+        -p RuntimeMaxSec="$((seconds + 45))s" -p MemoryMax=96M -p LimitFSIZE=12582912 \
+        /usr/bin/python3 -IB "$PWD/bin/check-salami-light.py" --seconds "$seconds" --direct-root "$PWD/live"
+fi
+python3 -IB bin/stage-salami-ssc-live.py
 log=$PWD/rpc.log
 systemd-run --quiet --collect --unit="$unit" \
     -p ProtectSystem=strict -p ProtectHome=yes -p "ReadWritePaths=$PWD/live/sensors/persist" \

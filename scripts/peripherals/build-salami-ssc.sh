@@ -32,11 +32,12 @@ cc=(aarch64-linux-gnu-gcc -static -O2 -Iinclude)
 sed -i '/^int main(/,/^{/ { /^{$/a\    setvbuf(stdout, NULL, _IOLBF, 0);
 }' hexagonrpcd/rpcd.c
 grep -q 'setvbuf(stdout' hexagonrpcd/rpcd.c
-"${cc[@]}" -std=gnu17 -pthread -DHEXAGONRPC_VERBOSE \
-    hexagonrpcd/{apps_mem,apps_std,hexagonfs,hexagonfs_mapped,hexagonfs_plat_subtype_name,hexagonfs_virt_dir,iobuffer,listener,localctl,rpcd,rpcd_builder}.c \
-    hexagonrpcd/interface/{adsp_default_listener,adsp_listener,apps_mem,apps_std}.c \
-    libhexagonrpc/{error,handle,hexagonrpc,session}.c libhexagonrpc/interface/remotectl.c \
-    -o "$out/bin/hexagonrpcd"
+daemon_sources=(
+    hexagonrpcd/{apps_mem,apps_std,hexagonfs,hexagonfs_mapped,hexagonfs_plat_subtype_name,hexagonfs_virt_dir,iobuffer,listener,localctl,rpcd,rpcd_builder}.c
+    hexagonrpcd/interface/{adsp_default_listener,adsp_listener,apps_mem,apps_std}.c
+    libhexagonrpc/{error,handle,hexagonrpc,session}.c libhexagonrpc/interface/remotectl.c
+)
+"${cc[@]}" -std=gnu17 -pthread -DHEXAGONRPC_VERBOSE "${daemon_sources[@]}" -o "$out/bin/hexagonrpcd"
 "${cc[@]}" tests/test_iobuffer.c hexagonrpcd/iobuffer.c -o test_iobuffer
 "${cc[@]}" tests/test_hexagonfs.c hexagonrpcd/{hexagonfs,hexagonfs_mapped}.c -o test_hexagonfs
 "${cc[@]}" tests/test_hexagonrpc.c libhexagonrpc/hexagonrpc.c -o test_hexagonrpc
@@ -60,6 +61,14 @@ python3 -IB "$repo/scripts/stage-salami-ssc-config.py" \
     fixture/vendor fixture/odm fixture/legacy/sensors
 cmp fixture/odm/qsh_ble.json fixture/legacy/sensors/config/qsh_ble.json
 grep -qx 'file=config=/vendor/etc/sensors/config' fixture/legacy/sensors/sns_reg.conf
+
+# Compile a separate listener with a single, private generic channel.
+patch --batch --fuzz=0 -p1 < "$repo/patches/hexagonrpc-salami-direct.patch"
+"${cc[@]}" -std=gnu17 -pthread -Ihexagonrpcd "${daemon_sources[@]}" \
+    "$repo/scripts/peripherals/salami-ssc-direct.c" -o "$out/bin/salami-ssc-direct"
+"${cc[@]}" -std=gnu17 -Ihexagonrpcd -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    "$repo/scripts/probes/test-salami-ssc-direct.c" -o test_salami_ssc_direct
+qemu-aarch64-static ./test_salami_ssc_direct
 
 cd "$out"
 install -m 755 stage/usr/bin/ssccli bin/

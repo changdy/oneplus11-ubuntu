@@ -1,0 +1,25 @@
+--- a/hexagonrpcd/apps_mem.c
++++ b/hexagonrpcd/apps_mem.c
+@@ -127,0 +128,6 @@
++extern const struct hrpc_method_def_interp4 als_share_def, als_release_def;
++extern uint32_t als_share(void *, const struct fastrpc_io_buffer *,
++                          struct fastrpc_io_buffer *);
++extern uint32_t als_release(void *, const struct fastrpc_io_buffer *,
++                            struct fastrpc_io_buffer *);
++
+@@ -133,2 +139,2 @@
+-	{ .def = NULL, .impl = NULL, },
+-	{ .def = NULL, .impl = NULL, },
++	{ .def = &als_share_def, .impl = als_share, },
++	{ .def = &als_release_def, .impl = als_release, },
+--- a/hexagonrpcd/rpcd.c
++++ b/hexagonrpcd/rpcd.c
+@@ -45,0 +46,2 @@
++#include <pthread.h>
++extern void *als_worker(void *);
+@@ -437 +439,5 @@
++	pthread_t als;
++	if (!attach_sns || n_progs || pthread_create(&als, NULL, als_worker, NULL))
++		goto err_close_dev;
++
+ 	start_reverse_tunnel(fd, device_dir, dsp);

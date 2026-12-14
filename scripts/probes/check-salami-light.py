@@ -19,6 +19,9 @@ def collect(stream, emit=print, clock=time.monotonic_ns):
     first = None
     count = 0
     for line in stream:
+        if line.startswith(b"SSC direct "):
+            emit(line.decode("utf-8", "replace").rstrip(), file=sys.stderr, flush=True)
+            continue
         if line.rstrip(b"\r\n") == NO_SERVICE:
             emit("SSC QMI service 400 is unavailable", file=sys.stderr)
             return 2
@@ -48,6 +51,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=int, default=120)
     parser.add_argument("--ssccli", default="ssccli")
+    parser.add_argument("--direct-root", help="use the PHB110 direct listener with this private tree")
     args = parser.parse_args()
     if not 2 <= args.seconds <= 86400:
         parser.error("--seconds must be between 2 and 86400")
@@ -55,8 +59,13 @@ def main():
     # libssc uses GLib timeouts. Bound discovery and shutdown separately.
     cmd = ["timeout", "-k", "2", str(args.seconds + 8), "stdbuf", "-oL",
            args.ssccli, "--sensor=light", f"--timeout={args.seconds}"]
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          env=dict(os.environ, LC_ALL="C")) as child:
+    env = dict(os.environ, LC_ALL="C")
+    if args.direct_root:
+        exe = os.path.join(os.path.dirname(os.path.realpath(__file__)), "salami-ssc-direct")
+        env["SALAMI_LIGHT_SECONDS"] = str(args.seconds)
+        cmd = ["timeout", "-k", "2", str(args.seconds + 35), exe,
+               "-f", "/dev/fastrpc-adsp", "-d", "adsp", "-s", "-R", args.direct_root]
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as child:
         try:
             result = collect(child.stdout)
             if result and child.wait() != 0:
@@ -65,6 +74,10 @@ def main():
         finally:
             if child.poll() is None:
                 child.terminate()
+                try:
+                    child.wait(timeout=4)
+                except subprocess.TimeoutExpired:
+                    child.kill()
 
 
 if __name__ == "__main__":

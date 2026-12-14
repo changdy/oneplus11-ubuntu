@@ -1,0 +1,152 @@
+PHB110: publish sensor SMEM and sleepstate before ADSP startup
+
+Use the COS15 table size and signal the AP awake state on the ADSP
+edge. Preserve an existing table and leave other boards unchanged.
+This opt-in trial is separate from the normal boot path.
+
+--- a/drivers/remoteproc/qcom_q6v5_pas.c
++++ b/drivers/remoteproc/qcom_q6v5_pas.c
+@@ -277,6 +277,40 @@
+ 	return ret;
+ }
+ 
++/* Prepare the PHB110 sensor table before releasing the ADSP. */
++static void qcom_pas_salami_sensor_smem(struct qcom_pas *pas)
++{
++	enum { OPLUS_SENSOR_ITEM = 130, OPLUS_SENSOR_BYTES = 5236 };
++	size_t length;
++	void *entry;
++	int ret;
++
++	if (!of_machine_is_compatible("oneplus,salami") ||
++	    !of_device_is_compatible(pas->dev->of_node, "qcom,sm8550-adsp-pas"))
++		return;
++
++	ret = qcom_smem_alloc(QCOM_SMEM_HOST_ANY, OPLUS_SENSOR_ITEM, OPLUS_SENSOR_BYTES);
++	if (ret == -EEXIST)
++		return;
++	if (ret) {
++		dev_warn(pas->dev, "Salami SSC SMEM allocation failed: %d\n", ret);
++		return;
++	}
++
++	entry = qcom_smem_get(QCOM_SMEM_HOST_ANY, OPLUS_SENSOR_ITEM, &length);
++	if (IS_ERR(entry) || length < OPLUS_SENSOR_BYTES) {
++		dev_warn(pas->dev, "Salami SSC SMEM lookup failed: %ld\n",
++			 IS_ERR(entry) ? PTR_ERR(entry) : (long)-EOVERFLOW);
++		return;
++	}
++
++	/* The stock PHB110 device tree defines no child sensor overrides. */
++	memset(entry, 0, OPLUS_SENSOR_BYTES);
++	/* Complete SMEM writes before the remote CPU starts. */
++	wmb();
++	dev_info(pas->dev, "Prepared Salami SSC SMEM item 130 (%u bytes)\n", OPLUS_SENSOR_BYTES);
++}
++
+ static int qcom_pas_start(struct rproc *rproc)
+ {
+ 	struct qcom_pas *pas = rproc->priv;
+@@ -334,6 +368,8 @@
+ 	if (ret)
+ 		goto release_pas_metadata;
+ 
++	qcom_pas_salami_sensor_smem(pas);
++
+ 	ret = qcom_pas_prepare_and_auth_reset(pas->pas_ctx);
+ 	if (ret) {
+ 		dev_err(pas->dev,
+--- a/drivers/soc/qcom/smp2p.c
++++ b/drivers/soc/qcom/smp2p.c
+@@ -516,6 +516,42 @@
+ 	.update_bits = smp2p_update_bits,
+ };
+ 
++/* The PHB110 sensor domain consumes the AP awake bit on the ADSP edge. */
++#define SALAMI_SEE_AWAKE	BIT(12)
++
++static bool salami_see_entry(struct smp2p_entry *entry)
++{
++	return entry->smp2p->remote_pid == 2 &&
++	       !strcmp(entry->name, "sleepstate") &&
++	       of_machine_is_compatible("oneplus,salami");
++}
++
++static int salami_see_awake(struct device *dev, bool awake)
++{
++	struct qcom_smp2p *smp2p = dev_get_drvdata(dev);
++	struct smp2p_entry *entry;
++
++	list_for_each_entry(entry, &smp2p->outbound, node) {
++		if (salami_see_entry(entry))
++			return smp2p_update_bits(entry, SALAMI_SEE_AWAKE,
++						 awake ? SALAMI_SEE_AWAKE : 0);
++	}
++
++	return 0;
++}
++
++static int smp2p_suspend(struct device *dev)
++{
++	return salami_see_awake(dev, false);
++}
++
++static int smp2p_resume(struct device *dev)
++{
++	return salami_see_awake(dev, true);
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(smp2p_pm_ops, smp2p_suspend, smp2p_resume);
++
+ static int qcom_smp2p_outbound_entry(struct qcom_smp2p *smp2p,
+ 				     struct smp2p_entry *entry,
+ 				     struct device_node *node)
+@@ -530,6 +566,13 @@
+ 	/* Make the logical entry reference the physical value */
+ 	entry->value = &out->entries[out->valid_entries].value;
+ 
++	if (salami_see_entry(entry)) {
++		writel(SALAMI_SEE_AWAKE, entry->value);
++		/* Publish the initial value before advertising this slot. */
++		wmb();
++		dev_info(smp2p->dev, "Salami SEE sleepstate ready\n");
++	}
++
+ 	out->valid_entries++;
+ 
+ 	entry->state = qcom_smem_state_register(node, &smp2p_state_ops, entry);
+@@ -794,6 +837,7 @@
+ 	.driver  = {
+ 		.name  = "qcom_smp2p",
+ 		.of_match_table = qcom_smp2p_of_match,
++		.pm = pm_sleep_ptr(&smp2p_pm_ops),
+ 	},
+ };
+ module_platform_driver(qcom_smp2p_driver);
+--- a/arch/arm64/boot/dts/qcom/sm8550-oneplus-salami.dts
++++ b/arch/arm64/boot/dts/qcom/sm8550-oneplus-salami.dts
+@@ -525,6 +525,13 @@
+ 	firmware-name = "qcom/sm8550/oneplus/salami/ipa_fws.mdt";
+ 	status = "okay";
+ };
++&{/smp2p-adsp} {
++	sleepstate {
++		qcom,entry-name = "sleepstate";
++		#qcom,smem-state-cells = <1>;
++	};
++};
++
+ &remoteproc_adsp {
+ 	firmware-name = "qcom/sm8550/oneplus/salami/adsp.mdt",
+ 			"qcom/sm8550/oneplus/salami/adsp_dtb.mdt";
+--- a/Documentation/devicetree/bindings/soc/qcom/qcom,smp2p.yaml
++++ b/Documentation/devicetree/bindings/soc/qcom/qcom,smp2p.yaml
+@@ -60,7 +60,7 @@
+       Two identifiers of the inbound and outbound smem items used for this edge.
+ 
+ patternProperties:
+-  "^master-kernel|slave-kernel|ipa-ap-to-modem|ipa-modem-to-ap|wlan-ap-to-wpss|wlan-wpss-to-ap$":
++  "^master-kernel|slave-kernel|ipa-ap-to-modem|ipa-modem-to-ap|wlan-ap-to-wpss|wlan-wpss-to-ap$|^sleepstate$":
+     type: object
+     description:
+       Each SMP2P pair contain a set of inbound and outbound entries, these are

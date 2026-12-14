@@ -7,7 +7,8 @@
 
 ## 验收方式
 
-在手机上保持同一条 `ssccli --sensor=light` 订阅。每条有效读数记录带时区的接收时间、
+在手机上保持同一条 `ssccli --sensor=light` 订阅，或锁定直接通道找到的单个光感。
+每条有效读数记录带时区的接收时间、
 相对第一条读数的单调时钟间隔和 lux。首条与至少一秒后的读数数值不同时通过。
 零照度有效。跳过负数、未完成的行和其他设备输出。脚本不设置背光，也不打开手电。
 时间为主机收到事件的时刻，无法据此还原 DSP 内部采样时刻。
@@ -38,8 +39,39 @@
   保存原始 `sns_reg_config` 和 JSON 修改时间。真机确认 105 个路径及时间戳与索引全部匹配。
   原有 initramfs 构建继续使用默认的合并模式。
 - 12:34 在同次开机内关闭临时监听器、换用新版本，完整等待 120 秒，没有观察到新的文件请求。
-  QRTR 节点 5 未发布 SSC 服务 400。还需在一次新开机的首次连接验证分目录版本，并在连接前采集传感器诊断。
-  当前证据不足以确定索引重写与服务缺失之间的因果关系。
+  QRTR 节点 5 未发布 SSC 服务 400。
+- 12:39 经机主授权正常重启当前 Ubuntu 一次。在本次开机的首次 FastRPC 连接前开启 ADSP 诊断。
+  分目录版本记录到 498 个注册表文件解析返回 0。前后光感平台、TCS3701 和 `sns_cm` 均成功。
+  工厂色温测试文件 `spectrum_test_data` 缺少组所有者，返回 5，未修改该文件。
+  随后固件报告 `Successfully initialized registry`，默认配置含 `ambient_light`。
+  索引重写消失，120 秒内仍未发布服务 400。原厂 Context Hub 使用的时差同步也已独立调用，
+  传感器进程收到偏移值，服务未出现。
+- 直接通道使用 `dsp_a` 上经过校验的原厂库。用静态 FastRPC 映射和私有 64 KiB DMA 缓冲区，
+  为该缓冲区实现共享和释放回调。固件创建通道并返回了真实的 SUID 查询事件。
+  查询全部公开条目后逐项读取属性，16 项中含注册表、设备模式、直接通道和数据记录服务，未看到光感。
+  固件的采集引擎报告 `avail=0`、`sdc_state=3`，并记录 SDC 活跃比例 100%。
+  这些现象仍不足以确定故障原因。
+- 约 13:00 电话测试会话完成另一次正常重启。该次首次连接仅在临时 RAM 副本中把
+  `dae.use_sdc` 从 1 改成 0，固件读到该组且解析成功。默认工具保持原厂设置。
+  随后同一直接通道返回 `registry` 标识列表非空，`ambient_light` 和
+  `ambient_light_rear` 列表均为空。尚未验证实际照度事件的编码、校准或变化。
+  两次正常重启后均重新核对并恢复 UPower 的 75% 和 80% 充电阈值。
+- 13:11 收尾时释放了临时监听器、挂载、映射、锁和四个 RAM 工作目录。
+  固件已加载的临时设置和 SMEM 项可能保留至下次启动。系统未报告失败单元，
+  Wi-Fi、USB 和 ADSP 在线，`boot_a` 摘要未变。
+
+## 待验证的内核时序
+
+[独立内核试验补丁](../patches/salami-ssc-early-trial.patch) 在启动 ADSP 前准备全局
+SMEM 项 130，保留已存在的项。Salami 设备树在 ADSP 边增加 `sleepstate`，
+内核在发布时设置位 12，休眠时清零，恢复时置位。原先的临时模块是在 ADSP 启动后才补充这些信息。
+
+在单独的 Linux 7.3.5 构建树用 `git apply --check` 核对补丁，再应用并编译
+`drivers/soc/qcom/smp2p.o`、`drivers/remoteproc/qcom_q6v5_pas.o` 和
+`qcom/sm8550-oneplus-salami.dtb`。反编译 DTB 确认 ADSP 节点与新增项。
+ARM64 QEMU 使用模拟内存调用补丁里的函数，验证机型、目标处理器、已有数据和休眠位处理。
+未构建或启动含该补丁的整机镜像。此补丁未进入默认构建。后续试启动需现场恢复条件，
+按仓库流程使用成套内核、设备树和模块，在首次连接前检查启动日志和传感器服务。
 
 ## 复验流程
 
@@ -64,19 +96,28 @@ SHA-256 后在该目录解包。按需要选择一种模式，使用新目录重
 | `bash bin/run-salami-light.sh sample 120` | 仅使用已经可用的 SSC 服务采样，默认模式 |
 | `bash bin/run-salami-light.sh stage` | 只检查配置提取和工厂索引，不连接 FastRPC |
 | `bash bin/run-salami-light.sh attach 120` | 在空闲的 ADSP 上准备 RAM 副本，启动临时文件服务，最多等 120 秒发现 SSC，再订阅光感 |
+| `bash bin/run-salami-light.sh direct 120` | 服务 400 缺失时，经 FastRPC 查询注册表和两个光感。最多等待 15 秒发现标识，再给首个可用光感单独开通道 |
 
-`attach` 遇到已发布的 SSC 直接采样，已有其他进程持有 FastRPC 时退出。
-`stage` 和 `attach` 核对内核、ADSP 和原厂分区，使用只读 dm 映射与禁止日志重放的 persist 挂载。
+`attach` 和 `direct` 遇到已发布的 SSC 直接使用 libssc，已有其他进程持有 FastRPC 时退出。
+准备文件树前核对内核、ADSP 和原厂分区，使用只读 dm 映射与禁止日志重放的 persist 挂载。
 监听器仅能写入 RAM 中的注册表副本，退出时停止，并设置独立运行时限。试验目录含本机校准数据，
 只应保留在私有 tmpfs。结束后核对挂载和监听器均已释放，再清理本轮临时目录。
 
 ## 本机记录
 
-[构建与 QEMU](../build/phb110-als-20261214/test3.log) ·
+[构建与 QEMU](../build/phb110-als-20261214/test6.log) ·
 [首次连接](../build/phb110-als-20261214/second-start.log) ·
 [目录与时间戳](../build/phb110-als-20261214/mtime.log) ·
 [新工具真机提取](../build/phb110-als-20261214/test3-live.log) ·
 [再次连接](../build/phb110-als-20261214/reattach.log) ·
 [配置请求和启动摘要](../build/phb110-als-20261214/final-status.log) ·
-[试验后状态](../build/phb110-als-20261214/final-status2.log)。
+[试验后状态](../build/phb110-als-20261214/final-status2.log) ·
+[分目录首次连接](../build/phb110-als-20261214/normal-registration.log) ·
+[时差同步](../build/phb110-als-20261214/time-trial.log) ·
+[直接通道属性](../build/phb110-als-20261214/dc9-result.log) ·
+[SDC 对照](../build/phb110-als-20261214/sdc-loaded.log) ·
+[直接光感查询](../build/phb110-als-20261214/test6-direct.log) ·
+[内核编译产物](../build/phb110-als-20261214/early-objects.sha) ·
+[模拟 SMEM 验证](../build/phb110-als-20261214/early-logic.log) ·
+[收尾状态](../build/phb110-als-20261214/clean-status.log)。
 本机日志、私有校准数据、二进制和固件不随代码分发。
