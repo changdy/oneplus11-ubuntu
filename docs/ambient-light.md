@@ -79,7 +79,7 @@
   `disabled`。不能以固件中的 `bus_instance` 直接匹配 Linux 的 `/dev/i2c-N` 编号。
   未对总线发起扫描、读写寄存器或更改控制器归属。
 
-## 待验证的内核时序
+## ADSP 启动前初始化试验
 
 [独立内核试验补丁](../patches/salami-ssc-early-trial.patch) 在启动 ADSP 前准备全局
 SMEM 项 130，保留已存在的项。Salami 设备树在 ADSP 边增加 `sleepstate`，
@@ -115,10 +115,67 @@ initramfs 和配套模块。反编译设备树后仅允许 ADSP 的 `sleepstate`
 | 试验内核 notes | `ec2df0bb5eb94f2c22ba97e3507a28ccc9df3f3a4155fbcced757c8f11e5e4b0` |
 | 更新事件时间的采样工具 | `92401cc84a9860f4c72eea6e1014acbe884082002470a2fbeb1ee487cfda1248` |
 
-现场无人，按机主要求未试启动。以后如获授权且具备恢复条件，只临时加载已核验的
-试验镜像。首次 FastRPC 连接前核对内核 notes、`sleepstate` 节点、ADSP 和启动
-日志中的 `Salami SEE`、`Salami SSC`。使用原厂配置和下方 `direct` 入口，
-分别记录服务 400、前后 SUID 和有效照度。试验后正常重启回原内置系统并复核。
+### 12 月 14 日临时启动结果
+
+机主最初要求暂不试启动，随后明确同意在无人现场的情况下直接重启。13:35 确认手机
+在登录页、无通话及运行中的容器，正常同步并进入 Bootloader。核对设备、已解锁、
+当前 A 槽可启动且已成功启动后，用 `fastboot boot` 加载上表试验镜像一次。
+未刷写分区或切槽。新启动标识前缀 `9a214168`，内核 notes、设备树节点、
+MSM 和 Iris 模块匹配。USB 和 Wi-Fi 自动恢复，未用现场按键，实屏未目视确认。
+
+| 内核启动后的时间 | 本机日志 |
+| --- | --- |
+| 0.179931 秒 | ADSP 的 `sleepstate` 就绪 |
+| 0.208162 秒 | 开始给 ADSP 上电 |
+| 0.253117 秒 | 已准备 SMEM 130，长度 5236 字节 |
+| 1.360942 秒 | ADSP 报告运行中 |
+
+首次连接使用原厂配置和 `direct 240`。105 条路径及时间戳核对通过，498 个注册表组
+成功解析，`spectrum_test_data` 仍报告缺少组所有者。固件报告注册表初始化完成。
+注册表标识非空，前后光感均返回空列表，发现阶段退出码 2，未进入 240 秒采样阶段。
+采集引擎仍报告 `avail=0` 和 `sdc_state=3`。
+
+13:38 的扩展查询与原内核的返回逐项相同，公开标识仍为 16 项，未发现光感、
+加速度计、陀螺仪及磁力计。13:39 通过固件实际读回 `dae.use_sdc=1` 和两组光感
+平台配置，确认此次没有沿用早前的临时改值。
+
+13:40:09 至 13:42:14 用 `attach 120` 等待标准接口，未观察到 SSC 服务 400。
+13:42:20 至 13:42:42 再开直接通道，注册表有标识，两个光感列表仍为空。
+13:42:46 清理了两个 RAM 目录和锁，核对监听器、挂载与映射已释放。
+此次结果表明这两项启动时序改动在本机上仍不足以让硬件传感器可用，
+不能推断芯片损坏。补丁继续仅供显式试验。
+
+[进入 Bootloader](../build/phb110-als-20261214/sscboot2/entry.log) ·
+[临时启动](../build/phb110-als-20261214/sscboot2/fastboot.log) ·
+[启动时序](../build/phb110-als-20261214/sscboot2/running2.log) ·
+[首次光感发现](../build/phb110-als-20261214/sscboot2/diag-early.log) ·
+[退出状态](../build/phb110-als-20261214/sscboot2/direct-end.log) ·
+[标识对照](../build/phb110-als-20261214/sscboot2/dc12-result.log) ·
+[原厂设置读回](../build/phb110-als-20261214/sscboot2/dc13-result.log) ·
+[试验系统状态](../build/phb110-als-20261214/sscboot2/service-observe.log) ·
+[服务等待](../build/phb110-als-20261214/sscboot2/attach.log) ·
+[开机约七分钟后复测](../build/phb110-als-20261214/sscboot2/final-direct.log) ·
+[清理](../build/phb110-als-20261214/sscboot2/clean.log)
+
+### 回到内置系统时连接异常
+
+13:42:51 在试验内核上再次核对 `boot_a` 仍为原摘要、手机处在登录页、没有通话、
+运行中的容器和关机阻止项。文件系统同步完成后，于 13:42:52 请求一次普通重启，
+没有再次进入临时启动流程。Windows 重新枚举出 USB NCM，USB IPv4 和已配对
+Wi-Fi 上的 SSH 都出现过 TCP 连接建立后等不到服务器版本行的情况。经 USB
+链路本地 IPv6 也未能登录。13:49:31 电脑仍看到 USB 网卡在线、Fastboot 设备数为 0。
+13:49:19 开始的 Wi-Fi 连接约 81 秒后被对端关闭。13:50:59 再查 USB 和 Wi-Fi，
+两个入口仍未能登录。没有收到可验证此次启动身份的内核日志。网络连接建立不能证明用户空间恢复。
+
+暂未确认此轮内核标识、桌面、通话、充电阈值和存储状态。现有证据不能确定故障原因，
+也无法将其归因于光感改动。不要把 13:35 开始的试验内核本身启动成功计作完整往返成功。
+恢复可用后先核对启动标识、内核 notes、`boot_a`，保留 pstore 与上一轮启动日志。
+
+[普通重启前检查](../build/phb110-als-20261214/sscboot2/return.log) ·
+[USB 等待](../build/phb110-als-20261214/sscboot2/usb-slow.log) ·
+[Wi-Fi 等待](../build/phb110-als-20261214/sscboot2/wifi-slow.log) ·
+[Wi-Fi 长连接](../build/phb110-als-20261214/sscboot2/wifi-final.log) ·
+[电脑端状态](../build/phb110-als-20261214/sscboot2/return-observation.log)
 
 ## 复验流程
 
