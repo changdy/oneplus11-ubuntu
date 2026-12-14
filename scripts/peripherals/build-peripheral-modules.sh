@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# != 2 || $EUID != 0 ]]; then
-    printf 'Usage (as root): %s PHOSH_BUILD_DIRECTORY NEW_MODULE_DIRECTORY\n' "$0" >&2
+if [[ $EUID != 0 || ($# != 2 && ! ($# == 3 && $3 == --hall-runtime)) ]]; then
+    printf 'Usage (as root): %s PHOSH_BUILD_DIRECTORY NEW_MODULE_DIRECTORY [--hall-runtime]\n' "$0" >&2
     exit 2
 fi
 
@@ -11,7 +11,7 @@ output=$(realpath -m -s -- "$2")
 [[ ! -e $output && ! -L $output ]] || { echo "Output already exists: $output" >&2; exit 2; }
 scratch=$(mktemp -d -- "$(dirname -- "$output")/.salami-modules.XXXXXXXX")
 printf 'Build directory: %s\n' "$scratch"
-exec unshare --mount --propagation private bash -s -- "$repo" "$base" "$scratch" "$output" <<'BUILD'
+exec unshare --mount --propagation private bash -s -- "$repo" "$base" "$scratch" "$output" "${3:-}" <<'BUILD'
 set -euo pipefail
 repo=$1 base=$2 scratch=$3 output=$4
 for subdir in kernel kernel-build; do
@@ -41,17 +41,39 @@ install -m 644 "$repo/scripts/probes/mxm1120-slider.c" "$scratch/mxm1120/"
 printf '%s\n' 'obj-m := mxm1120-slider.o' > "$scratch/mxm1120/Makefile"
 install -m 644 "$repo/scripts/probes/salami-hall-identify.c" "$scratch/identify/"
 printf '%s\n' 'obj-m := salami-hall-identify.o' > "$scratch/identify/Makefile"
-cp -a "$source/drivers/nfc/nxp-nci" "$scratch/nfc/drivers/nfc/"
-cp -a "$source/net/nfc" "$scratch/nfc/net/"
-patch --batch --fuzz=0 -d "$scratch/nfc" -p1 < "$repo/patches/salami-sn110-transport.patch"
-patch --batch --fuzz=0 -d "$scratch/nfc" -p1 < "$repo/patches/salami-sn110-cmd-error.patch"
+if [[ $5 == --hall-runtime ]]; then
+    mkdir "$scratch/overlay"
+    cp "$repo/scripts/probes/"{salami-hall-runtime-overlay.c,salami-runtime-overlay.h} "$scratch/overlay/"
+    "$obj/scripts/dtc/dtc" -q -I dts -O dtb "$repo/config/salami-hall-live-overlay.dts" -o "$modules/salami-hall-live.dtbo"
+    cat > "$scratch/overlay/blob.S" <<ASM
+.section .rodata, "a"
+.balign 8
+.global salami_hall_dtbo_start
+.global salami_hall_dtbo_end
+salami_hall_dtbo_start:
+.incbin "$modules/salami-hall-live.dtbo"
+salami_hall_dtbo_end:
+ASM
+    printf '%s\n' 'obj-m := salami_hall_runtime_overlay.o' 'salami_hall_runtime_overlay-y := salami-hall-runtime-overlay.o blob.o' > "$scratch/overlay/Makefile"
+    extra=(overlay)
+    files=("$scratch/overlay/salami_hall_runtime_overlay.ko")
+else
+    cp -a "$source/drivers/nfc/nxp-nci" "$scratch/nfc/drivers/nfc/"
+    cp -a "$source/net/nfc" "$scratch/nfc/net/"
+    patch --batch --fuzz=0 -d "$scratch/nfc" -p1 < "$repo/patches/salami-sn110-transport.patch"
+    patch --batch --fuzz=0 -d "$scratch/nfc" -p1 < "$repo/patches/salami-sn110-cmd-error.patch"
+    extra=(nfc/drivers/nfc/nxp-nci nfc/net/nfc/nci)
+    files=("$scratch/nfc/net/nfc/nci/nci.ko" "$obj/net/nfc/nfc.ko" "$obj/net/rfkill/rfkill.ko")
+fi
 
-for directory in ist8801 mxm1120 identify nfc/drivers/nfc/nxp-nci nfc/net/nfc/nci; do
+for directory in ist8801 mxm1120 identify "${extra[@]}"; do
     make -s -C "$source" O="$obj" M="$scratch/$directory" modules
 done
 install -m 644 "$scratch/ist8801/ist8801-hall.ko" "$scratch/mxm1120/mxm1120-slider.ko" \
-    "$scratch/identify/salami-hall-identify.ko" "$scratch/nfc/drivers/nfc/nxp-nci/"*.ko \
-    "$scratch/nfc/net/nfc/nci/nci.ko" "$obj/net/nfc/nfc.ko" "$obj/net/rfkill/rfkill.ko" "$modules/"
+    "$scratch/identify/salami-hall-identify.ko" "${files[@]}" "$modules/"
+if [[ $5 != --hall-runtime ]]; then
+    install -m 644 "$scratch/nfc/drivers/nfc/nxp-nci/"*.ko "$modules/"
+fi
 aarch64-linux-gnu-gcc -Wall -Wextra -Werror -O2 -static "$repo/scripts/probes/read-hall-slider.c" -o "$modules/read-hall-slider"
 release=$(cat "$obj/include/config/kernel.release")
 for module in "$modules/"*.ko; do

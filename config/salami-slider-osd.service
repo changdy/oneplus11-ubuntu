@@ -1,0 +1,11 @@
+[Unit]
+Description=Show the active feedback profile in Phosh
+PartOf=graphical-session.target
+BindsTo=fbd-alert-slider.service
+After=fbd-alert-slider.service
+ConditionPathExists=/dev/input/salami-alert-slider
+
+[Service]
+ExecStart=/usr/lib/salami/hall-slider/osd.py
+Restart=on-failure
+RestartSec=3

@@ -1,5 +1,4 @@
 # Classify the motor before the seat rules assign access to the active session.
 ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT}=="1", ATTRS{name}=="qcom-spmi-haptics", TAG+="uaccess", ENV{FEEDBACKD_TYPE}="vibra"
 # The I2C slider has a different device path from the generic platform slider.
-ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", DRIVERS=="ist8801-hall", ENV{ID_INPUT}="1", TAG+="uaccess", ENV{FEEDBACKD_TYPE}="alert-slider"
-ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", DRIVERS=="mxm1120-slider", ENV{ID_INPUT}="1", TAG+="uaccess", ENV{FEEDBACKD_TYPE}="alert-slider"
+ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", DRIVERS=="ist8801-hall|mxm1120-slider", ENV{ID_INPUT}="1", TAG+="uaccess", ENV{FEEDBACKD_TYPE}="alert-slider", SYMLINK+="input/salami-alert-slider"
