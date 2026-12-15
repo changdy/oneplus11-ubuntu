@@ -117,10 +117,12 @@ def overlays(scratch, case, disks):
     return files
 
 
-def boot(kernel, disks, out, case, timeout):
+def boot(kernel, disks, out, case, timeout, *, dtb=None):
     command = ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a72", "-smp", "2", "-m", "1024",
                "-nodefaults", "-nic", "none", "-display", "none", "-monitor", "none", "-serial", "stdio",
                "-no-reboot", "-kernel", str(kernel)]
+    if dtb is not None:
+        command += ["-dtb", str(dtb)]
     for lun, disk in disks.items():
         command += ["-drive", f"if=none,id=lun{lun},format=qcow2,file={disk}", "-device",
                     f"virtio-blk-device,drive=lun{lun},serial=salami-qemu-lun{lun},"
