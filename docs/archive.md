@@ -1,13 +1,15 @@
 # 一加 11 Ubuntu 项目档案
 
-2026-12-14 · PHB110 / 22811 · ColorOS 15 831 底包 · A 槽 Ubuntu 26.04.1 ARM64
+2026-12-15 · PHB110 / 22811 · ColorOS 15 831 底包 · A 槽 Ubuntu 26.04.1 ARM64
 
-**下次接设备先确认上次重启的结果。** 13:42 从光感试验内核请求重启，至 14:01 仍无法登录，未确认回到哪个内核或桌面。先保留上一轮日志，再决定是否试机。[当前进度](status.md) · [回程记录](ambient-light.md#回到内置系统时连接异常) · [实机操作约定](../AGENTS.md)
+**稳定标签 [`phb110-stable-2026.12.15`](stable-2026-12-15.md)** 对应内置 A 槽 `link6` 和配套服务，保留 12 月 13 日回退组。下次现场确认实屏和通话听感。[当前进度](status.md) · [USB 与通话整合记录](usb-voice-2026-12-15.md) · [实机操作约定](../AGENTS.md)
 
 ## 先选对版本
 
 | 用途 | 识别依据 | 已确认的范围 |
 | --- | --- | --- |
+| [12 月 15 日现机内置版](usb-voice-2026-12-15.md) | `boot_a` 前缀 `4da2647ec4c8`，运行 notes 前缀 `6f022bc0f701` | 内置和追加 DTB 配套，默认 NCM 传输通过。安装 [IMS 修复](phb110-ims-boot-2026-12-15.md)后三次普通重启均自动注册。`96fd52993787` 仅为失败对照。 |
+| [F1.1 + NCM 候选](phb110-usb-2026-12-14.md#晚间高速传输重置与内核修复) | `--f11-ncm`，`boot.img` 前缀 `79e0ebc7ff7c`，搭配本版拨杆包和显示脚本 | 含 USB 原厂信号参数、重连和 NCM 发送重试。两次构建一致，QEMU 通过，待实机临时启动。 |
 | [12 月 13 日内置版](boot-a-2026-12-13.md) | `boot_a` SHA-256 前缀 `cf08fba56d73`，配套 Iris v3 | 16 次临时启动、写入后两次普通重启通过。12 月 14 日光感试验回程前再次确认分区摘要。保留作恢复与对照。 |
 | [主线 F1.1 + USB](phb110-f1-1-2026-12-14.md#主线组合与重建) | `boot.img` 前缀 `f4f42a3ec18c`，ModemManager `+salami1`，配套拨杆包、显示脚本、IMS 和限充配置 | 主线组合见 `39033c7`。离线重建与 QEMU 通过，合并镜像尚未上机。USB 参数的 3 次重连、56 轮双向传输来自原内置版的临时试验。 |
 | [12 月 11 日整机备份](reflash-2026-12-11.md) | #4 启动镜像前缀 `258aa4ad2c94`，配套加密根归档 | 11:26 采集，缺少 13 日使用的完整 Iris v3 配置。与 08:05 的离线重建包分开保存。 |
@@ -41,6 +43,7 @@
 | [backups/](../backups/README.md) | 原厂加密分卷和校验清单、Ubuntu 备份清单。明文、恢复密钥和个人根归档不进 Git。 |
 | `references/` | 四个固定提交的子模块，以及[一加 Android 15 来源清单](../references/oneplus11-android15/README.md)。公开源码为 860，真机底包为 831。三个大源码副本仅本机保存。 |
 | `build/phb110-f11-usb-main-20261214/` | [主线配套包清单](../build/phb110-f11-usb-main-20261214/SHA256SUMS)，共 8 项。 |
+| `build/phb110-usb-voice-field2-20261215/` | [内置版打包清单](../build/phb110-usb-voice-field2-20261215/field-final/SHA256SUMS)，[实机回读和验证记录](../build/phb110-usb-voice-field2-20261215/README.md)。 |
 | `build/phb110-ubuntu-boot-a-20261213/` | [内置启动组清单](../build/phb110-ubuntu-boot-a-20261213/SHA256SUMS)，`repaired/` 和 `previous/` 分别保存修复版与旧版。 |
 | `build/phb110-recovery-20261211/`、`build/phb110-pretrial-20261212-2330/`、`build/phb110-reconstructed-0805-20261211/` | [11 日恢复包](../build/phb110-recovery-20261211/SHA256SUMS)、[12 日试机前备份](../build/phb110-pretrial-20261212-2330/SHA256SUMS)、[08:05 重建包](../build/phb110-reconstructed-0805-20261211/README.md)。 |
 | `build/host/wsl-distro/`、`build/migration-20261208/` | 前者是已注册的活动构建盘，后者是旧迁移包的 WSL tar、原始说明和校验清单。迁移清单按原 ZIP 布局记录，含当时的 Git 元数据，只用于原包。 |

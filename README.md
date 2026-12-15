@@ -4,9 +4,9 @@
 
 目标设备为 Bootloader 已解锁的国行一加 11 `PHB110`（`salami`）。参考项目基于 ColorOS 16，本机使用 ColorOS 15 `PHB110_15.0.0.831(CN01)`，已实测从外置 U 盘进入 Phosh，正常关机后回到 ColorOS 原 A 槽。系统使用 Linux `7.3.5` 的 Salami 补丁栈、Ubuntu 26.04 LTS ARM64（`resolute` 及其更新仓库）、Phosh 和 Phrog 登录界面。
 
-**当前主线为 [PHB110 F1.1 + USB 配套版](docs/phb110-f1-1-2026-12-14.md#主线组合与重建)。** `--f11-usb` 重建启动镜像，配套包提供蜂窝重连、VoLTE 开机注册、三段拨杆和限充。合并镜像已通过离线回归，尚未上机。手机仍使用 12 月 13 日内置启动修复版。两者的拨杆包和显示脚本不能混用。
+**PHB110 稳定基线 [`phb110-stable-2026.12.15`](docs/stable-2026-12-15.md)** 对应内置 A 槽的 [USB 与通话整合版 `link6`](docs/usb-voice-2026-12-15.md)。它沿用 12 月 13 日的显示配置。根盘上的 [IMS 开机修复](docs/phb110-ims-boot-2026-12-15.md)和 [80% 限充开关](docs/charge-limit.md)独立安装。只换启动镜像不会更新这两项。实机长稳、双向人声和显示唤醒仍待验收。
 
-**最后一次实机记录（12 月 14 日 14:01）**　光感试验结束后请求重启回内置系统，USB 和 Wi-Fi 均未恢复 SSH 登录。[回程记录](docs/ambient-light.md#回到内置系统时连接异常)尚未确认本次开机状态。下次实机排查先核对启动身份并保留日志。
+另保留 [F1.1 + USB](docs/phb110-f1-1-2026-12-14.md#主线组合与重建) 和 [F1.1 + NCM](docs/phb110-usb-2026-12-14.md#晚间高速传输重置与内核修复) 两组实验，分别使用 `--f11-usb` 和 `--f11-ncm` 构建。二者的合并镜像均只通过离线验证，勿将对应的拨杆包或显示脚本与内置版混用。
 
 2026 年 12 月 5 日，这台测试机完成内置单系统安装。普通开机从 A 槽进入 Ubuntu，根文件系统是原厂约 456.2 GiB `userdata` 上的 ext4。内屏 Phosh 已使用 Adreno，双扬声器、双麦、蓝牙扫描、熄屏 Wi-Fi 和 4G 数据及重连在当日通过真机验收。12 月 14 日实测 LTE 重连与正常重启后的 IMS 注册已恢复，蜂窝外网 HTTPS 仍超时。5G 实际数据仍待验收。[当前进度](docs/status.md) · [内置安装与回退记录](docs/validation.md#12-月-5-日单系统-userdata-安装)
 
@@ -18,7 +18,7 @@ ssh -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=bui
 
 同一局域网内也可通过 Wi-Fi SSH。先从 USB SSH 用 `ip -4 -o addr show dev wlp1s0 scope global` 查看手机当前地址，再把连接地址改为该 Wi-Fi 地址，同时加 `-o HostKeyAlias=192.168.77.2` 校验原主机公钥。当前手机的熄屏策略保留背光超时，关闭自动挂起和 Wi-Fi 省电。内置安装上可用 `sudo bash scripts/keep-wifi-on-screen-off.sh wlp1s0` 复现。
 
-**重建当前手机的 `boot_a`** 请按 [12 月 13 日内置启动修复版](docs/boot-a-2026-12-13.md)操作。该流程使用旧版镜像中的固件和配置，从源码编译内核、显示与视频驱动，最后对照真机回读的整分区 SHA-256。下方的通用 `phosh` 构建用于外置系统。
+**重建当前手机的 `boot_a`** 请按 [12 月 15 日整合版复验入口](docs/usb-voice-2026-12-15.md#复验入口)操作，最终整分区 SHA-256 前缀为 `4da2647ec4c8`。[12 月 13 日修复版](docs/boot-a-2026-12-13.md)保留作构建基础和回退。下方的通用 `phosh` 构建用于外置系统。
 
 恢复 12 月 11 日的旧系统时，请使用[当日配套的启动镜像与加密根归档](docs/reflash-2026-12-11.md)。旧根归档缺少现机启动时校验的 Iris v3 配置。
 
