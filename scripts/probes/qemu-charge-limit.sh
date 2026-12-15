@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Two cold boots of a disposable USB disk, no external network or physical devices.
+# Cold boots of a disposable USB disk, no external network or physical devices.
 set -euo pipefail
 if [[ ${1:-} != --private ]]; then
     exec unshare --mount --propagation private bash "$0" --private "$@"
 fi
 shift
-if [[ $# != 4 ]]; then
-    echo "Usage: $0 PHOSH_WORK PHB110_KERNEL_SOURCE CHARGE_RULE NEW_LINUX_OUTPUT" >&2
+if [[ $# != 4 && $# != 5 ]]; then
+    echo "Usage: $0 PHOSH_WORK PHB110_KERNEL_SOURCE CHARGE_RULE NEW_LINUX_OUTPUT [QUICK_SETTING_DEB]" >&2
     exit 2
 fi
 base=$(realpath -e -- "$1")
 kernel=$(realpath -e -- "$2")
 rule=$(realpath -e -- "$3")
 scratch=$(realpath -m -- "$4")
+if [[ $# == 5 ]]; then deb=$(realpath -e -- "$5"); fi
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 source "$here/phosh-test-disk.sh"
 phosh_test_root
@@ -36,8 +37,14 @@ make -s -C "$base/kernel" O="$base/kernel-build" M="$module" \
 install -m 644 "$rule" "$fixture/80-salami-charge-limit.rules"
 install -m 644 "$module/simulated_battery.ko" "$fixture/"
 install -m 755 "$here/charge-limit-guest.sh" "$fixture/check"
+phases=(ENABLE RESTORE)
+if [[ $# == 5 ]]; then
+    bash "$here/../stage-charge-limit.sh" root "$deb"
+    install -m 644 "$here/test-charge-tile.py" "$fixture/"
+    phases+=(DISABLED)
+fi
 phosh_test_disk
-for phase in ENABLE RESTORE; do
+for phase in "${phases[@]}"; do
     phosh_test_boot "$phase"
     grep -aE 'CHARGE_|LIMIT=' "$phase.log" || :
     grep -aFq "CHARGE_${phase}_PASS" "$phase.log"

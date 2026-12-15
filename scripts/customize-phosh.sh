@@ -55,14 +55,10 @@ install -D -m 644 "$project/config/salami-81voltd.conf" \
     "$root/etc/systemd/system/81voltd.service.d/65-salami.conf"
 install -D -m 755 "$project/scripts/check-salami-ims.py" "$root/usr/lib/salami/check-ims"
 bash "$project/scripts/stage-salami-ims-boot.sh" "$root"
-install -D -m 644 "$project/config/80-salami-charge-limit.rules" \
-    "$root/usr/lib/udev/rules.d/80-salami-charge-limit.rules"
-# UPower 1.91 reads an exact single byte. Preserve an existing opt-out.
-limit_state="$root/var/lib/upower/charging-threshold-status"
-if [[ ! -e $limit_state && ! -L $limit_state ]]; then
-    install -d -m 755 "$root/var/lib/upower"
-    printf '1' > "$limit_state"
-fi
+bash "$project/scripts/package-charge-limit.sh" "$root" "$work/charge-limit"
+install -m 644 "$work/charge-limit/salami-charge-limit_arm64.deb" "$work/delivery/"
+install -m 644 "$work/charge-limit/headers.sha256" "$work/delivery/charge-limit-headers.sha256"
+bash "$project/scripts/stage-charge-limit.sh" "$root" "$work/delivery/salami-charge-limit_arm64.deb"
 install -D -m 644 "$project/config/70-salami-feedbackd.rules" \
     "$root/usr/lib/udev/rules.d/70-salami-feedbackd.rules"
 install -D -m 644 "$project/config/70-salami-camera.rules" \
@@ -190,7 +186,7 @@ cat > "$root/etc/systemd/system/greetd.service.d/50-salami-firmware.conf" <<'EOF
 Wants=salami-import-gpu-firmware.service salami-prepare-gpu.service
 After=salami-import-gpu-firmware.service salami-prepare-gpu.service
 EOF
-systemctl --root="$root" enable greetd.service NetworkManager.service systemd-resolved.service upower.service \
+systemctl --root="$root" enable greetd.service NetworkManager.service systemd-resolved.service \
     bluetooth.service salami-import-gpu-firmware.service salami-kernel-relay.service
 systemctl --root="$root" set-default graphical.target
 systemctl --root="$root" mask systemd-firstboot.service

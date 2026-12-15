@@ -61,6 +61,15 @@ if [[ -f $root/usr/lib/udev/rules.d/80-salami-charge-limit.rules ]]; then
     grep -qx '[01]' "$root/var/lib/upower/charging-threshold-status"
     test "$(stat -c %s "$root/var/lib/upower/charging-threshold-status")" = 1
 fi
+if [[ -f $output/artifacts/salami-charge-limit_arm64.deb ]]; then
+    chroot "$root" dpkg-query -W salami-charge-limit | tee -a "$destination/arm64-smoke.txt"
+    systemctl --root="$root" is-enabled salami-charge-limit.service | tee -a "$destination/arm64-smoke.txt"
+    chroot "$root" env GSETTINGS_BACKEND=memory XDG_CURRENT_DESKTOP=Phosh:GNOME \
+        gsettings get sm.puri.phosh.plugins quick-settings | grep -F "'salami-charge-limit'"
+    grep -Fxq 'libphosh-plugin-salami-charge-limit.so: phosh-quick-setting-widget' \
+        "$root/usr/lib/aarch64-linux-gnu/phosh/plugins/giomodule.cache"
+    (cd "$root"; md5sum --strict --quiet -c var/lib/dpkg/info/salami-charge-limit.md5sums)
+fi
 if [[ -f $root/usr/lib/salami/check-ims ]]; then
     chroot "$root" dpkg-query -W modemmanager 81voltd gnome-calls callaudiod chatty \
         | tee -a "$destination/arm64-smoke.txt"
