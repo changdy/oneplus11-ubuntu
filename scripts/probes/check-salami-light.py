@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Watch a single SSC light subscription without changing the screen or flash."""
+"""Measure ambient light or survey independent SSC sensors without changing the scene."""
 
 import argparse
 from datetime import datetime
 from decimal import Decimal
+import math
 import os
 import re
 import subprocess
@@ -16,9 +17,24 @@ DIRECT = re.compile(rb"SSC light event ([1-9][0-9]{0,19}) ns ([0-9]+(?:\.[0-9]+)
 NO_SERVICE = b"Unable to initialize light sensor: SSC QMI Service not found"
 
 
+class LightChange:
+    """Keep the earliest pair of different values as possible baselines."""
+
+    def __init__(self):
+        self.first = self.changed = None
+
+    def add(self, now, value):
+        if self.first is None:
+            self.first = now, value
+        elif self.changed is None and value != self.first[1]:
+            self.changed = now, value
+        previous = self.first if value != self.first[1] else self.changed
+        if previous is not None and now - previous[0] >= 1_000_000_000:
+            return previous[1], value
+
+
 def collect(stream, emit=print, clock=time.monotonic_ns, *, direct=False):
-    first = None
-    first_change = None
+    light = LightChange()
     last_event = 0
     count = 0
     for line in stream:
@@ -43,18 +59,11 @@ def collect(stream, emit=print, clock=time.monotonic_ns, *, direct=False):
         value = Decimal(match[2 if direct else 1].decode("ascii"))
         stamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
         count += 1
-        if first is None:
-            first = now, value
-        elif first_change is None and value != first[1]:
-            first_change = now, value
-        elapsed = now - first[0]
+        pair = light.add(now, value)
+        elapsed = now - light.first[0]
         emit(f"{stamp} +{elapsed / 1e9:.3f}s {value} lux{event_label}", flush=True)
-        # Prefer the timestamp from the channel over the arrival time in a pipe.
-        # When the light returns to its initial value, the earliest changed
-        # sample may still be at least one second older than this event.
-        previous = first if value != first[1] else first_change
-        if previous is not None and now - previous[0] >= 1_000_000_000:
-            emit(f"PASS {previous[1]} -> {value} lux ({count} samples)", flush=True)
+        if pair:
+            emit(f"PASS {pair[0]} -> {value} lux ({count} samples)", flush=True)
             return 0
     if not count:
         emit("No SSC light measurements received", file=sys.stderr)
@@ -63,13 +72,129 @@ def collect(stream, emit=print, clock=time.monotonic_ns, *, direct=False):
     return 1
 
 
+LIGHTS = ("ambient_light", "ambient_light_rear")
+UNITS = {"accel": "m/s²", "gyro": "rad/s", "mag": "µT"}
+CLI_NAMES = {"ambient_light": "light", "accel": "accelerometer", "gyro": "gyroscope",
+             "mag": "magnetometer", "proximity": "proximity"}
+NUMBER = rb"(-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)"
+XYZ = re.compile(rb" ".join([NUMBER] * 3) + rb" status=[123]")
+# This ssccli prints "m/s" even for gyroscope. Preserve the numbers, but
+# don't assign an angular unit to its unverified output.
+CLI_UNITS = {"accel": "m/s²", "gyro": "m/s", "mag": "μT"}
+CLI_XYZ = re.compile(rb"X=" + NUMBER + rb" Y=" + NUMBER + rb" Z=" + NUMBER)
+
+
+class Survey:
+    """Discovery, usable samples and temporal evidence are separate facts."""
+
+    def __init__(self, emit=print):
+        self.emit = emit
+        self.light = {name: LightChange() for name in LIGHTS}
+        self.count = dict.fromkeys((*LIGHTS, *UNITS, "proximity"), 0)
+        self.first, self.last, self.pairs = {}, {}, {}
+        self.discovery = dict.fromkeys(self.count, "no reply")
+        self.source = None
+
+    def add(self, name, stamp, reading, *, direct):
+        if not self.last.get(name, -1) < stamp < 1 << 64:
+            return
+        if name in LIGHTS:
+            if not re.fullmatch(rb"[0-9]+(?:\.[0-9]+)? lux", reading):
+                return
+            value = Decimal(reading.split()[0].decode("ascii"))
+            pair = self.light[name].add(stamp, value)
+            if pair:
+                self.pairs.setdefault(name, pair)
+            text = f"{value} lux"
+        elif name in UNITS:
+            if not direct:
+                suffix = b" " + CLI_UNITS[name].encode()
+                if not reading.endswith(suffix):
+                    return
+                reading = reading[:-len(suffix)]
+            match = (XYZ if direct else CLI_XYZ).fullmatch(reading)
+            if not match or not all(math.isfinite(float(v)) for v in match.groups()):
+                return
+            unit = "raw (ssccli unit unverified)" if name == "gyro" and not direct else UNITS[name]
+            text = " ".join(v.decode("ascii") for v in match.groups()) + " " + unit
+        elif name == "proximity":
+            if not re.fullmatch(rb"(near|far) status=[123]" if direct else rb"near|far", reading):
+                return
+            text = reading.split()[0].decode("ascii")
+        else:
+            return
+        if direct and name not in LIGHTS:
+            text += " " + reading.split()[-1].decode("ascii")
+        self.count[name] += 1
+        self.first.setdefault(name, stamp)
+        self.last[name] = stamp
+        label = "event_ns" if direct else "received_ns"
+        wall = datetime.now().astimezone().isoformat(timespec="milliseconds")
+        self.emit(f"{wall} {name} {label}={stamp} {text}", flush=True)
+
+    def direct(self, stream):
+        for line in stream:
+            if line.startswith(b"SSC direct "):
+                self.emit(line.decode("utf-8", "replace").rstrip(), flush=True)
+                found = re.fullmatch(rb"SSC direct (\w+) SUID list (empty|nonempty)\n", line)
+                if found:
+                    self.discovery[found[1].decode()] = found[2].decode()
+                selected = re.fullmatch(rb"SSC direct source (\w+)\n", line)
+                if selected:
+                    self.source = selected[1].decode()
+                continue
+            evt = re.fullmatch(rb"SSC reading (\w+) ([1-9][0-9]{0,19}) (.+)\n", line)
+            if evt and evt[1].decode() == self.source and self.discovery.get(self.source) == "nonempty":
+                self.add(self.source, int(evt[2]), evt[3], direct=True)
+
+    def qmi(self, name, stream, clock=time.monotonic_ns):
+        self.discovery[name] = "libssc"
+        prefix = (CLI_NAMES[name].capitalize() + " sensor measurement: ").encode()
+        for line in stream:
+            if line.startswith(prefix) and line.endswith(b"\n"):
+                reading = line[len(prefix):].strip()
+                if name not in UNITS:
+                    reading = reading.lower()
+                self.add(name, clock(), reading, direct=False)
+
+    def summary(self):
+        verified = set()
+        for name, count in self.count.items():
+            span = self.last.get(name, 0) - self.first.get(name, 0)
+            detail = ""
+            if not count:
+                result = "no_samples"
+            elif name in self.pairs:
+                a, b = self.pairs[name]
+                detail = f" changed={a}->{b} lux"
+                result = "lux_changed"
+                verified.add(name)
+            elif name in LIGHTS:
+                result = "change_unconfirmed"
+            elif name == "proximity":
+                result = "state_received"
+                verified.add(name)
+            elif span >= 1_000_000_000:
+                result = "vector_stream"
+                verified.add(name)
+            else:
+                result = "short_stream"
+            self.emit(f"{name} discovery={self.discovery[name]} samples={count} span_ns={span} "
+                      f"result={result}{detail}",
+                      flush=True)
+        if not any(self.count.values()):
+            return 2
+        return 0 if verified.issuperset(UNITS) and "proximity" in verified and self.pairs else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seconds", type=int, default=120)
     parser.add_argument("--ssccli", default="ssccli")
     parser.add_argument("--direct-root", help="use the PHB110 direct listener with this private tree")
+    parser.add_argument("--survey", action="store_true", help="sample the six PHB110 sources separately")
     args = parser.parse_args()
-    limit = 3600 if args.direct_root else 86400
+    limit = 60 if args.survey else 3600 if args.direct_root else 86400
     if not 2 <= args.seconds <= limit:
         parser.error(f"--seconds must be between 2 and {limit}")
 
@@ -77,14 +202,38 @@ def main():
     cmd = ["timeout", "-k", "2", str(args.seconds + 8), "stdbuf", "-oL",
            args.ssccli, "--sensor=light", f"--timeout={args.seconds}"]
     env = dict(os.environ, LC_ALL="C")
+    env.pop("SALAMI_SSC_SURVEY", None)
+    if args.survey and not args.direct_root:
+        survey = Survey()
+        survey.discovery["ambient_light_rear"] = "not exposed by ssccli"
+        failed = False
+        for name, cli_name in CLI_NAMES.items():
+            cmd = ["timeout", "-k", "2", str(args.seconds + 8), "stdbuf", "-oL",
+                   args.ssccli, f"--sensor={cli_name}", f"--timeout={args.seconds}"]
+            with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as child:
+                survey.qmi(name, child.stdout)
+                if child.wait():
+                    failed = True
+                    print(f"{name} libssc failed", file=sys.stderr)
+        result = survey.summary()
+        return 2 if failed else result
     if args.direct_root:
         exe = os.path.join(os.path.dirname(os.path.realpath(__file__)), "salami-ssc-direct")
         env["SALAMI_LIGHT_SECONDS"] = str(args.seconds)
         # Allow up to 120 seconds for SUID discovery before sampling.
-        cmd = ["timeout", "-k", "2", str(args.seconds + 140), exe,
+        budget = args.seconds + 140
+        if args.survey:
+            env["SALAMI_SSC_SURVEY"] = "1"
+            budget = args.seconds * 7 + 50
+        cmd = ["timeout", "-k", "2", str(budget), exe,
                "-f", "/dev/fastrpc-adsp", "-d", "adsp", "-s", "-R", args.direct_root]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as child:
         try:
+            if args.survey:
+                survey = Survey()
+                survey.direct(child.stdout)
+                result = survey.summary()
+                return 2 if child.wait() else result
             result = collect(child.stdout, direct=bool(args.direct_root))
             if result and child.wait() != 0:
                 return 2

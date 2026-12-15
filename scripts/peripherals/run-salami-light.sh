@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start the listener only on explicit request and keep one light subscription.
+# Start the listener only on explicit request. Subscribe to one source at a time.
 set -euo pipefail
 umask 077
 export LC_ALL=C
@@ -17,9 +17,10 @@ measure() {
 
 mode=${1:-sample}
 seconds=${2:-120}
-if (( $# > 2 )) || [[ ! $mode =~ ^(attach|sample|stage|direct)$ || ! $seconds =~ ^[1-9][0-9]{0,3}$ ]] ||
-    (( seconds < 2 || seconds > 3600 )); then
-    echo "Usage: $0 [sample|stage|attach|direct] [2..3600 seconds]" >&2
+if [[ $mode == survey ]]; then seconds=${2:-10}; fi
+if (( $# > 2 )) || [[ ! $mode =~ ^(attach|sample|stage|direct|survey)$ || ! $seconds =~ ^[1-9][0-9]{0,3}$ ]] ||
+    (( seconds < 2 || seconds > 3600 )) || { [[ $mode == survey ]] && (( seconds > 60 )); }; then
+    echo "Usage: $0 [sample|stage|attach|direct] [2..3600 seconds] or survey [2..60 seconds per source]" >&2
     exit 2
 fi
 if [[ $EUID != 0 || $(pwd -P) != /run/salami-als.* || $(stat -c %u:%a .) != 0:700 ||
@@ -29,6 +30,11 @@ if [[ $EUID != 0 || $(pwd -P) != /run/salami-als.* || $(stat -c %u:%a .) != 0:70
 fi
 sha256sum --quiet -c SHA256SUMS
 if [[ $mode == sample ]] || has_ssc; then
+    if [[ $mode == survey ]]; then
+        LD_LIBRARY_PATH="$PWD/bin" python3 -IB bin/check-salami-light.py \
+            --ssccli "$PWD/bin/ssccli" --seconds "$seconds" --survey
+        exit
+    fi
     measure
     exit
 fi
@@ -70,13 +76,36 @@ if [[ ! -c /dev/fastrpc-adsp ]] || fuser -s /dev/fastrpc-adsp; then
     exit 2
 fi
 unit=${PWD##*/}-sensors
-if [[ $mode == direct ]]; then
-    python3 -IB bin/stage-salami-ssc-live.py --direct
+if [[ $mode == direct || $mode == survey ]]; then
+    flags=()
+    budget=$((seconds + 150))
+    if [[ $mode == survey ]]; then
+        flags+=(--survey)
+        budget=$((seconds * 7 + 60))
+    fi
+    launch=()
+    if [[ $mode == survey && ${SALAMI_SSC_EARLY:-} == 1 ]]; then
+        # SHA256SUMS in the one-boot package also covers the local snapshot.
+        grep -q '  live/sensors/persist/registry/sns_irq$' SHA256SUMS
+        grep -q '  live/dsp/adsp/libsns_direct_channel_skel.so$' SHA256SUMS
+        read -r elapsed _ </proc/uptime
+        echo "SSC staged at uptime $elapsed s"
+        if (( ${elapsed%%.*} >= 28 )) || fuser -s /dev/fastrpc-adsp; then
+            echo "Missed the early SSC window or ADSP became busy. Skipping." >&2
+            exit 2
+        fi
+        # A transient service otherwise waits for basic.target. Do not
+        # make any boot target or other consumer wait for this experiment.
+        launch+=(-p DefaultDependencies=no -p Conflicts=shutdown.target -p Before=shutdown.target)
+    else
+        python3 -IB bin/stage-salami-ssc-live.py --direct
+    fi
     exec systemd-run --quiet --collect --wait --pipe --unit="$unit" \
+        "${launch[@]}" \
         -p ProtectSystem=strict -p ProtectHome=yes -p "ReadWritePaths=$PWD/live/sensors/persist" \
         -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p UMask=0077 \
-        -p RuntimeMaxSec="$((seconds + 150))s" -p MemoryMax=96M -p LimitFSIZE=12582912 \
-        /usr/bin/python3 -IB "$PWD/bin/check-salami-light.py" --seconds "$seconds" --direct-root "$PWD/live"
+        -p RuntimeMaxSec="${budget}s" -p MemoryMax=96M -p LimitFSIZE=12582912 \
+        /usr/bin/python3 -IB "$PWD/bin/check-salami-light.py" --seconds "$seconds" --direct-root "$PWD/live" "${flags[@]}"
 fi
 python3 -IB bin/stage-salami-ssc-live.py
 log=$PWD/rpc.log

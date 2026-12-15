@@ -1,0 +1,24 @@
+[Unit]
+Description=PHB110 one-boot SSC registry timing experiment
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Conflicts=shutdown.target
+Before=shutdown.target
+ConditionPathExists=/var/lib/salami-ssc-once/armed
+ConditionPathExists=/etc/salami-userdata-build
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -IB /var/lib/salami-ssc-once/bin/run-salami-ssc-once.py
+RuntimeMaxSec=165s
+TimeoutStopSec=5s
+Restart=no
+UMask=0077
+ProtectHome=yes
+PrivateMounts=yes
+NoNewPrivileges=yes
+MemoryMax=160M
+LimitCORE=0
+
+[Install]
+WantedBy=sysinit.target

@@ -6,7 +6,79 @@ import unittest
 from pathlib import Path
 
 
-collect = runpy.run_path(str(Path(__file__).with_name("check-salami-light.py")))["collect"]
+probe = runpy.run_path(str(Path(__file__).with_name("check-salami-light.py")))
+collect = probe["collect"]
+Survey = probe["Survey"]
+
+
+class SurveyTest(unittest.TestCase):
+    def setUp(self):
+        self.out = []
+        self.survey = Survey(lambda line, **kwargs: self.out.append(line))
+
+    def source(self, name, events):
+        self.survey.direct([f"SSC direct {name} SUID list nonempty\n".encode(),
+                            f"SSC direct source {name}\n".encode()] +
+                           [f"SSC reading {name} {stamp} {value}\n".encode() for stamp, value in events])
+
+    def test_empty_and_missing(self):
+        self.survey.direct([b"SSC direct gyro SUID list empty\n", b"SSC reading gyro 2 1 2 3 status=3\n"])
+        self.assertEqual(self.survey.discovery['gyro'], 'empty')
+        self.assertEqual(self.survey.discovery['mag'], 'no reply')
+        self.assertEqual(self.survey.summary(), 2)
+
+    def test_independent(self):
+        self.source("ambient_light", [(1, "12 lux")])
+        self.source("ambient_light_rear", [(2_000_000_000, "20 lux")])
+        self.assertFalse(self.survey.pairs)
+        self.source("gyro", [(4, "1 2 status=2"), (5, "nan 2 3 status=3"),
+                             (6, "0 0 0 status=0"), (7, "0 0 0 status=2"),
+                             (7, "1 2 3 status=2"), (3, "1 2 3 status=2")])
+        self.survey.direct([b"SSC reading ambient_light 3000000000 24 lux\n"])
+        self.assertEqual(self.survey.count["gyro"], 1)
+        self.assertEqual(self.survey.summary(), 1)
+        self.assertFalse(self.survey.pairs)
+
+    def test_combined(self):
+        for name in ["accel", "mag", "gyro"]:
+            self.source(name, [(8, "-1 0 3e-4 status=2"), (1_000_000_008, "0 1 2 status=3")])
+        self.source("proximity", [(9, "far status=3")])
+        self.assertEqual(self.survey.summary(), 1)
+        self.source("ambient_light", [(1, "0 lux"), (1_000_000_001, "0.01 lux")])
+        self.assertEqual(self.survey.summary(), 0)
+
+    def test_independent_results(self):
+        self.source("ambient_light_rear", [(2, "5 lux"), (1_000_000_002, "6 lux")])
+        self.source("accel", [(1, "0 0 9.8 status=3"), (1_000_000_001, "0 0 9.8 status=3")])
+        self.source("gyro", [(1, "0 0 0 status=2")])
+        self.source("proximity", [(1, "near status=1")])
+        self.assertEqual(self.survey.summary(), 1)
+        summary = {line.split()[0]: line for line in self.out if " discovery=" in line}
+        self.assertIn("result=lux_changed", summary["ambient_light_rear"])
+        self.assertIn("result=no_samples", summary["ambient_light"])
+        self.assertIn("result=vector_stream", summary["accel"])
+        self.assertIn("result=short_stream", summary["gyro"])
+        self.assertIn("result=no_samples", summary["mag"])
+        self.assertIn("result=state_received", summary["proximity"])
+
+    def test_qmi(self):
+        self.survey.qmi("accel", [b"Gyroscope sensor measurement: X=5 Y=6 Z=7\n",
+                                 b"Accelerometer sensor measurement: X=-1 Y=2 Z=3 m/s\n",
+                                 "Accelerometer sensor measurement: X=-1 Y=2 Z=3 m/s²\n".encode()])
+        self.survey.qmi("mag", ["Magnetometer sensor measurement: X=-1 Y=2 Z=3 μT\n".encode()])
+        self.survey.qmi("gyro", [b"Gyroscope sensor measurement: X=1 Y=2 Z=3 m/s\n"])
+        self.survey.qmi("proximity", [b"Proximity sensor measurement: NEAR\n"])
+        self.assertEqual(self.survey.count["accel"], 1)
+        self.assertEqual(self.survey.count["proximity"], 1)
+        self.assertEqual(self.survey.count["gyro"], 1)
+        self.assertEqual(self.survey.count["mag"], 1)
+
+    def test_registry_is_not_a_sample(self):
+        self.survey.direct([b"SSC direct registry SUID list nonempty\n",
+                            b"SSC direct source registry\n",
+                            b"SSC direct registry default_sensors.accel data_bytes=17\n",
+                            b"SSC reading registry 1200 1 2 3 status=3\n"])
+        self.assertEqual(self.survey.summary(), 2)
 
 
 class LightTest(unittest.TestCase):

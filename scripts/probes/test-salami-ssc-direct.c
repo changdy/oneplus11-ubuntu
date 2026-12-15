@@ -6,13 +6,63 @@ static int mock_ioctl(int fd, unsigned long op, void *arg);
 #include "../peripherals/salami-ssc-direct.c"
 #undef ioctl
 
+static uint8_t wire[80];
+static size_t wire_size;
+
 static int mock_ioctl(int fd, unsigned long op, void *arg)
 {
+    if (op == FASTRPC_IOCTL_INVOKE) {
+        struct fastrpc_invoke *call = arg;
+        assert(fd == rpc_fd && call->sc == 0x03020000);
+        struct fastrpc_invoke_args *a = (void *)(uintptr_t)call->args;
+        uint32_t *hdr = (void *)(uintptr_t)a[0].ptr;
+        assert(a[0].length == 8 && hdr[0] == 9 && hdr[1] == a[1].length);
+        wire_size = hdr[1];
+        assert(wire_size >= 38 && wire_size <= sizeof(wire));
+        memcpy(wire, (void *)(uintptr_t)a[1].ptr, wire_size);
+        assert(wire[2] == wire_size-3 && wire[35] == wire_size-36 && wire[37] == wire_size-38);
+        return 0;
+    }
     static int calls;
     struct dma_buf_sync *sync = arg;
     assert(fd == 7 && op == DMA_BUF_IOCTL_SYNC);
     assert(sync->flags == (DMA_BUF_SYNC_READ | (calls++ % 2 ? DMA_BUF_SYNC_END : DMA_BUF_SYNC_START)));
     return 0;
+}
+
+static void test_requests(void)
+{
+    uint8_t id[16] = {7, [8]=8};
+    assert(!request(9, lookup, -1, "mag"));
+    assert(wire_size == 47 && wire[4] == 0 && wire[5] == 2);
+    assert(!memcmp(wire+38, (uint8_t[]){10,3,'m','a','g',16,1,24,0}, 9));
+    assert(!request(9, id, GYRO, NULL));
+    assert(wire_size == 43 && wire[4] == 1 && wire[5] == 2);
+    assert(!memcmp(wire+38, (uint8_t[]){13,0,0,32,65}, 5));
+    assert(!request(9, id, PROX, NULL));
+    assert(wire_size == 38 && wire[4] == 2 && wire[5] == 2);
+    assert(request(9, id, REGISTRY, NULL));
+    assert(request(9, id, IRQ, NULL));
+    assert(request(9, id, GYRO, "sns_irq"));
+    for (int i = 0; i < GROUP_COUNT; ++i) {
+        size_t n = strlen(groups[i]) + 1;
+        assert(!request(9, id, REGISTRY, groups[i]));
+        assert(wire_size == 40+n && wire[4] == 0 && wire[5] == 2);
+        assert(wire[13] == 7 && wire[22] == 8 && wire[38] == 10 && wire[39] == n);
+        assert(!memcmp(wire+40, groups[i], n));
+        uint8_t reply[192] = {0};
+        size_t bytes;
+        memcpy(reply, wire+38, n+2);
+        reply[n+2] = 18;
+        assert(registry_group(reply, n+4, &bytes) == i && bytes == 0);
+        reply[n+3] = 0x80;
+        reply[n+4] = 1;
+        assert(registry_group(reply, n+133, &bytes) == i && bytes == 128);
+        for (size_t j = 0; j < n+133; ++j)
+            assert(registry_group(reply, j, &bytes) < 0);
+        reply[2] = '?';
+        assert(registry_group(reply, sizeof(reply), &bytes) < 0);
+    }
 }
 
 static void test_discovery(void)
@@ -36,12 +86,42 @@ static void test_discovery(void)
             memcpy(p + 18 + len, suid, sizeof(suid));
         }
     }
-    assert(watch(ring, 7, -1, 1, id) == REAR && id[0] == 3);
+    assert(watch(ring, 7, -1, 1, id, NULL) == REAR && id[0] == 3);
+    struct inventory survey = {0};
+    assert(watch(ring, 7, -1, 1, id, &survey) == NAME_COUNT);
+    assert(survey.present[REAR] && survey.ids[REAR][0] == 3);
+    assert(survey.present[FRONT] && survey.ids[FRONT][0] == 4);
+    assert(survey.present[IRQ] && !survey.present[ACCEL]);
 }
 
 int main(void)
 {
+    test_requests();
     test_discovery();
+    float v[3];
+    uint8_t xyz[] = { 10,12,0,0,0x80,0xbf,0,0,0,0,0,0,0x80,0x3f,16,2 };
+    assert(decode_sample(xyz, sizeof(xyz), v, 3) == 2);
+    assert(v[0] == -1 && v[1] == 0 && v[2] == 1);
+    assert(!decode_sample(xyz, sizeof(xyz)-1, v, 3));
+    xyz[5] = 0xff;
+    assert(!decode_sample(xyz, sizeof(xyz), v, 3));
+    uint8_t separate[] = { 13,0,0,0,0,13,0,0,0,0,13,0,0,0x80,0xbf,16,3 };
+    assert(decode_sample(separate, sizeof(separate), v, 3) == 3 && v[2] == -1);
+    assert(!decode_sample(separate + 5, sizeof(separate)-5, v, 3));
+    uint8_t proximity[] = { 8,0,16,0xa0,1,24,1 };
+    unsigned near = 0;
+    assert(decode_proximity(proximity, sizeof(proximity), &near) == 1 && near == 0);
+    proximity[1] = 1;
+    assert(decode_proximity(proximity, sizeof(proximity), &near) == 1 && near == 1);
+    proximity[1] = 2;
+    assert(!decode_proximity(proximity, sizeof(proximity), &near));
+    proximity[1] = 1;
+    proximity[6] = 0;
+    assert(!decode_proximity(proximity, sizeof(proximity), &near));
+    assert(!decode_proximity(proximity, 4, &near));
+    assert(!report_sample(PROX, SENSOR_EVENT, 1, separate, sizeof(separate), 1));
+    assert(!report_sample(IRQ, SENSOR_EVENT, 1, separate, sizeof(separate), 1));
+    assert(!report_sample(ACCEL, SENSOR_EVENT, 1, separate, sizeof(separate), 0));
     uint8_t msg[48] = { 10, 13 };
     uint8_t id[16];
     int present;

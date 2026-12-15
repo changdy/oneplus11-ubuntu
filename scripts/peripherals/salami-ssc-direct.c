@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-/* FastRPC generic channel for a single PHB110 light source. */
+/* FastRPC generic channel. Only one physical source per channel. */
 #include <inttypes.h>
 #include <linux/dma-buf.h>
 #include <math.h>
@@ -18,14 +18,31 @@
 #include <libhexagonrpc/handle.h>
 #include "listener.h"
 
-enum { RING = 65536, SUID_REQ = 512, SUID_EVENT = 768, ON_CHANGE = 514, SENSOR_EVENT = 1025 };
-enum { REGISTRY, FRONT, REAR, IRQ, TIMER, RESAMPLER, ACCEL, FOLD, REMOTE, DAE, NAME_COUNT };
+enum { RING = 65536, SUID_REQ = 512, REG_READ = 512, REG_EVENT = 514, STREAM = 513, ON_CHANGE = 514,
+       SUID_EVENT = 768, PROX_EVENT = 769, SENSOR_EVENT = 1025 };
+enum { REGISTRY, FRONT, REAR, ACCEL, GYRO, MAG, PROX, IRQ, TIMER, ASYNC_PORT, DAE,
+       RESAMPLER, FOLD, REMOTE, DIAG, THRESHOLD, TEMP, PRESSURE, NAME_COUNT };
 static const char *const names[NAME_COUNT] = {
     [REGISTRY]="registry", [FRONT]="ambient_light", [REAR]="ambient_light_rear",
-    [IRQ]="interrupt", [TIMER]="timer", [RESAMPLER]="resampler", [ACCEL]="accel",
-    [FOLD]="fold_state", [REMOTE]="remote_proc_state", [DAE]="data_acquisition_engine"
+    [ACCEL]="accel", [GYRO]="gyro", [MAG]="mag", [PROX]="proximity",
+    [IRQ]="interrupt", [TIMER]="timer", [ASYNC_PORT]="async_com_port",
+    [DAE]="data_acquisition_engine", [RESAMPLER]="resampler", [FOLD]="fold_state",
+    [REMOTE]="remote_proc_state", [DIAG]="diag_sensor", [THRESHOLD]="threshold",
+    [TEMP]="sensor_temperature", [PRESSURE]="pressure"
 };
 static const uint8_t lookup[16] = { [0 ... 15] = 0xab };
+/* Platform alternatives are not evidence of a particular populated chip.
+ * Never emit group data (which can include device-specific parameters). */
+static const char *const groups[] = {
+    "sns_irq", "dae", "sns_cm", "sns_dynamic_libraries",
+    "default_sensors.ambient_light", "default_sensors.proximity",
+    "default_sensors.accel", "default_sensors.gyro", "default_sensors.mag",
+    "alsps_platform.config", "cct_rear_platform.config", "tmd2755_0_platform.config",
+    "bmi26x_0_platform.config", "icm4x6xx_0_platform.config",
+    "lsm6dsv_0_platform.config", "lsm6dsv_1_platform.config",
+    "ak0991x_0_platform.config", "mmc56x3x_0_platform.config"
+};
+enum { GROUP_COUNT = sizeof(groups) / sizeof(*groups) };
 static atomic_int ring_fd = -1;
 static uint64_t local_addr, remote_addr;
 static uint32_t handle;
@@ -36,6 +53,16 @@ static int is_light(int key)
 {
     return key == FRONT || key == REAR;
 }
+
+static int is_vector(int key)
+{
+    return key == ACCEL || key == GYRO || key == MAG;
+}
+
+struct inventory {
+    uint8_t ids[NAME_COUNT][16];
+    int present[NAME_COUNT];
+};
 
 static void stop_sampling(int sig)
 {
@@ -100,26 +127,78 @@ static int configure(uint32_t channel, const uint8_t *payload, uint32_t length)
 
 /* sns_direct_channel_config_msg.set_client_req, uncalibrated and unresampled.
  * All variable lengths here are below 128, so each uses one protobuf byte. */
-static int request(uint32_t channel, const uint8_t suid[16], uint32_t msg, const char *name)
+static int request(uint32_t channel, const uint8_t suid[16], int source, const char *name)
 {
+    /* Message 513 is a write on registry. Select the protocol by source,
+     * never by the payload size or the numeric request ID alone. */
+    uint32_t msg;
+    if (source == REGISTRY && name)
+        msg = REG_READ;
+    else if (source == -1 && name)
+        msg = SUID_REQ;
+    else if (!name && is_vector(source))
+        msg = STREAM;
+    else if (!name && (is_light(source) || source == PROX))
+        msg = ON_CHANGE;
+    else
+        return -1;
     size_t n = name ? strlen(name) : 0;
     if (n > 32)
         return -1;
     uint8_t buf[80] = { 0xa2, 6, 0, 13, 0, 0, 0, 0, 18, 24, 10, 18, 9, [21]=17,
                         [30]=16, 0, 24, 0, 26, 0, 18, 0, 10, 0 };
-    size_t len = name ? n + 44 : 38;
+    size_t len = source == REGISTRY ? n + 41 : name ? n + 44 : msg == STREAM ? 43 : 38;
     buf[2] = len - 3;
     memcpy(buf + 4, &msg, 4);
     memcpy(buf + 13, suid, 8);
     memcpy(buf + 22, suid + 8, 8);
     buf[35] = len - 36;
     buf[37] = len - 38;
-    if (name) {
+    if (source == REGISTRY) {
+        buf[39] = n + 1;
+        memcpy(buf + 40, name, n + 1);
+    } else if (name) {
         buf[39] = n;
         memcpy(buf + 40, name, n);
         memcpy(buf + 40 + n, (uint8_t[]){ 16, 1, 24, 0 }, 4);
+    } else if (msg == STREAM) {
+        /* sns_std_sensor_config.sample_rate, fixed32 field 1. */
+        float rate = 10.0f;
+        buf[38] = 13;
+        memcpy(buf + 39, &rate, sizeof(rate));
     }
     return configure(channel, buf, len);
+}
+
+/* sns_registry_read_event { name, data }. Only decode the outer envelope.
+ * As the entire ring is 64 KiB, lengths occupy at most three bytes. */
+static int registry_group(const uint8_t *p, size_t n, size_t *bytes)
+{
+    if (n < 5 || p[0] != 10 || !p[1] || p[1] > 33 || p[1] > n - 4)
+        return -1;
+    size_t len = p[1], pos = 2 + len;
+    if (!p[pos - 1])
+        --len;
+    if (p[pos++] != 18)
+        return -1;
+    size_t size = 0;
+    for (unsigned shift = 0; ; shift += 7) {
+        if (shift > 14 || pos >= n)
+            return -1;
+        unsigned byte = p[pos++];
+        size |= (byte & 127u) << shift;
+        if (!(byte & 128))
+            break;
+    }
+    if (size > n - pos)
+        return -1;
+    for (int i = 0; i < GROUP_COUNT; ++i) {
+        if (strlen(groups[i]) == len && !memcmp(p + 2, groups[i], len)) {
+            *bytes = size;
+            return i;
+        }
+    }
+    return -1;
 }
 
 /* Distinguish an empty list from a missing or malformed response. */
@@ -149,10 +228,12 @@ static int decode_id(const uint8_t *p, size_t n, uint8_t id[16], int *present)
     return -1;
 }
 
-/* sns_std_sensor_event. A light sample's first float is lux. */
-static int decode_light(const uint8_t *p, size_t n, float *lux)
+/* sns_std_sensor_event. Accept packed and unpacked floats. Never use a
+ * partial vector or substitute its magnitude for a light measurement. */
+static int decode_sample(const uint8_t *p, size_t n, float *out, size_t required)
 {
-    int have_data = 0, status = 0;
+    size_t count = 0;
+    int status = 0;
     while (n && *p) {
         uint8_t tag = *p++;
         --n;
@@ -169,25 +250,92 @@ static int decode_light(const uint8_t *p, size_t n, float *lux)
             }
             if (!bytes || bytes % 4 || bytes > n)
                 return 0;
-            if (!have_data)
-                memcpy(lux, p, 4);
-            have_data = 1;
+            for (size_t i = 0; i < bytes && count < required; i += 4) {
+                memcpy(out + count, p + i, 4);
+                if (!isfinite(out[count++]))
+                    return 0;
+            }
             p += bytes;
             n -= bytes;
         } else {
             return 0;
         }
     }
-    return have_data && status >= 1 && status <= 3 && isfinite(*lux) && *lux >= 0;
+    return count == required && status >= 1 && status <= 3 ? status : 0;
+}
+
+static int decode_light(const uint8_t *p, size_t n, float *lux)
+{
+    return decode_sample(p, n, lux, 1) && *lux >= 0;
+}
+
+/* PHB110 .831 libsnsapi: event 769, state, raw count and sample status.
+ * The count is not a distance in centimetres. */
+static int decode_proximity(const uint8_t *p, size_t n, unsigned *near)
+{
+    unsigned seen = 0, value[4] = {0};
+    while (n && *p) {
+        unsigned tag = *p++;
+        --n;
+        if (tag != 8 && tag != 16 && tag != 24)
+            return 0;
+        unsigned key = tag >> 3;
+        if (seen & (1u << key))
+            return 0;
+        seen |= 1u << key;
+        for (unsigned shift = 0; ; shift += 7) {
+            if (!n || (shift == 28 && *p > 15))
+                return 0;
+            unsigned byte = *p++;
+            --n;
+            value[key] |= (byte & 127) << shift;
+            if (!(byte & 128))
+                break;
+        }
+    }
+    if (seen != 14 || value[1] > 1 || value[3] < 1 || value[3] > 3)
+        return 0;
+    *near = value[1];
+    return value[3];
+}
+
+static int report_sample(int source, uint32_t event, uint64_t ts,
+                         const uint8_t *p, size_t len, int survey)
+{
+    float v[3];
+    int status;
+    if (is_light(source) && event == SENSOR_EVENT && decode_light(p, len, v)) {
+        if (survey)
+            printf("SSC reading %s %" PRIu64 " %.9f lux\n", names[source], ts, v[0]);
+        else
+            printf("SSC light event %" PRIu64 " ns %.9f Lux\n", ts, v[0]);
+        return 1;
+    }
+    if (!survey)
+        return 0;
+    if (is_vector(source) && event == SENSOR_EVENT && (status = decode_sample(p, len, v, 3))) {
+        printf("SSC reading %s %" PRIu64 " %.9g %.9g %.9g status=%d\n",
+               names[source], ts, v[0], v[1], v[2], status);
+        return 1;
+    }
+    unsigned near;
+    if (source == PROX && event == PROX_EVENT && (status = decode_proximity(p, len, &near))) {
+        printf("SSC reading proximity %" PRIu64 " %s status=%d\n",
+               ts, near ? "near" : "far", status);
+        return 1;
+    }
+    return 0;
 }
 
 /* The generic channel publishes a 16-byte header followed by a padded payload.
  * Bound this diagnostic to one pass over the ring, without wrapping old data. */
-static int watch(unsigned char *ring, int dma, int source, unsigned seconds, uint8_t id[16])
+static int watch(unsigned char *ring, int dma, int source, unsigned seconds, uint8_t id[16],
+                 struct inventory *survey)
 {
     size_t pos = 0;
     uint64_t last = 0;
     int reported[NAME_COUNT] = {0};
+    int seen[GROUP_COUNT] = {0};
     for (unsigned i = 0; i < seconds * 20 && !stopping; ++i) {
         usleep(50000);
         struct dma_buf_sync sync = { .flags=DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ };
@@ -218,16 +366,24 @@ static int watch(unsigned char *ring, int dma, int source, unsigned seconds, uin
                             names[key], present ? "nonempty" : "empty");
                     reported[key] = present + 1;
                 }
-                if (present && is_light(key)) {
+                if (survey) {
+                    survey->present[key] = present;
+                    if (present)
+                        memcpy(survey->ids[key], id, 16);
+                } else if (present && is_light(key)) {
                     selected = key;
                     break;
                 }
-            } else if (source >= 0 && event == SENSOR_EVENT && ts > last) {
-                float lux;
-                if (decode_light(p, len, &lux)) {
-                    printf("SSC light event %" PRIu64 " ns %.9f Lux\n", ts, lux);
-                    last = ts;
+            } else if (source == REGISTRY && event == REG_EVENT) {
+                size_t bytes;
+                int group = registry_group(p, len, &bytes);
+                if (group >= 0 && !seen[group]) {
+                    fprintf(stderr, "SSC direct registry %s data_bytes=%zu\n", groups[group], bytes);
+                    seen[group] = 1;
                 }
+            } else if (source >= 0 && ts > last &&
+                       report_sample(source, event, ts, p, len, survey != NULL)) {
+                last = ts;
             }
         }
         sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
@@ -236,10 +392,15 @@ static int watch(unsigned char *ring, int dma, int source, unsigned seconds, uin
         if (selected >= 0)
             return selected;
     }
-    return source;
+    if (source == REGISTRY && !stopping)
+        for (int i = 0; i < GROUP_COUNT; ++i)
+            if (!seen[i])
+                fprintf(stderr, "SSC direct registry %s no reply\n", groups[i]);
+    return source < 0 && survey && !stopping ? NAME_COUNT : source;
 }
 
-static int channel(unsigned char *ring, int dma, uint8_t id[16], int source, unsigned seconds)
+static int channel(unsigned char *ring, int dma, uint8_t id[16], int source, unsigned seconds,
+                   struct inventory *survey)
 {
     uint32_t size = RING, ch = 0;
     uint8_t create[] = { 10, 10, 13, 0, 0, 0, 0, 21, 0, 0, 0, 0, 16, 1 };
@@ -266,21 +427,27 @@ static int channel(unsigned char *ring, int dma, uint8_t id[16], int source, uns
     if (configure(ch, sync, sizeof(sync)))
         goto done;
     if (source < 0) {
-        /* Only FRONT and REAR can be selected by watch(). A failed diagnostic
-         * lookup must not suppress a working light source. */
+        /* A failed diagnostic lookup must not suppress a working sensor. */
         int requested = 0;
         for (int i = 0; i < NAME_COUNT; ++i) {
-            if (request(ch, lookup, SUID_REQ, names[i]))
+            if (request(ch, lookup, -1, names[i]))
                 fprintf(stderr, "SSC direct %s lookup failed\n", names[i]);
-            else if (is_light(i))
+            else if (is_light(i) || (survey && (is_vector(i) || i == PROX)))
                 requested = 1;
         }
         if (!requested)
             goto done;
-    } else if (request(ch, id, ON_CHANGE, NULL)) {
+    } else if (source == REGISTRY) {
+        for (int i = 0; i < GROUP_COUNT && !stopping; ++i) {
+            if (request(ch, id, REGISTRY, groups[i]))
+                goto done;
+            usleep(140000);
+        }
+    } else if (request(ch, id, source, NULL)) {
+        result = -2; /* This source refused its request. Still delete its channel. */
         goto done;
     }
-    result = watch(ring, dma, source, seconds, id);
+    result = watch(ring, dma, source, seconds, id, survey);
 done:
     {
         struct fastrpc_invoke_args del = BUFFER(&ch, 4);
@@ -288,7 +455,7 @@ done:
     }
 }
 
-static int sample(unsigned seconds)
+static int sample(unsigned seconds, int all)
 {
     struct fastrpc_alloc_dma_buf dma = { .size=RING };
     int rc = 2;
@@ -308,13 +475,37 @@ static int sample(unsigned seconds)
     uint8_t id[16];
     unsigned discovery = seconds < 15 ? 15 : seconds > 120 ? 120 : seconds;
     fprintf(stderr, "SSC direct discovery window %u s\n", discovery);
-    int source = channel(ring, dma.fd, id, -1, discovery);
-    if (source >= 0 && !stopping) {
+    struct inventory inventory = {0};
+    int source = channel(ring, dma.fd, id, -1, discovery, all ? &inventory : NULL);
+    if (all && source == NAME_COUNT && !stopping) {
+        const int targets[] = { ACCEL, GYRO, MAG, PROX, FRONT, REAR, REGISTRY };
+        rc = 0;
+        for (size_t i = 0; i < sizeof(targets)/sizeof(*targets) && !stopping; ++i) {
+            int key = targets[i];
+            if (!inventory.present[key])
+                continue;
+            if (key != REGISTRY && inventory.present[REGISTRY] &&
+                !memcmp(inventory.ids[key], inventory.ids[REGISTRY], 16)) {
+                fprintf(stderr, "SSC direct %s conflicts with registry\n", names[key]);
+                rc = 2;
+                continue;
+            }
+            fprintf(stderr, "SSC direct source %s\n", names[key]);
+            int result = channel(ring, dma.fd, inventory.ids[key], key,
+                                 key == REGISTRY ? 2 : seconds, &inventory);
+            if (result != key) {
+                fprintf(stderr, "SSC direct %s channel failed\n", names[key]);
+                rc = 2;
+                if (result != -2)
+                    break;
+            }
+        }
+    } else if (!all && is_light(source) && !stopping) {
         fprintf(stderr, "SSC direct source %s\n", names[source]);
-        if (channel(ring, dma.fd, id, source, seconds) == source)
+        if (channel(ring, dma.fd, id, source, seconds, NULL) == source)
             rc = 0;
     } else {
-        fprintf(stderr, "SSC direct could not resolve front or rear light SUID\n");
+        fprintf(stderr, "SSC direct discovery did not select a source\n");
     }
     atomic_store(&ring_fd, -1);
     struct fastrpc_mem_unmap u = { .fd=dma.fd, .length=RING, .vaddr=m.vaddrout };
@@ -338,10 +529,16 @@ void *als_worker(void *unused)
         exit(2);
     int seconds = atoi(duration);
     rpc_fd = atoi(fd);
-    if (seconds < 2 || seconds > 3600 || rpc_fd < 3)
+    const char *survey = getenv("SALAMI_SSC_SURVEY");
+    if (seconds < 2 || seconds > 3600 || rpc_fd < 3 ||
+        (survey && (strcmp(survey, "1") || seconds > 60)))
         exit(2);
     signal(SIGTERM, stop_sampling);
     signal(SIGINT, stop_sampling);
+    struct timespec entered;
+    if (survey && !clock_gettime(CLOCK_BOOTTIME, &entered))
+        fprintf(stderr, "SSC direct worker boottime=%jd.%09ld s\n",
+                (intmax_t)entered.tv_sec, entered.tv_nsec);
     /* Allow the reverse listener to finish initial registry service. */
     sleep(6);
     if (stopping)
@@ -350,7 +547,7 @@ void *als_worker(void *unused)
         fprintf(stderr, "SSC direct open failed %.240s\n", error);
         exit(2);
     }
-    int rc = sample(seconds);
+    int rc = sample(seconds, survey != NULL);
     hexagonrpc_close(rpc_fd, handle);
     exit(rc);
 }
