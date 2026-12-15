@@ -10,3 +10,6 @@
 [submodule "references/oneplus-negroni-arch-linux"]
 	path = references/oneplus-negroni-arch-linux
 	url = https://github.com/changdy/oneplus-negroni-arch-linux.git
+[submodule "references/salami-camera-cphy"]
+	path = references/salami-camera-cphy
+	url = https://github.com/fpestudios48/salami-camera-cphy.git

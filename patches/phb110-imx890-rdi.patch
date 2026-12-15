@@ -1,0 +1,69 @@
+--- a/drivers/media/platform/qcom/camss/camss-csid.c
++++ b/drivers/media/platform/qcom/camss/camss-csid.c
+@@ -783,7 +783,13 @@
+ 	if (!enable && csid->camss->res->version == CAMSS_8550 &&
+ 	    csid->phy.phy_sel == CSID_PHY_SEL_CPHY) {
+ 		void __iomem *base = csid->base;
+-
++		u32 hdr = readl(base + 0x210);
++
++		dev_info(csid->camss->dev,
++			 "CSID%u unmap vc=%u dt=%#x wc=%u packets=%u ecc=%x crc=%x bytes=%u/%u cfg1=%x\n",
++			 csid->id, (hdr >> 22) & 31, (hdr >> 16) & 63, hdr & 65535,
++			 readl(base + 0x240), readl(base + 0x244), readl(base + 0x248),
++			 readl(base + 0x520), readl(base + 0x524), readl(base + 0x510));
+ 		dev_info(csid->camss->dev,
+ 			 "CSID%u top=%x rx=%x done=%x rdi0=%x cfg=%x ctrl=%x mask=%x\n",
+ 			 csid->id, readl(base + 0x7c), readl(base + 0x9c),
+--- a/drivers/media/platform/qcom/camss/camss-csid-gen3.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-gen3.c
+@@ -200,10 +200,14 @@
+ 
+ 	val = RDI_CFG1_PACKING_FORMAT_MIPI;
+ 	val |= RDI_CFG1_PIX_STORE;
+-	val |= RDI_CFG1_DROP_H_EN;
+-	val |= RDI_CFG1_DROP_V_EN;
+-	val |= RDI_CFG1_CROP_H_EN;
+-	val |= RDI_CFG1_CROP_V_EN;
++	/* Full-frame PHB110 RDI0 has no crop window or drop patterns. */
++	if (csid->camss->res->version != CAMSS_8550 ||
++	    csid->phy.phy_sel != CSID_PHY_SEL_CPHY || port) {
++		val |= RDI_CFG1_DROP_H_EN;
++		val |= RDI_CFG1_DROP_V_EN;
++		val |= RDI_CFG1_CROP_H_EN;
++		val |= RDI_CFG1_CROP_V_EN;
++	}
+ 
+ 	writel(val, csid->base + CSID_RDI_CFG1(port));
+ 
+@@ -233,6 +237,10 @@
+ 	for (i = 0; i < MSM_CSID_MAX_SRC_STREAMS; i++)
+ 		if (csid->phy.en_vc & BIT(i)) {
+ 			__csid_configure_rdi_stream(csid, enable, i, 0);
++			/* Latch the configured path before enabling RX, as on CSID780. */
++			if (enable && !i && csid->camss->res->version == CAMSS_8550 &&
++			    csid->phy.phy_sel == CSID_PHY_SEL_CPHY)
++				writel(CSID_RUP_AUP_RDI(0), csid->base + CSID_RUP_AUP_CMD);
+ 			__csid_configure_rx(csid, &csid->phy, 0);
+ 			__csid_ctrl_rdi(csid, enable, i);
+ 		}
+--- a/drivers/media/platform/qcom/camss/camss-vfe-gen3.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe-gen3.c
+@@ -115,6 +115,17 @@
+ static void vfe_wm_stop(struct vfe_device *vfe, u8 wm)
+ {
+ 	wm = RDI_WM(wm);
++	if (vfe->camss->res->version == CAMSS_8550 && !vfe_is_lite(vfe) && wm == 23) {
++		void __iomem *base = vfe->base;
++
++		dev_info(vfe->camss->dev,
++			 "VFE%u wm23 cfg=%x incr=%x bus=%x/%x ccif=%x overflow=%x size=%x debug=%x/%x\n",
++			 vfe->id, readl(base + VFE_BUS_WM_CFG(wm)),
++			 readl(base + VFE_BUS_WM_FRAME_INCR(wm)),
++			 readl(base + 0xc28), readl(base + 0xc2c), readl(base + 0xc64),
++			 readl(base + 0xc68), readl(base + 0xc70),
++			 readl(base + 0x2588), readl(base + 0x258c));
++	}
+ 	writel(0, vfe->base + VFE_BUS_WM_CFG(wm));
+ }
+ 

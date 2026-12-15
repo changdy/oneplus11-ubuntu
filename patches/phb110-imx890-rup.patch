@@ -1,0 +1,81 @@
+--- a/drivers/media/platform/qcom/camss/camss.h
++++ b/drivers/media/platform/qcom/camss/camss.h
+@@ -144,6 +144,14 @@
+ 	bool legacy_phy;
+ };
+ 
++/* PHB110 lab: only the single CSIPHY2 -> matched CSID/VFE RDI0 path. */
++static inline bool phb110_csid_rup(const struct csid_device *csid, unsigned int port)
++{
++	return !port && csid->camss->res->version == CAMSS_8550 &&
++	       csid->phy.phy_sel == CSID_PHY_SEL_CPHY && csid->phy.csiphy_id == 2 &&
++	       csid->phy.en_vc == BIT(0) && !csid->tpg_linked;
++}
++
+ struct camss_camera_interface {
+ 	u8 csiphy_id;
+ 	struct csiphy_csi2_cfg csi2;
+--- a/drivers/media/platform/qcom/camss/camss-csid-gen3.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-gen3.c
+@@ -227,6 +227,8 @@
+ 	writel(val, csid->base + CSID_RDI_CFG0(port));
+ }
+ 
++static void csid_subdev_reg_update(struct csid_device *csid, int port_id, bool clear);
++
+ static void csid_configure_stream(struct csid_device *csid, u8 enable)
+ {
+ 	u8 i;
+@@ -237,11 +239,9 @@
+ 	for (i = 0; i < MSM_CSID_MAX_SRC_STREAMS; i++)
+ 		if (csid->phy.en_vc & BIT(i)) {
+ 			__csid_configure_rdi_stream(csid, enable, i, 0);
+-			/* Latch the configured path before enabling RX, as on CSID780. */
+-			if (enable && !i && csid->camss->res->version == CAMSS_8550 &&
+-			    csid->phy.phy_sel == CSID_PHY_SEL_CPHY)
+-				writel(CSID_RUP_AUP_RDI(0), csid->base + CSID_RUP_AUP_CMD);
+ 			__csid_configure_rx(csid, &csid->phy, 0);
++			if (enable && phb110_csid_rup(csid, i))
++				csid_subdev_reg_update(csid, i, false);
+ 			__csid_ctrl_rdi(csid, enable, i);
+ 		}
+ }
+@@ -291,6 +291,10 @@
+ 			val = readl(csid->base + CSID_CSI2_RDIN_IRQ_STATUS(i));
+ 			writel(val, csid->base + CSID_CSI2_RDIN_IRQ_CLEAR(i));
+ 
++			if (phb110_csid_rup(csid, i))
++				dev_info_ratelimited(csid->camss->dev,
++						     "CSID%u irq reset=%u rdi0=%x buf=%x\n",
++						     csid->id, reset_done, val, buf_done_val);
+ 			if (val & RUP_DONE_IRQ_STATUS)
+ 				/* clear the reg update bit */
+ 				csid_subdev_reg_update(csid, i, true);
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -557,7 +557,10 @@
+ 		output->gen2.active_num++;
+ 		ops->vfe_wm_update(vfe, output->wm_idx[0],
+ 				   output->buf[i]->addr[0], line);
+-		if (!ops->addr_update)
++		/* Defer only the initial update. Refill still runs in vfe_buf_done(). */
++		if (!ops->addr_update &&
++		    !(vfe->id < vfe->camss->res->csid_num &&
++		      phb110_csid_rup(&vfe->camss->csid[vfe->id], line->id)))
+ 			ops->reg_update(vfe, line->id);
+ 	}
+ 
+--- a/drivers/media/platform/qcom/camss/camss-vfe-gen3.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe-gen3.c
+@@ -114,6 +114,11 @@
+ 
+ static void vfe_wm_stop(struct vfe_device *vfe, u8 wm)
+ {
++	if (vfe->camss->res->version == CAMSS_8550 && !wm)
++		dev_info(vfe->camss->dev, "VFE%u rdi0 completed=%u active=%u\n",
++			 vfe->id, vfe->line[0].output.sequence,
++			 vfe->line[0].output.gen2.active_num);
++
+ 	wm = RDI_WM(wm);
+ 	if (vfe->camss->res->version == CAMSS_8550 && !vfe_is_lite(vfe) && wm == 23) {
+ 		void __iomem *base = vfe->base;

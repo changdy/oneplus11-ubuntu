@@ -1,0 +1,181 @@
+--- a/drivers/media/platform/qcom/camss/camss.h
++++ b/drivers/media/platform/qcom/camss/camss.h
+@@ -144,12 +144,19 @@
+ 	bool legacy_phy;
+ };
+ 
+-/* PHB110 lab: only the single CSIPHY2 -> matched CSID/VFE RDI0 path. */
++/* PHB110 lab: single VC0 on verified camera ports, RDI0 only. */
+ static inline bool phb110_csid_rup(const struct csid_device *csid, unsigned int port)
+ {
+-	return !port && csid->camss->res->version == CAMSS_8550 &&
+-	       csid->phy.phy_sel == CSID_PHY_SEL_CPHY && csid->phy.csiphy_id == 2 &&
+-	       csid->phy.en_vc == BIT(0) && !csid->tpg_linked;
++	unsigned int phy = csid->phy.csiphy_id;
++
++	if (port || csid->camss->res->version != CAMSS_8550 ||
++	    csid->phy.en_vc != BIT(0) || csid->tpg_linked)
++		return false;
++
++	if (csid->phy.phy_sel == CSID_PHY_SEL_CPHY)
++		return csid->phy.lane_cnt == 3 && (phy == 1 || phy == 2);
++	return csid->phy.phy_sel == CSID_PHY_SEL_DPHY &&
++	       csid->phy.lane_cnt == 4 && (phy == 3 || phy == 4);
+ }
+ 
+ struct camss_camera_interface {
+--- a/drivers/media/platform/qcom/camss/camss-csid-gen3.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-gen3.c
+@@ -128,8 +128,9 @@
+ 			<< CSI2_RX_CFG0_PHY_NUM_SEL;
+ 	}
+ 
+-	if (phy->phy_sel == CSID_PHY_SEL_CPHY)
+-		dev_info(camss->dev, "CSID%u C-PHY rx_cfg0=%#x\n", csid->id, val);
++	if (phb110_csid_rup(csid, 0))
++		dev_info(camss->dev, "CSID%u PHY%u rx_cfg0=%#x\n",
++			 csid->id, phy->csiphy_id, val);
+ 	writel(val, csid->base + CSID_CSI2_RX_CFG0);
+ 
+ 	val = CSI2_RX_CFG1_ECC_CORRECTION_EN;
+@@ -201,8 +202,7 @@
+ 	val = RDI_CFG1_PACKING_FORMAT_MIPI;
+ 	val |= RDI_CFG1_PIX_STORE;
+ 	/* Full-frame PHB110 RDI0 has no crop window or drop patterns. */
+-	if (csid->camss->res->version != CAMSS_8550 ||
+-	    csid->phy.phy_sel != CSID_PHY_SEL_CPHY || port) {
++	if (!phb110_csid_rup(csid, port)) {
+ 		val |= RDI_CFG1_DROP_H_EN;
+ 		val |= RDI_CFG1_DROP_V_EN;
+ 		val |= RDI_CFG1_CROP_H_EN;
+@@ -244,6 +244,8 @@
+ 			readl(csid->base + CSID_RDI_CTRL(0));
+ 			return;
+ 		}
++		csid->phb110_done = 0;
++		memset(csid->phb110_crc, 0, sizeof(csid->phb110_crc));
+ 		/* Reset arms the first stream. A reopen without reset needs
+ 		 * stale completion status cleared before the interrupt is armed.
+ 		 */
+@@ -341,7 +343,12 @@
+ 	 * before camss_buf_done() writes the new address and RUP/AUP.
+ 	 */
+ 	if (complete_rdi0) {
++		u32 n = ++csid->phb110_done;
++
+ 		readl(csid->base + CSID_TOP_IRQ_STATUS);
++		/* Sample the cumulative CSID780 RX error count, no IRQ logging. */
++		if (n == 1 || n == 10 || n == 20 || n == 30)
++			csid->phb110_crc[n / 10] = readl(csid->base + 0x248);
+ 		camss_buf_done(csid->camss, csid->id, 0);
+ 	}
+ 
+--- a/drivers/media/platform/qcom/camss/camss-csid.c
++++ b/drivers/media/platform/qcom/camss/camss-csid.c
+@@ -780,10 +780,14 @@
+ 	}
+ 
+ 	/* Capture pending status before powering down the 8550 Gen3 block. */
+-	if (!enable && csid->camss->res->version == CAMSS_8550 &&
+-	    csid->phy.phy_sel == CSID_PHY_SEL_CPHY) {
++	if (!enable && phb110_csid_rup(csid, 0)) {
+ 		void __iomem *base = csid->base;
+ 		u32 hdr = readl(base + 0x210);
++
++		dev_info(csid->camss->dev,
++			 "CSID%u done_irqs=%u crc_at_1_10_20_30=%u/%u/%u/%u\n",
++			 csid->id, csid->phb110_done, csid->phb110_crc[0], csid->phb110_crc[1],
++			 csid->phb110_crc[2], csid->phb110_crc[3]);
+ 
+ 		dev_info(csid->camss->dev,
+ 			 "CSID%u unmap vc=%u dt=%#x wc=%u packets=%u ecc=%x crc=%x bytes=%u/%u cfg1=%x\n",
+--- a/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
++++ b/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
+@@ -1223,7 +1223,7 @@
+ 	struct csiphy_device_regs *regs = csiphy->regs;
+ 	int i;
+ 
+-	if (csiphy->camss->res->version == CAMSS_8550 && csiphy->id == 2 &&
++	if (csiphy->camss->res->version == CAMSS_8550 && (csiphy->id == 1 || csiphy->id == 2) &&
+ 	    atomic_inc_return(&salami_irqs) == 256)
+ 		salami_mask(csiphy);
+ 
+@@ -1540,6 +1540,17 @@
+ 		if (c->phy_cfg == V4L2_MBUS_CSI2_DPHY) {
+ 			regs->lane_regs = &lane_regs_sm8550[0];
+ 			regs->lane_array_size = ARRAY_SIZE(lane_regs_sm8550);
++			/* OnePlus V212 marks the final four writes per lane
++			 * CSIPHY_SKEW_CAL. Test these two modes without that
++			 * optional calibration, retaining normal D-PHY timing.
++			 */
++			if (c->num_data == 4 && lane_mask == 0xd5 &&
++			    ((csiphy->id == 3 && link_freq == 379800000) ||
++			     (csiphy->id == 4 && link_freq == 563200000))) {
++				regs->lane_array_size -= 16;
++				dev_info(csiphy->camss->dev, "CSIPHY%u D-PHY no skew calibration\n",
++					 csiphy->id);
++			}
+ 		} else if (c->phy_cfg == V4L2_MBUS_CSI2_CPHY) {
+ 			regs->lane_regs = &lane_regs_sm8550_3ph[0];
+ 			regs->lane_array_size = ARRAY_SIZE(lane_regs_sm8550_3ph);
+@@ -1585,16 +1596,17 @@
+ 	 * 37cf951 with the matching 1500 preset.
+ 	 * The last entry in lane_regs_sm8550_3ph releases reset (0x1000).
+ 	 */
+-	if (csiphy->camss->res->version == CAMSS_8550 && csiphy->id == 2 &&
+-	    c->phy_cfg == V4L2_MBUS_CSI2_CPHY && lane_mask == 0x2a &&
+-	    link_freq == 537600000) {
++	if (csiphy->camss->res->version == CAMSS_8550 && c->phy_cfg == V4L2_MBUS_CSI2_CPHY &&
++	    lane_mask == 0x2a &&
++	    ((csiphy->id == 2 && link_freq == 537600000) ||
++	     (csiphy->id == 1 && link_freq == 421200000))) {
+ 		void __iomem *base = csiphy->base;
+ 
+ 		static const u8 masks[] = {
+ 			0xff, 0xff, 0xfb, 0xff, 0x7f, 0xff, 0xff, 0xef, 0xff, 0xff, 0xff,
+ 		};
+ 
+-		if (!salami_native_band)
++		if (csiphy->id == 2 && !salami_native_band)
+ 			band = &salami_band;
+ 		settle_cnt = band->settle_cnt;
+ 		writel_relaxed(0, base + 0x1084);
+@@ -1608,14 +1620,14 @@
+ 		writel_relaxed(lane_mask, base + 0x1014);
+ 		writel_relaxed(0x0e, base + 0x1000);
+ 		udelay(5);
+-		dev_info(csiphy->camss->dev, "CSIPHY2 C-PHY band %u mask %#x\n",
+-			 band->max_msps, lane_mask);
++		dev_info(csiphy->camss->dev, "CSIPHY%u C-PHY band %u mask %#x\n",
++			 csiphy->id, band->max_msps, lane_mask);
+ 		atomic_set(&salami_irqs, 0);
+ 		for (i = 0; i < ARRAY_SIZE(masks); i++)
+ 			writel_relaxed(masks[i], base + 0x102c + 4 * i);
+ 		udelay(100);
+ 		dev_info(csiphy->camss->dev,
+-			 "CSIPHY2 ctrl=%x lanes=%x power=%x common=%x\n",
++			 "CSIPHY%u ctrl=%x lanes=%x power=%x common=%x\n", csiphy->id,
+ 			 readl(base + 0x1000), readl(base + 0x1014),
+ 			 readl(base + 0x1018), readl(base + 0x101c));
+ 		return;
+@@ -1653,6 +1665,10 @@
+ 				 struct csiphy_config *cfg)
+ {
+ 	struct csiphy_device_regs *regs = csiphy->regs;
++
++	if (csiphy->camss->res->version == CAMSS_8550 && csiphy->id == 1 &&
++	    cfg->csi2->lane_cfg.phy_cfg == V4L2_MBUS_CSI2_CPHY)
++		salami_mask(csiphy);
+ 
+ 	if (csiphy->camss->res->version == CAMSS_8550 && csiphy->id == 2 &&
+ 	    cfg->csi2->lane_cfg.phy_cfg == V4L2_MBUS_CSI2_CPHY) {
+--- a/drivers/media/platform/qcom/camss/camss-csid.h
++++ b/drivers/media/platform/qcom/camss/camss-csid.h
+@@ -183,6 +183,7 @@
+ 	struct csid_testgen_config testgen;
+ 	bool tpg_linked;
+ 	struct csid_phy_config phy;
++	u32 phb110_done, phb110_crc[4];
+ 	struct v4l2_mbus_framefmt fmt[MSM_CSID_PADS_NUM];
+ 	struct v4l2_ctrl_handler ctrls;
+ 	struct v4l2_ctrl *testgen_mode;

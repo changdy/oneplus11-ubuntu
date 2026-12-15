@@ -1,4 +1,4 @@
-// PHB110 rear main camera, verified on the COS15 Kalama DTBO and ODM files.
+// Keep the legacy ID/scene fixtures separate from the 7.3.5 C-PHY lab.
 #include <dt-bindings/clock/qcom,sm8550-camcc.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/media/video-interfaces.h>
@@ -23,6 +23,12 @@
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1800000>;
 		};
+#ifdef PHB110_IMX890_CPHY
+		camera_vaf: ldo6 {
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+		};
+#endif
 	};
 	regulators-7 {
 		compatible = "qcom,pm8010-rpmh-regulators";
@@ -33,6 +39,15 @@
 		};
 	};
 };
+
+#ifdef PHB110_IMX890_CPHY
+&camera_vana { regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>; };
+&camera_vaux1 { regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>; };
+&camera_vdig { regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>; };
+&camera_vio { regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>; };
+&camera_vaf { regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>; };
+&camera_vaux2 { regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>; };
+#endif
 
 &tlmm {
 	main_cam_default: main-camera-default-state {
@@ -62,20 +77,35 @@
 };
 
 &cci0_i2c0 {
+#ifdef PHB110_IMX890_CPHY
+	main_camera: camera@10 {
+		compatible = "sony,imx890";
+		reg = <0x10>;
+#else
 	main_camera: camera@1a {
 		compatible = "sony,imx890";
 		reg = <0x1a>;
+#endif
 		clocks = <&camcc CAM_CC_MCLK2_CLK>;
 		assigned-clocks = <&camcc CAM_CC_MCLK2_CLK>;
 		assigned-clock-rates = <19200000>;
 		reset-gpios = <&tlmm 117 GPIO_ACTIVE_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&main_cam_default>;
+#ifdef PHB110_IMX890_CPHY
+		cam_vana-supply = <&camera_vana>;
+		cam_v_custom1-supply = <&camera_vaux1>;
+		cam_vdig-supply = <&camera_vdig>;
+		cam_vio-supply = <&camera_vio>;
+		cam_vaf-supply = <&camera_vaf>;
+		cam_v_custom2-supply = <&camera_vaux2>;
+#else
 		avdd-supply = <&camera_vana>;
 		dvdd-supply = <&camera_vdig>;
 		dovdd-supply = <&camera_vio>;
 		vaux1-supply = <&camera_vaux1>;
 		vaux2-supply = <&camera_vaux2>;
+#endif
 		orientation = <1>;
 		rotation = <90>;
 		status = "okay";
@@ -84,7 +114,11 @@
 			main_cam_ep: endpoint {
 				bus-type = <MEDIA_BUS_TYPE_CSI2_CPHY>;
 				data-lanes = <0 1 2>;
+#ifdef PHB110_SALAMI_MODE
+				link-frequencies = /bits/ 64 <537600000>;
+#else
 				link-frequencies = /bits/ 64 <708000000>;
+#endif
 				remote-endpoint = <&main_cam_csiphy>;
 			};
 		};
@@ -92,6 +126,11 @@
 };
 
 &camss {
+#ifdef PHB110_IMX890_CPHY
+	vdda-phy-supply = <&vreg_l1e>;
+	vdda-pll-supply = <&vreg_l3e>;
+	status = "okay";
+#endif
 	ports {
 		#address-cells = <1>;
 		#size-cells = <0>;

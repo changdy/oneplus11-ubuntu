@@ -1,0 +1,157 @@
+--- a/drivers/media/i2c/imx890.c
++++ b/drivers/media/i2c/imx890.c
+@@ -2,8 +2,8 @@
+ /*
+  * Sony IMX890 image sensor driver
+  *
+- * Register tables are the OnePlus Ace 3 (aston) stock module settings for
+- * its QTech main camera module. Driver structure follows s5k3p9.c.
++ * Register tables from salami-camera-cphy 37cf951, imx890.c.
++ * Driver structure follows s5k3p9.c.
+  */
+ 
+ #include <linux/clk.h>
+@@ -19,12 +19,12 @@
+ #include <media/v4l2-device.h>
+ #include <media/v4l2-fwnode.h>
+ 
+-/* Output PLL: 19.2 MHz / 2 * 295 / 2 = 1416 Msym/s, two symbols per cycle */
+-#define IMX890_LINK_FREQ_708MHZ		(708000ULL * HZ_PER_KHZ)
++/* Output PLL: 19.2 MHz / 2 * 224 / 2 = 1075.2 Msym/s, two symbols per cycle */
++#define IMX890_LINK_FREQ_SALAMI		(537600ULL * HZ_PER_KHZ)
+ #define IMX890_MCLK_FREQ_19P2MHZ	(19200 * HZ_PER_KHZ)
+ #define IMX890_DATA_TRIOS		3
+-/* Video timing: 19.2 MHz / 3 * 166 * 16 / (5 * 2) */
+-#define IMX890_PIXEL_RATE		1699840000ULL
++/* Video timing: 19.2 MHz / 3 * 316 * 16 / (5 * 4) */
++#define IMX890_PIXEL_RATE		1617920000ULL
+ 
+ #define IMX890_REG_CHIP_ID		CCI_REG16(0x0016)
+ #define IMX890_CHIP_ID			0x0890
+@@ -53,7 +53,7 @@
+ #define to_imx890(_sd)			container_of(_sd, struct imx890, sd)
+ 
+ static const s64 imx890_link_freq_menu[] = {
+-	IMX890_LINK_FREQ_708MHZ,
++	IMX890_LINK_FREQ_SALAMI,
+ };
+ 
+ struct imx890_reg_list {
+@@ -306,12 +306,12 @@
+ 
+ static const struct imx890_mode imx890_supported_modes[] = {
+ 	{
+-		/* 2x2 binned full field of view, 30.00 fps */
++		/* Salami 2x2 binned full field of view */
+ 		.width = 4096,
+ 		.height = 3072,
+ 		.hts = 15616,
+-		.vts = 3628,
+-		.exposure = 3580,
++		.vts = 3452,
++		.exposure = 3404,
+ 		.reg_list = {
+ 			.regs = imx890_4096x3072_mode,
+ 			.num_regs = ARRAY_SIZE(imx890_4096x3072_mode),
+@@ -467,6 +467,7 @@
+ 		goto error;
+ 
+ 	ret = __v4l2_ctrl_handler_setup(imx890->sd.ctrl_handler);
++	usleep_range(7400, 8000);
+ 
+ 	cci_write(imx890->regmap, IMX890_REG_MODE_SELECT,
+ 		  IMX890_MODE_STREAMING, &ret);
+@@ -487,7 +488,16 @@
+ 				  u64 streams_mask)
+ {
+ 	struct imx890 *imx890 = to_imx890(sd);
++	u64 first = 0, last = 0, mode = 0;
++	int err = 0;
+ 	int ret;
++
++	cci_read(imx890->regmap, IMX890_REG_MODE_SELECT, &mode, &err);
++	cci_read(imx890->regmap, CCI_REG8(0x0005), &first, &err);
++	msleep(80);
++	cci_read(imx890->regmap, CCI_REG8(0x0005), &last, &err);
++	dev_info(imx890->dev, "mode=%llu frame count=%llu/%llu read err=%d\n",
++		 mode, first, last, err);
+ 
+ 	ret = cci_write(imx890->regmap, IMX890_REG_MODE_SELECT, 0, NULL);
+ 	if (ret)
+@@ -501,7 +511,7 @@
+ static void imx890_update_pad_format(const struct imx890_mode *mode,
+ 				     struct v4l2_mbus_framefmt *fmt)
+ {
+-	fmt->code = MEDIA_BUS_FMT_SBGGR10_1X10;
++	fmt->code = MEDIA_BUS_FMT_SRGGB10_1X10;
+ 	fmt->width = mode->width;
+ 	fmt->height = mode->height;
+ 	fmt->field = V4L2_FIELD_NONE;
+@@ -561,7 +571,7 @@
+ 	if (code->index > 0)
+ 		return -EINVAL;
+ 
+-	code->code = MEDIA_BUS_FMT_SBGGR10_1X10;
++	code->code = MEDIA_BUS_FMT_SRGGB10_1X10;
+ 
+ 	return 0;
+ }
+@@ -573,7 +583,7 @@
+ 	if (fse->index >= ARRAY_SIZE(imx890_supported_modes))
+ 		return -EINVAL;
+ 
+-	if (fse->code != MEDIA_BUS_FMT_SBGGR10_1X10)
++	if (fse->code != MEDIA_BUS_FMT_SRGGB10_1X10)
+ 		return -EINVAL;
+ 
+ 	fse->min_width = imx890_supported_modes[fse->index].width;
+--- a/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
++++ b/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
+@@ -1326,6 +1326,11 @@
+ 	writel_relaxed(val, csiphy->base + CSIPHY_3PH_LNn_MISC1(l));
+ }
+ 
++/* Reference v2.1.2 1500 preset for the Salami sensor PLL. */
++static const struct csiphy_cphy_band salami_band = {
++	1500, 0x02e, 0x09, 0x03, 0x03, 0x3c,
++};
++
+ static void csiphy_gen2_config_lanes(struct csiphy_device *csiphy,
+ 				     u16 settle_cnt,
+ 				     const struct csiphy_cphy_band *band,
+@@ -1363,6 +1368,16 @@
+ 		default:
+ 			val = r->reg_data;
+ 			break;
++		}
++		if (band == &salami_band) {
++			switch (r->reg_addr) {
++			case 0x26c: case 0x66c: case 0xa6c:
++				val = 0x2f;
++				break;
++			case 0x28c: case 0x68c: case 0xa8c:
++				val = 0xf0;
++				break;
++			}
+ 		}
+ 		writel_relaxed(val, csiphy->base + r->reg_addr);
+ 		if (r->delay_us)
+@@ -1549,14 +1564,16 @@
+ 
+ 	/*
+ 	 * PHB110 IMX890. Use the reset and lane order from salami-camera-cphy
+-	 * 37cf951 and the Salami V212_ENHANCE values already in this kernel.
++	 * 37cf951 with the matching 1500 preset.
+ 	 * The last entry in lane_regs_sm8550_3ph releases reset (0x1000).
+ 	 */
+ 	if (csiphy->camss->res->version == CAMSS_8550 && csiphy->id == 2 &&
+ 	    c->phy_cfg == V4L2_MBUS_CSI2_CPHY && lane_mask == 0x2a &&
+-	    link_freq == 708000000) {
++	    link_freq == 537600000) {
+ 		void __iomem *base = csiphy->base;
+ 
++		band = &salami_band;
++		settle_cnt = band->settle_cnt;
+ 		writel_relaxed(0, base + 0x1084);
+ 		writel_relaxed(0, base + 0x108c);
+ 		udelay(1);

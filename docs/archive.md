@@ -41,7 +41,7 @@
 | --- | --- |
 | `scripts/`、`config/`、`patches/`、`docs/` | 主线实现、配置、补丁和验证记录。入口见 [README](../README.md)。 |
 | [backups/](../backups/README.md) | 原厂加密分卷和校验清单、Ubuntu 备份清单。明文、恢复密钥和个人根归档不进 Git。 |
-| `references/` | 四个固定提交的子模块，以及[一加 Android 15 来源清单](../references/oneplus11-android15/README.md)。公开源码为 860，真机底包为 831。三个大源码副本仅本机保存。 |
+| `references/` | 五个固定提交的[参考工程](../README.md#参考工程和取舍)，以及[一加 Android 15 来源清单](../references/oneplus11-android15/README.md)。公开源码为 860，真机底包为 831。三个大源码副本仅本机保存。 |
 | `build/phb110-f11-usb-main-20261214/` | [主线配套包清单](../build/phb110-f11-usb-main-20261214/SHA256SUMS)，共 8 项。 |
 | `build/phb110-usb-voice-field2-20261215/` | [内置版打包清单](../build/phb110-usb-voice-field2-20261215/field-final/SHA256SUMS)，[实机回读和验证记录](../build/phb110-usb-voice-field2-20261215/README.md)。 |
 | `build/phb110-ubuntu-boot-a-20261213/` | [内置启动组清单](../build/phb110-ubuntu-boot-a-20261213/SHA256SUMS)，`repaired/` 和 `previous/` 分别保存修复版与旧版。 |

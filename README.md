@@ -28,12 +28,13 @@ ssh -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=bui
 
 ## 参考工程和取舍
 
-| 工程 | 本工程采用的部分 |
+| 工程 | 用途与适用范围 |
 |---|---|
 | `references/oneplus11-mainline-linux` | 固定到 `f0dde104e823232dd484c0087749482767492068`。沿用 Linux 7.3.5 补丁、Salami 设备树、Android v4 启动镜像封装、GPU 固件只读导入、Wi-Fi 板级配置和音频配置。 |
 | `references/salami-mainline` | 对照 v7.3 的面板、触控和无线补丁。其启动配置使用固定的内置 Btrfs 根分区。 |
 | `references/ubuntu-oneplus-salami` | 对照 Ubuntu ARM64 软件源和 ALSA 包。其 Android 15 镜像使用不同的设备树和分区布局。 |
 | `references/oneplus-negroni-arch-linux` | 参考离线校验、USB 诊断、保留 `super` 等原厂分区的做法。其板级配置面向一加 10 Pro。 |
+| [`references/salami-camera-cphy`](references/salami-camera-cphy) | 高通 CAMSS C-PHY 补丁、IMX890 主摄驱动、S5K3P9 前摄配置，以及 RAW10 采集、对焦和 HDR 工具。移植前先核对[主摄 I²C 地址和六路供电](https://github.com/fpestudios48/salami-camera-cphy/blob/37cf951f1d4771248b9f2a88a5d264e7b994468b/docs/imx890-power-rails.md)。 |
 
 构建时用 `git archive` 在输出目录中展开固定提交，再应用本项目的启动与设备补丁。固件服务在手机上临时建立只读 `vendor_a` 映射，将匹配的 GPU 固件复制到 Ubuntu。Phosh 构建包含 GPU IOMMU 重试、渲染节点选择、音频 UCM、拓扑和 TFA9873 功放驱动。蜂窝 NV 原件保存在原厂分区，Ubuntu 使用两级副本。
 
@@ -41,7 +42,7 @@ ssh -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=bui
 
 ## 构建
 
-克隆项目后，初始化构建所需的参考仓库。其他三个子模块用于移植对照，可按需初始化。
+克隆项目后，初始化构建所需的参考仓库。其余子模块可按需初始化。
 
 ```sh
 git submodule update --init references/oneplus11-mainline-linux

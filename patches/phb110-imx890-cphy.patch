@@ -1,0 +1,164 @@
+--- a/drivers/media/i2c/imx890.c
++++ b/drivers/media/i2c/imx890.c
+@@ -79,16 +79,17 @@
+ 	"PN9",
+ };
+ 
+-/* Sequence of the five sensor rails on OnePlus Salami. */
++/* PHB110 sensor0. Include the shared focus rail even for fixed-focus captures. */
+ static const struct {
+ 	const char *name;
+ 	unsigned int delay_us;
+ } imx890_supply_settings[] = {
+-	{ "avdd", 0 },
+-	{ "vaux1", 0 },
+-	{ "dvdd", 0 },
+-	{ "dovdd", 2000 },
+-	{ "vaux2", 1000 },
++	{ "cam_vana", 1000 },
++	{ "cam_v_custom1", 1000 },
++	{ "cam_vdig", 1000 },
++	{ "cam_vio", 2000 },
++	{ "cam_vaf", 1000 },
++	{ "cam_v_custom2", 1000 },
+ };
+ 
+ #define IMX890_NUM_SUPPLIES	ARRAY_SIZE(imx890_supply_settings)
+@@ -1388,6 +1389,7 @@
+ 		return ret;
+ 	}
+ 
++	dev_info(imx890->dev, "chip ID 0x%04llx\n", val);
+ 	if (val != IMX890_CHIP_ID) {
+ 		dev_err(imx890->dev, "chip id mismatch: %x!=%llx\n",
+ 			IMX890_CHIP_ID, val);
+@@ -1459,7 +1461,7 @@
+ 
+ 	usleep_range(1000, 1500);
+ 	gpiod_set_value_cansleep(imx890->reset_gpio, 0);
+-	usleep_range(2000, 2500);
++	msleep(12);
+ 
+ 	return 0;
+ 
+@@ -1479,7 +1481,8 @@
+ 	usleep_range(1000, 1500);
+ 	clk_disable_unprepare(imx890->mclk);
+ 
+-	regulator_bulk_disable(IMX890_NUM_SUPPLIES, imx890->supplies);
++	for (int i = IMX890_NUM_SUPPLIES - 1; i >= 0; i--)
++		regulator_disable(imx890->supplies[i].consumer);
+ 
+ 	return 0;
+ }
+@@ -1525,14 +1528,16 @@
+ 		return dev_err_probe(imx890->dev, PTR_ERR(imx890->reset_gpio),
+ 				     "cannot get reset GPIO\n");
+ 
+-	for (i = 0; i < IMX890_NUM_SUPPLIES; i++)
+-		imx890->supplies[i].supply = imx890_supply_settings[i].name;
++	/* The normal bulk getter may return a dummy for a missing supply. */
++	for (i = 0; i < IMX890_NUM_SUPPLIES; i++) {
++		struct regulator_bulk_data *rail = &imx890->supplies[i];
+ 
+-	ret = devm_regulator_bulk_get(imx890->dev, IMX890_NUM_SUPPLIES,
+-				      imx890->supplies);
+-	if (ret)
+-		return dev_err_probe(imx890->dev, ret,
+-				     "failed to get supply regulators\n");
++		rail->supply = imx890_supply_settings[i].name;
++		rail->consumer = devm_regulator_get_optional(imx890->dev, rail->supply);
++		if (IS_ERR(rail->consumer))
++			return dev_err_probe(imx890->dev, PTR_ERR(rail->consumer),
++					     "missing %s supply\n", rail->supply);
++	}
+ 
+ 	ret = imx890_power_on(imx890->dev);
+ 	if (ret)
+--- a/drivers/media/platform/qcom/camss/camss-csid-gen3.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-gen3.c
+@@ -128,6 +128,8 @@
+ 			<< CSI2_RX_CFG0_PHY_NUM_SEL;
+ 	}
+ 
++	if (phy->phy_sel == CSID_PHY_SEL_CPHY)
++		dev_info(camss->dev, "CSID%u C-PHY rx_cfg0=%#x\n", csid->id, val);
+ 	writel(val, csid->base + CSID_CSI2_RX_CFG0);
+ 
+ 	val = CSI2_RX_CFG1_ECC_CORRECTION_EN;
+--- a/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
++++ b/drivers/media/platform/qcom/camss/camss-csiphy-3ph-1-0.c
+@@ -1328,10 +1328,11 @@
+ 
+ static void csiphy_gen2_config_lanes(struct csiphy_device *csiphy,
+ 				     u16 settle_cnt,
+-				     const struct csiphy_cphy_band *band)
++				     const struct csiphy_cphy_band *band,
++				     int array_size)
+ {
+ 	const struct csiphy_lane_regs *r = csiphy->regs->lane_regs;
+-	int i, array_size = csiphy->regs->lane_array_size;
++	int i;
+ 	u32 val;
+ 
+ 	for (i = 0; i < array_size; i++, r++) {
+@@ -1546,6 +1547,32 @@
+ 		settle_cnt = csiphy_settle_cnt_calc(link_freq, csiphy->timer_clk_rate);
+ 	}
+ 
++	/*
++	 * PHB110 IMX890. Use the reset and lane order from salami-camera-cphy
++	 * 37cf951 and the Salami V212_ENHANCE values already in this kernel.
++	 * The last entry in lane_regs_sm8550_3ph releases reset (0x1000).
++	 */
++	if (csiphy->camss->res->version == CAMSS_8550 && csiphy->id == 2 &&
++	    c->phy_cfg == V4L2_MBUS_CSI2_CPHY && lane_mask == 0x2a &&
++	    link_freq == 708000000) {
++		void __iomem *base = csiphy->base;
++
++		writel_relaxed(0, base + 0x1084);
++		writel_relaxed(0, base + 0x108c);
++		udelay(1);
++		writel_relaxed(0x7a, base + 0x101c);
++		writel_relaxed(1, base + 0x1018);
++		writel_relaxed(1, base + 0x1000);
++		udelay(1);
++		csiphy_gen2_config_lanes(csiphy, settle_cnt, band, regs->lane_array_size - 1);
++		writel_relaxed(lane_mask, base + 0x1014);
++		writel_relaxed(0x0e, base + 0x1000);
++		udelay(5);
++		dev_info(csiphy->camss->dev, "CSIPHY2 C-PHY band %u mask %#x\n",
++			 band->max_msps, lane_mask);
++		goto mask_irqs;
++	}
++
+ 	val = csiphy_get_lane_mask(c);
+ 	writel_relaxed(val, csiphy->base +
+ 		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 5));
+@@ -1563,10 +1590,11 @@
+ 		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 0));
+ 
+ 	if (csiphy_is_gen2(csiphy->camss->res->version))
+-		csiphy_gen2_config_lanes(csiphy, settle_cnt, band);
++		csiphy_gen2_config_lanes(csiphy, settle_cnt, band, regs->lane_array_size);
+ 	else
+ 		csiphy_gen1_config_lanes(csiphy, cfg, settle_cnt);
+ 
++mask_irqs:
+ 	/* IRQ_MASK registers - disable all interrupts */
+ 	for (i = 11; i < 22; i++) {
+ 		writel_relaxed(0, csiphy->base +
+@@ -1579,6 +1607,13 @@
+ {
+ 	struct csiphy_device_regs *regs = csiphy->regs;
+ 
++	if (csiphy->camss->res->version == CAMSS_8550 && csiphy->id == 2 &&
++	    cfg->csi2->lane_cfg.phy_cfg == V4L2_MBUS_CSI2_CPHY)
++		dev_info(csiphy->camss->dev, "CSIPHY2 3ph status0 %x %x %x\n",
++			 readl_relaxed(csiphy->base + 0x340),
++			 readl_relaxed(csiphy->base + 0x740),
++			 readl_relaxed(csiphy->base + 0xb40));
++
+ 	writel_relaxed(0, csiphy->base +
+ 			  CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->offset, 5));
+ 

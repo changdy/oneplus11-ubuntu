@@ -1,0 +1,62 @@
+--- a/drivers/media/platform/qcom/camss/camss-csid-gen3.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-gen3.c
+@@ -14,6 +14,10 @@
+ #include "camss.h"
+ #include "camss-csid.h"
+ #include "camss-csid-gen3.h"
++
++/* PHB110 only. The RAM script changes this with streaming stopped. */
++static unsigned int salami_refill;
++module_param(salami_refill, uint, 0600);
+ 
+ #define CSID_IO_PATH_CFG0(csid)		(0x4 * (csid))
+ #define		OUTPUT_IFE_EN			0x100
+@@ -240,8 +244,16 @@
+ 		if (csid->phy.en_vc & BIT(i)) {
+ 			__csid_configure_rdi_stream(csid, enable, i, 0);
+ 			__csid_configure_rx(csid, &csid->phy, 0);
+-			if (enable && phb110_csid_rup(csid, i))
++			if (enable && phb110_csid_rup(csid, i)) {
++				struct vfe_output *out;
++
+ 				csid_subdev_reg_update(csid, i, false);
++				if (salami_refill & 1) {
++					out = &csid->camss->vfe[csid->id].line[0].output;
++					if (out->gen2.active_num == 2)
++						csid_subdev_reg_update(csid, i, false);
++				}
++			}
+ 			__csid_ctrl_rdi(csid, enable, i);
+ 		}
+ }
+@@ -272,6 +284,7 @@
+ {
+ 	struct csid_device *csid = dev;
+ 	u32 val, buf_done_val;
++	bool refill = false;
+ 	u8 reset_done;
+ 	int i;
+ 
+@@ -305,12 +318,21 @@
+ 				 * CSID from VFE. Once CSID received bus done, need notify
+ 				 * VFE of this event. Trigger VFE to handle bus done process.
+ 				 */
+-				camss_buf_done(csid->camss, csid->id, i);
++				if ((salami_refill & 2) && phb110_csid_rup(csid, i))
++					refill = true;
++				else
++					camss_buf_done(csid->camss, csid->id, i);
+ 			}
+ 		}
+ 
+ 	val = IRQ_CMD_CLEAR;
+ 	writel(val, csid->base + CSID_IRQ_CMD);
++
++	if (refill) {
++		/* Finish IRQ acknowledgement before programming the next address. */
++		readl(csid->base + CSID_TOP_IRQ_STATUS);
++		camss_buf_done(csid->camss, csid->id, 0);
++	}
+ 
+ 	if (reset_done)
+ 		complete(&csid->reset_complete);

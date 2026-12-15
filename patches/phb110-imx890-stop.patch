@@ -1,0 +1,110 @@
+--- a/drivers/media/platform/qcom/camss/camss-csid-gen3.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-gen3.c
+@@ -233,6 +233,28 @@
+ {
+ 	u8 i;
+ 
++	if (phb110_csid_rup(csid, 0)) {
++		u32 bit = BIT(BUF_DONE_IRQ_STATUS_RDI_OFFSET);
++		u32 mask = readl(csid->base + CSID_BUF_DONE_IRQ_MASK);
++
++		/* Stop only this RDI. The VFE drains the IRQ before unmapping WM. */
++		if (!enable) {
++			writel(mask & ~bit, csid->base + CSID_BUF_DONE_IRQ_MASK);
++			__csid_ctrl_rdi(csid, 0, 0);
++			readl(csid->base + CSID_RDI_CTRL(0));
++			return;
++		}
++		/* Reset arms the first stream. A reopen without reset needs
++		 * stale completion status cleared before the interrupt is armed.
++		 */
++		if (!(mask & bit)) {
++			writel(bit, csid->base + CSID_BUF_DONE_IRQ_CLEAR);
++			writel(IRQ_CMD_CLEAR, csid->base + CSID_IRQ_CMD);
++			readl(csid->base + CSID_TOP_IRQ_STATUS);
++			writel(mask | bit, csid->base + CSID_BUF_DONE_IRQ_MASK);
++		}
++	}
++
+ 	__csid_configure_wrapper(csid);
+ 
+ 	/* Loop through all enabled ports and configure a stream for each */
+@@ -303,7 +325,8 @@
+ 				 * VFE of this event. Trigger VFE to handle bus done process.
+ 				 */
+ 				if (phb110_csid_rup(csid, i))
+-					complete_rdi0 = true;
++					complete_rdi0 = readl(csid->base + CSID_BUF_DONE_IRQ_MASK) &
++							BIT(BUF_DONE_IRQ_STATUS_RDI_OFFSET);
+ 				else
+ 					camss_buf_done(csid->camss, csid->id, i);
+ 			}
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -450,7 +450,7 @@
+  */
+ void vfe_buf_done(struct vfe_device *vfe, int wm)
+ {
+-	struct vfe_line *line = &vfe->line[vfe->wm_output_map[wm]];
++	struct vfe_line *line;
+ 	const struct vfe_hw_ops *ops = vfe->res->hw_ops;
+ 	struct camss_buffer *ready_buf;
+ 	struct vfe_output *output;
+@@ -465,7 +465,8 @@
+ 				    "Received wm done for unmapped index\n");
+ 		goto out_unlock;
+ 	}
+-	output = &vfe->line[vfe->wm_output_map[wm]].output;
++	line = &vfe->line[vfe->wm_output_map[wm]];
++	output = &line->output;
+ 
+ 	ready_buf = output->buf[0];
+ 	if (!ready_buf) {
+@@ -833,6 +834,24 @@
+ 	spin_unlock_irqrestore(&vfe->output_lock, flags);
+ }
+ 
++/* The video node stops the downstream VFE first. Quiesce its paired
++ * CSID while the write master and the pending buffers are still valid.
++ */
++static void phb110_quiesce_rdi0(struct vfe_device *vfe, int port)
++{
++	struct csid_device *csid;
++
++	if (vfe->id >= vfe->camss->res->csid_num)
++		return;
++	csid = &vfe->camss->csid[vfe->id];
++	if (!phb110_csid_rup(csid, port) || csid->phy.need_vc_update)
++		return;
++
++	csid->res->hw_ops->configure_stream(csid, 0);
++	/* No output_lock held here. An in-flight handler can finish. */
++	synchronize_irq(csid->irq);
++}
++
+ /*
+  * vfe_disable - Disable streaming on VFE line
+  * @line: VFE line
+@@ -844,6 +863,7 @@
+ 	struct vfe_device *vfe = to_vfe(line);
+ 	int ret = 0;
+ 
++	phb110_quiesce_rdi0(vfe, line->id);
+ 	vfe_disable_output(line);
+ 
+ 	vfe_put_output(line);
+--- a/drivers/media/platform/qcom/camss/camss-csid.c
++++ b/drivers/media/platform/qcom/camss/camss-csid.c
+@@ -795,6 +795,12 @@
+ 			 csid->id, readl(base + 0x7c), readl(base + 0x9c),
+ 			 readl(base + 0x8c), readl(base + 0xec),
+ 			 readl(base + 0x500), readl(base + 0x504), readl(base + 0x90));
++	}
++
++	/* The paired VFE has already stopped RDI0 before releasing WM. */
++	if (!enable && phb110_csid_rup(csid, 0)) {
++		csid->phy.need_vc_update = true;
++		return 0;
+ 	}
+ 
+ 	if (csid->phy.need_vc_update) {

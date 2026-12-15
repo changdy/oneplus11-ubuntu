@@ -1,0 +1,48 @@
+--- a/drivers/media/platform/qcom/camss/camss-csid-gen3.c
++++ b/drivers/media/platform/qcom/camss/camss-csid-gen3.c
+@@ -272,6 +272,7 @@
+ {
+ 	struct csid_device *csid = dev;
+ 	u32 val, buf_done_val;
++	bool complete_rdi0 = false;
+ 	u8 reset_done;
+ 	int i;
+ 
+@@ -291,10 +292,6 @@
+ 			val = readl(csid->base + CSID_CSI2_RDIN_IRQ_STATUS(i));
+ 			writel(val, csid->base + CSID_CSI2_RDIN_IRQ_CLEAR(i));
+ 
+-			if (phb110_csid_rup(csid, i))
+-				dev_info_ratelimited(csid->camss->dev,
+-						     "CSID%u irq reset=%u rdi0=%x buf=%x\n",
+-						     csid->id, reset_done, val, buf_done_val);
+ 			if (val & RUP_DONE_IRQ_STATUS)
+ 				/* clear the reg update bit */
+ 				csid_subdev_reg_update(csid, i, true);
+@@ -305,12 +302,25 @@
+ 				 * CSID from VFE. Once CSID received bus done, need notify
+ 				 * VFE of this event. Trigger VFE to handle bus done process.
+ 				 */
+-				camss_buf_done(csid->camss, csid->id, i);
++				if (phb110_csid_rup(csid, i))
++					complete_rdi0 = true;
++				else
++					camss_buf_done(csid->camss, csid->id, i);
+ 			}
+ 		}
+ 
+ 	val = IRQ_CMD_CLEAR;
+ 	writel(val, csid->base + CSID_IRQ_CMD);
++
++	/*
++	 * On PHB110 refilling the queue before the previous interrupt has
++	 * been acknowledged stalls RDI0 after one buffer. Flush the clear
++	 * before camss_buf_done() writes the new address and RUP/AUP.
++	 */
++	if (complete_rdi0) {
++		readl(csid->base + CSID_TOP_IRQ_STATUS);
++		camss_buf_done(csid->camss, csid->id, 0);
++	}
+ 
+ 	if (reset_done)
+ 		complete(&csid->reset_complete);

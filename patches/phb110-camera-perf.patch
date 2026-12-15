@@ -1,0 +1,119 @@
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -13,7 +13,14 @@
+ #include <media/v4l2-device.h>
+ #include <media/v4l2-ioctl.h>
+ #include <media/v4l2-mc.h>
++#include <media/videobuf2-dma-contig.h>
+ #include <media/videobuf2-dma-sg.h>
++
++/* PHB110 RAM-only comparison. The selection takes effect on a new
++ * REQBUFS(MMAP) only. Never change the allocator of live buffers.
++ */
++static bool salami_contig;
++module_param(salami_contig, bool, 0600);
+ 
+ #include "camss-video.h"
+ #include "camss.h"
+@@ -138,6 +145,15 @@
+ 		return 0;
+ 	}
+ 
++	if (!vb2_get_num_buffers(q) && video->camss->res->version == CAMSS_8550) {
++		bool use_dc = q->memory == VB2_MEMORY_MMAP && !q->non_coherent_mem &&
++			      READ_ONCE(salami_contig);
++
++		q->mem_ops = use_dc ? &vb2_dma_contig_memops : &vb2_dma_sg_memops;
++		dev_info(q->dev, "PHB110 perf allocator=%s bytes=%u\n",
++			 use_dc ? "dc" : "sg", format->plane_fmt[0].sizeimage);
++	}
++
+ 	*num_planes = format->num_planes;
+ 
+ 	for (i = 0; i < *num_planes; i++)
+@@ -158,6 +174,12 @@
+ 	unsigned int i;
+ 
+ 	for (i = 0; i < format->num_planes; i++) {
++		if (vb->vb2_queue->mem_ops == &vb2_dma_contig_memops) {
++			if (!vb2_plane_cookie(vb, i))
++				return -EFAULT;
++			buffer->addr[i] = vb2_dma_contig_plane_dma_addr(vb, i);
++			continue;
++		}
+ 		sgt = vb2_dma_sg_plane_desc(vb, i);
+ 		if (!sgt)
+ 			return -EFAULT;
+--- a/drivers/media/common/videobuf2/videobuf2-core.c
++++ b/drivers/media/common/videobuf2/videobuf2-core.c
+@@ -343,16 +343,27 @@
+  * __vb2_buf_mem_prepare() - call ->prepare() on buffer's private memory
+  * to sync caches
+  */
++/* Only one active capture queue in the PHB110 RAM diagnostic. Measure
++ * the standard allocator callbacks, including any preemption, without
++ * tracing individual frames or changing cache maintenance.
++ */
++static atomic64_t phb_prepare_ns, phb_finish_ns;
++static atomic_t phb_prepares, phb_finishes;
++
+ static void __vb2_buf_mem_prepare(struct vb2_buffer *vb)
+ {
++	u64 start;
+ 	unsigned int plane;
+ 
+ 	if (vb->synced)
+ 		return;
+ 
+ 	vb->synced = 1;
++	start = ktime_get_ns();
+ 	for (plane = 0; plane < vb->num_planes; ++plane)
+ 		call_void_memop(vb, prepare, vb->planes[plane].mem_priv);
++	atomic64_add(ktime_get_ns() - start, &phb_prepare_ns);
++	atomic_inc(&phb_prepares);
+ }
+ 
+ /*
+@@ -361,14 +372,18 @@
+  */
+ static void __vb2_buf_mem_finish(struct vb2_buffer *vb)
+ {
++	u64 start;
+ 	unsigned int plane;
+ 
+ 	if (!vb->synced)
+ 		return;
+ 
+ 	vb->synced = 0;
++	start = ktime_get_ns();
+ 	for (plane = 0; plane < vb->num_planes; ++plane)
+ 		call_void_memop(vb, finish, vb->planes[plane].mem_priv);
++	atomic64_add(ktime_get_ns() - start, &phb_finish_ns);
++	atomic_inc(&phb_finishes);
+ }
+ 
+ /*
+@@ -2324,6 +2339,11 @@
+ 		return -EINVAL;
+ 	}
+ 
++	/* Omit the initial set of QBUFs from this measurement. */
++	atomic64_set(&phb_prepare_ns, 0);
++	atomic64_set(&phb_finish_ns, 0);
++	atomic_set(&phb_prepares, 0);
++	atomic_set(&phb_finishes, 0);
+ 	ret = call_qop(q, prepare_streaming, q);
+ 	if (ret)
+ 		return ret;
+@@ -2363,6 +2383,11 @@
+ 		dprintk(q, 1, "invalid stream type\n");
+ 		return -EINVAL;
+ 	}
++
++	if (q->streaming)
++		dev_info(q->dev, "PHB110 perf prepare_n=%d prepare_ns=%lld finish_n=%d finish_ns=%lld\n",
++			 atomic_read(&phb_prepares), atomic64_read(&phb_prepare_ns),
++			 atomic_read(&phb_finishes), atomic64_read(&phb_finish_ns));
+ 
+ 	/*
+ 	 * Cancel will pause streaming and remove all buffers from the driver
