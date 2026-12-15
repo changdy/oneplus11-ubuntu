@@ -2,6 +2,7 @@
 """Verify an existing Salami cellular bearer with an interface-bound HTTPS request."""
 
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -67,25 +68,37 @@ def radio_state(apn=None):
 
 
 def verify_https(interface):
-    info = json.loads(command('ip', '-j', '-4', 'address', 'show', 'dev', interface))
-    addresses = {item['local'] for device in info for item in device['addr_info'] if item['scope'] == 'global'}
+    info = json.loads(command('ip', '-j', 'address', 'show', 'dev', interface))
+    addresses = {ipaddress.ip_address(item['local']) for device in info for item in device['addr_info']
+                 if item['scope'] == 'global' and not item.get('tentative') and not item.get('dadfailed')}
     if not addresses:
-        raise RuntimeError('No IPv4 address assigned to the cellular interface')
+        raise RuntimeError('No usable IPv4 or IPv6 address assigned to the cellular interface')
     context = ssl.create_default_context()
     stats = Path('/sys/class/net', interface, 'statistics')
+    for version, family in ((4, socket.AF_INET), (6, socket.AF_INET6)):
+        sources = {addr for addr in addresses if addr.version == version}
+        if sources and probe_family(interface, context, stats, sources, version, family):
+            return
+    raise RuntimeError('All interface-bound HTTPS requests failed')
+
+
+def probe_family(interface, context, stats, sources, version, family):
     for host, path in TARGETS:
         try:
-            address = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)[0][4]
-            route = json.loads(command('ip', '-j', '-4', 'route', 'get', address[0], 'oif', interface))
+            records = socket.getaddrinfo(host, 443, family, socket.SOCK_STREAM)
+            if not records:
+                continue
+            address = records[0][4]
+            route = json.loads(command('ip', '-j', f'-{version}', 'route', 'get', address[0], 'oif', interface))
             if not route or route[0].get('dev') != interface:
                 raise RuntimeError('No matching cellular route')
             rx_before = int((stats / 'rx_bytes').read_text())
             tx_before = int((stats / 'tx_bytes').read_text())
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as stream:
+            with socket.socket(family, socket.SOCK_STREAM) as stream:
                 stream.settimeout(5)
                 stream.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b'\0')
                 stream.connect(address)
-                if stream.getsockname()[0] not in addresses:
+                if ipaddress.ip_address(stream.getsockname()[0]) not in sources:
                     raise RuntimeError('HTTPS socket has a non-cellular source address')
                 with context.wrap_socket(stream, server_hostname=host) as tls:
                     tls.sendall(f'GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n'.encode('ascii'))
@@ -95,11 +108,11 @@ def verify_https(interface):
                         raise RuntimeError('HTTPS response was neither 200 nor 204')
             if int((stats / 'rx_bytes').read_text()) <= rx_before or int((stats / 'tx_bytes').read_text()) <= tx_before:
                 raise RuntimeError('Cellular RX and TX counters did not both advance')
-            print(f'HTTPS {status[1].decode()} over {interface}, with RX and TX counters increased.', flush=True)
-            return
+            print(f'HTTPS {status[1].decode()} over {interface} IPv{version}, with RX and TX counters increased.', flush=True)
+            return True
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as failure:
-            print(f'{host}: {type(failure).__name__}', file=sys.stderr)
-    raise RuntimeError('All interface-bound HTTPS requests failed')
+            print(f'{host} IPv{version}: {type(failure).__name__}', file=sys.stderr)
+    return False
 
 
 def main():
