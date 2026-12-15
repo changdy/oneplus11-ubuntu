@@ -18,6 +18,7 @@ NO_SERVICE = b"Unable to initialize light sensor: SSC QMI Service not found"
 
 def collect(stream, emit=print, clock=time.monotonic_ns, *, direct=False):
     first = None
+    first_change = None
     last_event = 0
     count = 0
     for line in stream:
@@ -44,11 +45,16 @@ def collect(stream, emit=print, clock=time.monotonic_ns, *, direct=False):
         count += 1
         if first is None:
             first = now, value
+        elif first_change is None and value != first[1]:
+            first_change = now, value
         elapsed = now - first[0]
         emit(f"{stamp} +{elapsed / 1e9:.3f}s {value} lux{event_label}", flush=True)
         # Prefer the timestamp from the channel over the arrival time in a pipe.
-        if elapsed >= 1_000_000_000 and value != first[1]:
-            emit(f"PASS {first[1]} -> {value} lux ({count} samples)", flush=True)
+        # When the light returns to its initial value, the earliest changed
+        # sample may still be at least one second older than this event.
+        previous = first if value != first[1] else first_change
+        if previous is not None and now - previous[0] >= 1_000_000_000:
+            emit(f"PASS {previous[1]} -> {value} lux ({count} samples)", flush=True)
             return 0
     if not count:
         emit("No SSC light measurements received", file=sys.stderr)
@@ -63,8 +69,9 @@ def main():
     parser.add_argument("--ssccli", default="ssccli")
     parser.add_argument("--direct-root", help="use the PHB110 direct listener with this private tree")
     args = parser.parse_args()
-    if not 2 <= args.seconds <= 86400:
-        parser.error("--seconds must be between 2 and 86400")
+    limit = 3600 if args.direct_root else 86400
+    if not 2 <= args.seconds <= limit:
+        parser.error(f"--seconds must be between 2 and {limit}")
 
     # libssc uses GLib timeouts. Bound discovery and shutdown separately.
     cmd = ["timeout", "-k", "2", str(args.seconds + 8), "stdbuf", "-oL",
@@ -73,7 +80,8 @@ def main():
     if args.direct_root:
         exe = os.path.join(os.path.dirname(os.path.realpath(__file__)), "salami-ssc-direct")
         env["SALAMI_LIGHT_SECONDS"] = str(args.seconds)
-        cmd = ["timeout", "-k", "2", str(args.seconds + 35), exe,
+        # Allow up to 120 seconds for SUID discovery before sampling.
+        cmd = ["timeout", "-k", "2", str(args.seconds + 140), exe,
                "-f", "/dev/fastrpc-adsp", "-d", "adsp", "-s", "-R", args.direct_root]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as child:
         try:

@@ -1,9 +1,47 @@
 /* Offline ARM64 tests. No phone or calibration files are used. */
 #include <assert.h>
+#include <sys/ioctl.h>
+static int mock_ioctl(int fd, unsigned long op, void *arg);
+#define ioctl mock_ioctl
 #include "../peripherals/salami-ssc-direct.c"
+#undef ioctl
+
+static int mock_ioctl(int fd, unsigned long op, void *arg)
+{
+    static int calls;
+    struct dma_buf_sync *sync = arg;
+    assert(fd == 7 && op == DMA_BUF_IOCTL_SYNC);
+    assert(sync->flags == (DMA_BUF_SYNC_READ | (calls++ % 2 ? DMA_BUF_SYNC_END : DMA_BUF_SYNC_START)));
+    return 0;
+}
+
+static void test_discovery(void)
+{
+    uint8_t ring[RING] = {0}, id[16];
+    /* Delayed rear registration after a negative reply and two controls. */
+    int keys[] = { REAR, REGISTRY, IRQ, REAR, FRONT };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); ++i) {
+        uint8_t *p = ring + 80 * i;
+        uint64_t ts = 1 + i;
+        uint32_t fields[] = { SUID_EVENT, 64 };
+        memcpy(p, &ts, 8);
+        memcpy(p + 8, fields, 8);
+        const char *name = names[keys[i]];
+        size_t len = strlen(name);
+        p[16] = 10;
+        p[17] = len;
+        memcpy(p + 18, name, len);
+        if (i) {
+            uint8_t suid[20] = { 18, 18, 9, i, [11]=17, 2 };
+            memcpy(p + 18 + len, suid, sizeof(suid));
+        }
+    }
+    assert(watch(ring, 7, -1, 1, id) == REAR && id[0] == 3);
+}
 
 int main(void)
 {
+    test_discovery();
     uint8_t msg[48] = { 10, 13 };
     uint8_t id[16];
     int present;
@@ -11,6 +49,22 @@ int main(void)
     assert(decode_id(msg, 16, id, &present) == FRONT && !present);
     uint8_t control[32] = { 10, 8, 'r','e','g','i','s','t','r','y', 18, 18, 9, 1, [21]=17, 2 };
     assert(decode_id(control, sizeof(control), id, &present) == REGISTRY && present);
+    uint8_t dae[32] = { 10, 23 };
+    memcpy(dae + 2, "data_acquisition_engine", 23);
+    assert(decode_id(dae, sizeof(dae), id, &present) == DAE && !present);
+    uint8_t accel[32] = { 10, 5, 'a','c','c','e','l', 18, 18, 9, 1, [18]=17, 2 };
+    assert(decode_id(accel, sizeof(accel), id, &present) == ACCEL && present);
+    for (int key = 0; key < NAME_COUNT; ++key) {
+        uint8_t reply[64] = { 10 };
+        size_t len = strlen(names[key]) + 1;
+        assert(len <= 32);
+        reply[1] = len;
+        memcpy(reply + 2, names[key], len);
+        assert(decode_id(reply, sizeof(reply), id, &present) == key && !present);
+        memcpy(reply + 2 + len, control + 10, 20);
+        assert(decode_id(reply, sizeof(reply), id, &present) == key && present);
+        assert(is_light(key) == (key == FRONT || key == REAR));
+    }
     uint8_t rear[48] = { 10, 18, [20]=18,18,9,1, [31]=17,2 };
     memcpy(rear + 2, "ambient_light_rear", 18);
     assert(decode_id(rear, sizeof(rear), id, &present) == REAR && present);

@@ -33,6 +33,10 @@ class LightTest(unittest.TestCase):
     def test_queued(self):
         self.check([(0, "12"), (999_999_999, "24")], 1)
 
+    def test_return_to_initial_light(self):
+        self.check([(0, "12"), (500_000_000, "24"), (1_499_999_999, "12")], 1)
+        self.check([(0, "12"), (500_000_000, "24"), (1_500_000_000, "12")], 0)
+
     def test_direct_event_time(self):
         output = []
         lines = [b"SSC light event 3000000000 ns 8 Lux\n",

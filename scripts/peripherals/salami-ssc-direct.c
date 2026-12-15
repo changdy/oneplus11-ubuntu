@@ -19,14 +19,23 @@
 #include "listener.h"
 
 enum { RING = 65536, SUID_REQ = 512, SUID_EVENT = 768, ON_CHANGE = 514, SENSOR_EVENT = 1025 };
-enum { FRONT, REAR, REGISTRY, NAME_COUNT };
-static const char *const names[] = { "ambient_light", "ambient_light_rear", "registry" };
+enum { REGISTRY, FRONT, REAR, IRQ, TIMER, RESAMPLER, ACCEL, FOLD, REMOTE, DAE, NAME_COUNT };
+static const char *const names[NAME_COUNT] = {
+    [REGISTRY]="registry", [FRONT]="ambient_light", [REAR]="ambient_light_rear",
+    [IRQ]="interrupt", [TIMER]="timer", [RESAMPLER]="resampler", [ACCEL]="accel",
+    [FOLD]="fold_state", [REMOTE]="remote_proc_state", [DAE]="data_acquisition_engine"
+};
 static const uint8_t lookup[16] = { [0 ... 15] = 0xab };
 static atomic_int ring_fd = -1;
 static uint64_t local_addr, remote_addr;
 static uint32_t handle;
 static int rpc_fd;
 static volatile sig_atomic_t stopping;
+
+static int is_light(int key)
+{
+    return key == FRONT || key == REAR;
+}
 
 static void stop_sampling(int sig)
 {
@@ -209,7 +218,7 @@ static int watch(unsigned char *ring, int dma, int source, unsigned seconds, uin
                             names[key], present ? "nonempty" : "empty");
                     reported[key] = present + 1;
                 }
-                if (present && (key == FRONT || key == REAR)) {
+                if (present && is_light(key)) {
                     selected = key;
                     break;
                 }
@@ -257,9 +266,16 @@ static int channel(unsigned char *ring, int dma, uint8_t id[16], int source, uns
     if (configure(ch, sync, sizeof(sync)))
         goto done;
     if (source < 0) {
-        if (request(ch, lookup, SUID_REQ, names[REGISTRY]) ||
-            request(ch, lookup, SUID_REQ, names[FRONT]) ||
-            request(ch, lookup, SUID_REQ, names[REAR]))
+        /* Only FRONT and REAR can be selected by watch(). A failed diagnostic
+         * lookup must not suppress a working light source. */
+        int requested = 0;
+        for (int i = 0; i < NAME_COUNT; ++i) {
+            if (request(ch, lookup, SUID_REQ, names[i]))
+                fprintf(stderr, "SSC direct %s lookup failed\n", names[i]);
+            else if (is_light(i))
+                requested = 1;
+        }
+        if (!requested)
             goto done;
     } else if (request(ch, id, ON_CHANGE, NULL)) {
         goto done;
@@ -290,7 +306,9 @@ static int sample(unsigned seconds)
     remote_addr = m.vaddrout;
     atomic_store(&ring_fd, dma.fd);
     uint8_t id[16];
-    int source = channel(ring, dma.fd, id, -1, 15);
+    unsigned discovery = seconds < 15 ? 15 : seconds > 120 ? 120 : seconds;
+    fprintf(stderr, "SSC direct discovery window %u s\n", discovery);
+    int source = channel(ring, dma.fd, id, -1, discovery);
     if (source >= 0 && !stopping) {
         fprintf(stderr, "SSC direct source %s\n", names[source]);
         if (channel(ring, dma.fd, id, source, seconds) == source)

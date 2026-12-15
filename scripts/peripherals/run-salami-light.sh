@@ -33,10 +33,20 @@ if [[ $mode == sample ]] || has_ssc; then
     exit
 fi
 
-# Restrict attachment to the installed Ubuntu kernel or the exact SSC trial.
+# Restrict attachment to known PHB110 kernels and their matching DTs.
 notes=$(sha256sum /sys/kernel/notes)
 case ${notes%% *} in
     27ffc4426d6d835b1b5eefed88942f827b15e3239f1eb6652fc42dd916d14395) ;;
+    6f022bc0f701d6b11bcf9d39a787663391acbc2948f9fc9af8c22cd68f161c7e)
+        # The embedded DT was populated after linking this kernel.
+        manifest=8d56e838df8654df6847afb37fd57009b7341c4e5c673773ed9f52d02e125976
+        printf '%s %s\0' "${notes%% *}" "$manifest" |
+            cmp -s - /sys/firmware/devicetree/base/oneplus,salami-voice-pair || {
+                echo "PHB110 USB/voice DT mismatch. Refusing FastRPC attachment." >&2
+                exit 2
+            }
+        echo "Detected PHB110 USB/voice kernel and matching DT" >&2
+        ;;
     ec2df0bb5eb94f2c22ba97e3507a28ccc9df3f3a4155fbcced757c8f11e5e4b0)
         grep -azxq sleepstate /proc/device-tree/smp2p-adsp/sleepstate/qcom,entry-name
         echo "Detected PHB110 SSC trial kernel and sleepstate entry" >&2
@@ -62,7 +72,7 @@ if [[ $mode == direct ]]; then
     exec systemd-run --quiet --collect --wait --pipe --unit="$unit" \
         -p ProtectSystem=strict -p ProtectHome=yes -p "ReadWritePaths=$PWD/live/sensors/persist" \
         -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p UMask=0077 \
-        -p RuntimeMaxSec="$((seconds + 45))s" -p MemoryMax=96M -p LimitFSIZE=12582912 \
+        -p RuntimeMaxSec="$((seconds + 150))s" -p MemoryMax=96M -p LimitFSIZE=12582912 \
         /usr/bin/python3 -IB "$PWD/bin/check-salami-light.py" --seconds "$seconds" --direct-root "$PWD/live"
 fi
 python3 -IB bin/stage-salami-ssc-live.py
