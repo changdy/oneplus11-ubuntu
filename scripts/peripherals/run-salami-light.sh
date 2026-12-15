@@ -28,15 +28,15 @@ if [[ $EUID != 0 || $(pwd -P) != /run/salami-als.* || $(stat -c %u:%a .) != 0:70
     echo "Expected a private PHB110 /run/salami-als.* trial directory" >&2
     exit 2
 fi
-sha256sum --quiet -c SHA256SUMS
-evidence=()
-if [[ $mode == survey && ${SALAMI_SSC_EARLY:-} == 1 ]]; then
-    evidence=(--boot-evidence)
+if [[ -n ${SALAMI_SSC_EARLY:-} ]]; then
+    echo "Early attachment requires the dedicated one-boot service." >&2
+    exit 2
 fi
+sha256sum --quiet -c SHA256SUMS
 if [[ $mode == sample ]] || has_ssc; then
     if [[ $mode == survey ]]; then
         LD_LIBRARY_PATH="$PWD/bin" python3 -IB bin/check-salami-light.py \
-            --ssccli "$PWD/bin/ssccli" --seconds "$seconds" --survey "${evidence[@]}"
+            --ssccli "$PWD/bin/ssccli" --seconds "$seconds" --survey
         exit
     fi
     measure
@@ -84,28 +84,11 @@ if [[ $mode == direct || $mode == survey ]]; then
     flags=()
     budget=$((seconds + 150))
     if [[ $mode == survey ]]; then
-        flags+=(--survey "${evidence[@]}")
+        flags+=(--survey)
         budget=$((seconds * 7 + 60))
     fi
-    launch=()
-    if [[ $mode == survey && ${SALAMI_SSC_EARLY:-} == 1 ]]; then
-        # SHA256SUMS in the one-boot package also covers the local snapshot.
-        grep -q '  live/sensors/persist/registry/sns_irq$' SHA256SUMS
-        grep -q '  live/dsp/adsp/libsns_direct_channel_skel.so$' SHA256SUMS
-        read -r elapsed _ </proc/uptime
-        echo "SSC staged at uptime $elapsed s"
-        if (( ${elapsed%%.*} >= 28 )) || fuser -s /dev/fastrpc-adsp; then
-            echo "Missed the early SSC window or ADSP became busy. Skipping." >&2
-            exit 2
-        fi
-        # A transient service otherwise waits for basic.target. Do not
-        # make any boot target or other consumer wait for this experiment.
-        launch+=(-p DefaultDependencies=no -p Conflicts=shutdown.target -p Before=shutdown.target)
-    else
-        python3 -IB bin/stage-salami-ssc-live.py --direct
-    fi
+    python3 -IB bin/stage-salami-ssc-live.py --direct
     exec systemd-run --quiet --collect --wait --pipe --unit="$unit" \
-        "${launch[@]}" \
         -p ProtectSystem=strict -p ProtectHome=yes -p "ReadWritePaths=$PWD/live/sensors/persist" \
         -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p UMask=0077 \
         -p RuntimeMaxSec="${budget}s" -p MemoryMax=96M -p LimitFSIZE=12582912 \

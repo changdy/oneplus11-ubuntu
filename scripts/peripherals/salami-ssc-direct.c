@@ -18,6 +18,27 @@
 #include <libhexagonrpc/handle.h>
 #include "listener.h"
 
+/* A transient unit may sit in the boot queue after the shell's last check. */
+static int within_window(const char *early, int clock_rc, time_t secs)
+{
+    return !early || (!strcmp(early, "1") && !clock_rc && secs >= 0 && secs < 28);
+}
+
+int als_may_attach(void)
+{
+    const char *early = getenv("SALAMI_SSC_EARLY");
+    if (!early)
+        return 1;
+    struct timespec now = {0};
+    int rc = clock_gettime(CLOCK_BOOTTIME, &now);
+    if (!within_window(early, rc, now.tv_sec)) {
+        fprintf(stderr, "SSC direct refusing late or invalid attachment at %jd s\n",
+                (intmax_t)now.tv_sec);
+        return 0;
+    }
+    return 1;
+}
+
 enum { RING = 65536, SUID_REQ = 512, REG_READ = 512, REG_EVENT = 514, STREAM = 513, ON_CHANGE = 514,
        SUID_EVENT = 768, PROX_EVENT = 769, SENSOR_EVENT = 1025 };
 enum { REGISTRY, FRONT, REAR, ACCEL, GYRO, MAG, PROX, IRQ, TIMER, ASYNC_PORT, DAE,

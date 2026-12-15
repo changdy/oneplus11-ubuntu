@@ -87,11 +87,12 @@ AK0991x、MMC56x3x、TMD2755 等候选平台配置可以读回。长度只计组
 与正常设备链接一致。启动受限测试进程并运行 `--help`，未连接 ADSP。
 
 [一次性服务](../config/salami-ssc-once.service) 和
-[启动检查](../scripts/peripherals/run-salami-ssc-once.py) 不随系统镜像安装。
+[部署前检查](../scripts/peripherals/run-salami-ssc-once.py) 不随系统镜像安装。
 工具构建会在输出目录单列服务文件。仅供明确授权的实机试验，临时目录
 `/var/lib/salami-ssc-once` 要求 root 所有、权限 0700。内容为同机工具 `bin/`、
 `stage-salami-ssc-live.py --direct` 得到的 `live/`、覆盖这两棵树的 `SHA256SUMS`
-和空目录 `armed`。私有副本含校准信息，不得上传、提交或用于其他手机。
+和最后创建的空目录 `armed`。新版需先完成[快照预检](#单次启动快照和连接时限)。
+私有副本含校准信息，不得上传、提交或用于其他手机。
 服务启动时先消费标记并同步目录，核对整合版内核、设备树和启动分区，
 只在系统启动 26 秒内等待设备，28 秒之前才允许发起直接连接。
 子进程使用独立的 RAM 副本和 10 秒分项采样。结果留在该目录的 `survey.log`。
@@ -199,6 +200,33 @@ USB IPv6 SSH、内核日志服务和同网段 Wi-Fi SSH 均超时，Fastboot 设
 [启动与退出](../build/phb110-als-20261215/early3-result.log) ·
 [清理](../build/phb110-als-20261215/early3-clean.log) ·
 [六路对照](../build/phb110-als-20261215/early3-control.log)
+
+### 单次启动快照和连接时限
+
+`survey15j` 把逐文件校验和打包移到开机前。在匹配的整合版 Ubuntu 上、已取得
+当次部署授权后，先核对工具包和服务文件的 SHA-256。准备上述 root 私有目录，
+复查 105 项配置路径和时间戳。运行 `python3 -IB /var/lib/salami-ssc-once/bin/run-salami-ssc-once.py --prepare`，
+它只校验并产生 `boot-a.check`、`snapshot.tar`、`early.sha256`，不会创建标记、
+启动服务或重启。快照只打包已校验的现场文件、直接通道程序、解析器和校验清单。
+提交单次标记前复核 `SHA256SUMS` 和 `early.sha256`。不复用上轮数据。
+
+[开机程序](../scripts/peripherals/run-salami-ssc-once.sh) 先删除单次标记并同步目录，
+检查匹配的内核、设备树、原厂固件、模块、启动分区首尾和快照摘要。RAM 解包保留
+原文件秒级时间戳。检查 ADSP、FastRPC 竞争以及是否已有 SSC 服务 400。设备准备
+限 26 秒，连接限 28 秒。由受限临时单元同时启动原生监听和解析进程。
+在打开 FastRPC 设备前、发出连接请求前各用 `CLOCK_BOOTTIME` 再核对一次时限。
+没赶上窗口则退出。以上是试验门限，不能推定固件每次都在这个时刻清理查询。
+
+离线构建和 ARM64 回归通过 18 项解析测试、14 项启动测试及 C 通道和注册表隔离
+测试。启动测试使用假设备和替代的服务管理器、模块加载器，实际执行脚本与解析管道。
+ARM64 监听程序在超过时限时拒绝打开设备。将 Windows 日志行尾还原为 LF 后，
+回放 19:25 记录，18 个标识回复、18 组配置和六路空结果一致。手机上另做只读检查，
+核实内核上报的分区设备号和大小，首尾校验与 Python 结果一致。
+
+[构建与测试](../build/phb110-als-20261215/survey15j.log) ·
+[服务、时限和回放](../build/phb110-als-20261215/survey15j-verify.log) ·
+[实机复核](../build/phb110-als-20261215/early3-health-again.log) ·
+[分区检查](../build/phb110-als-20261215/early3-edge-verify.log)
 
 ## 12 月 15 日整合版复测
 

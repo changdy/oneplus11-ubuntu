@@ -233,12 +233,20 @@ def main():
     parser.add_argument("--ssccli", default="ssccli")
     parser.add_argument("--direct-root", help="use the PHB110 direct listener with this private tree")
     parser.add_argument("--survey", action="store_true", help="sample the six PHB110 sources separately")
+    parser.add_argument("--direct-input", action="store_true",
+                        help="parse the direct survey pipe without starting a second client")
     parser.add_argument("--boot-evidence", action="store_true",
                         help="send limited survey milestones to the local system journal")
     args = parser.parse_args()
     if args.boot_evidence and not args.survey:
         parser.error("--boot-evidence requires --survey")
     record = boot_record if args.boot_evidence else None
+    if args.direct_input:
+        if not args.survey or args.direct_root:
+            parser.error("--direct-input requires --survey without --direct-root")
+        survey = Survey(record=record)
+        survey.direct(sys.stdin.buffer)
+        return survey.summary()
     limit = 60 if args.survey else 3600 if args.direct_root else 86400
     if not 2 <= args.seconds <= limit:
         parser.error(f"--seconds must be between 2 and {limit}")

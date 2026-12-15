@@ -96,6 +96,11 @@ static void test_discovery(void)
 
 int main(void)
 {
+    assert(within_window(NULL, 0, 120));
+    assert(within_window("1", 0, 27));
+    assert(!within_window("1", 0, 28));
+    assert(!within_window("1", -1, 1));
+    assert(!within_window("0", 0, 1));
     test_requests();
     test_discovery();
     float v[3];

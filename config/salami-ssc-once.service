@@ -9,7 +9,7 @@ ConditionPathExists=/etc/salami-userdata-build
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 -IB /var/lib/salami-ssc-once/bin/run-salami-ssc-once.py
+ExecStart=/bin/bash -p /var/lib/salami-ssc-once/bin/run-salami-ssc-once.sh
 RuntimeMaxSec=165s
 TimeoutStopSec=5s
 Restart=no

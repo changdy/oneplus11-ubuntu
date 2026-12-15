@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""Opt-in, one-boot timing trial on the installed PHB110. Never boot a device."""
+"""Prepare a PHB110 one-boot timing trial. Never arm it, reboot or attach."""
 
 import hashlib
 import mmap
 import os
 from pathlib import Path
-import shutil
+import re
 import subprocess
 import sys
-import tempfile
-import time
+import tarfile
 
 
 ROOT = Path("/var/lib/salami-ssc-once")
@@ -25,24 +24,6 @@ ADSP = "e8087043291a00b847b0eb681c759df7e9965494540e1b1440aff01ced209509"
 MODEM = "c5ca97e5506a5d15ee915b4e62abaee0af461371e5064c04f5e47cb5a7ff518c"
 
 
-def claim(root):
-    # Consume before any device access. A failed attempt must not retry.
-    try:
-        (root / "armed").rmdir()
-    except FileNotFoundError:
-        return False
-    fd = os.open(root, os.O_DIRECTORY | os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    return True
-
-
-def uptime():
-    return time.clock_gettime(time.CLOCK_BOOTTIME)
-
-
 def boot_device():
     # The udev by-partlabel links can arrive after the lookup deadline.
     # Match the kernel partition label and device number. Only read boot_a.
@@ -54,14 +35,6 @@ def boot_device():
                 if (part / "dev").read_text().strip() == f"{os.major(number)}:{os.minor(number)}":
                     return dev
     raise RuntimeError("Cannot identify boot_a")
-
-
-def wait_ready(check, clock, sleep):
-    while clock() < 26:
-        if check():
-            return True
-        sleep(0.1)
-    return False
 
 
 def boot_digest(device):
@@ -92,7 +65,9 @@ def boot_edges(device):
         end = stream.read(block)
     if len(start) != block or len(end) != block:
         raise RuntimeError("Incomplete boot_a read")
-    return hashlib.sha256(size.to_bytes(8, "little") + start + end).hexdigest()
+    if size % 512:
+        raise RuntimeError("Unaligned boot_a")
+    return f"{size // 512} {hashlib.sha256(start + end).hexdigest()}"
 
 
 def prepare(root, device):
@@ -101,9 +76,9 @@ def prepare(root, device):
     edges = boot_edges(device)
     if boot_digest(device) != BOOT or edges != boot_edges(device):
         raise RuntimeError("Unexpected or changing boot_a")
-    subprocess.run(["sha256sum", "--quiet", "-c", "SHA256SUMS"], cwd=root, check=True)
+    subprocess.run(["sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS"], cwd=root, check=True)
     with (root / "boot-a.check").open("x") as check:
-        check.write(f"{BOOT} {edges}\n")
+        check.write(edges + "\n")
         check.flush()
         os.fsync(check.fileno())
     print("Verified boot_a and snapshot. Trial remains unarmed.")
@@ -111,33 +86,52 @@ def prepare(root, device):
 
 def checked_boot(root, device):
     check = root / "boot-a.check"
-    if check.is_symlink() or check.read_text() != f"{BOOT} {boot_edges(device)}\n":
+    if check.is_symlink() or check.read_text() != boot_edges(device) + "\n":
         raise RuntimeError("Changed boot_a or missing preflight")
+
+
+def pack(root, board_files):
+    # Only these files belong in the RAM copy. Do not follow links or package
+    # unlisted files from a previous run. The registry uses second-resolution mtimes.
+    manifest = root / "SHA256SUMS"
+    hashes = {}
+    for line in manifest.read_text().splitlines():
+        if not re.fullmatch(r"[0-9a-f]{64}  (bin|live)/[A-Za-z0-9_./+-]+", line):
+            raise RuntimeError("Unexpected snapshot entry")
+        digest, name = line.split("  ")
+        if name in hashes or ".." in Path(name).parts or Path(name).as_posix() != name:
+            raise RuntimeError("Duplicate or invalid snapshot path")
+        hashes[name] = digest
+    required = {"bin/salami-ssc-direct", "bin/check-salami-light.py",
+                "live/sensors/persist/registry/sns_irq",
+                "live/dsp/adsp/libsns_direct_channel_skel.so"}
+    if not required <= hashes.keys() or "bin/run-salami-ssc-once.sh" not in hashes:
+        raise RuntimeError("Missing early SSC inputs")
+    archive = root / "snapshot.tar"
+    with tarfile.open(archive, "x", format=tarfile.GNU_FORMAT) as tar:
+        for name in sorted(hashes):
+            if not (name in required or name.startswith("live/")):
+                continue
+            source = root / name
+            if (source.resolve() != source or not source.is_file() or source.stat().st_nlink != 1
+                    or hashlib.sha256(source.read_bytes()).hexdigest() != hashes[name]):
+                raise RuntimeError("Unverified input to SSC archive")
+            tar.add(source, arcname=name, recursive=False)
+        tar.add(manifest, arcname="SHA256SUMS", recursive=False)
+    # Recheck all prepared data in one sequential read at boot. Only a
+    # verified, root-owned archive is extracted into a new private directory.
+    with (root / "early.sha256").open("x") as check:
+        for path in (*board_files, root / "bin/run-salami-ssc-once.sh",
+                     root / "boot-a.check", manifest, archive):
+            check.write(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path}\n")
+    subprocess.run(["sha256sum", "--strict", "--quiet", "-c", "early.sha256"], cwd=root, check=True)
+    print("Prepared the one-boot archive. Trial remains unarmed.")
 
 
 def adsp_running():
     return any((p / "name").read_text().strip() == "adsp"
                and (p / "state").read_text().strip() == "running"
                for p in Path("/sys/class/remoteproc").glob("remoteproc*"))
-
-
-def ensure_fastrpc():
-    # Load the board's exact standalone bridge only on a prepared early
-    # boot. No modprobe hooks, dependency loading, unloading or SSR.
-    if not adsp_running() or Path("/run/salami-als.lock").exists():
-        raise RuntimeError("ADSP unavailable or competing trial")
-    state = Path("/sys/module/fastrpc")
-    if not state.exists():
-        if uptime() >= 26:
-            raise RuntimeError("Too late to load FastRPC")
-        result = subprocess.run(["/usr/sbin/insmod", MODULE], timeout=4)
-        # udev can win the race. Accept that only with a live device node.
-        if result.returncode and not state.exists():
-            raise RuntimeError("Could not load the FastRPC bridge")
-    ready = Path("/dev/fastrpc-adsp").is_char_device
-    if not wait_ready(ready, uptime, time.sleep) or not adsp_running():
-        raise RuntimeError("No running ADSP and FastRPC pair in the early window")
-    print(f"FastRPC ready at {uptime():.3f} s", flush=True)
 
 
 def verify_board():
@@ -160,34 +154,18 @@ def main():
     if (os.geteuid() or Path(__file__).resolve() != ROOT / "bin/run-salami-ssc-once.py"
             or ROOT.resolve() != ROOT or ROOT.stat().st_uid or ROOT.stat().st_mode & 0o077):
         sys.exit("Requires the dedicated root-owned PHB110 trial directory")
-    if sys.argv[1:] == ["--prepare"]:
-        verify_board()
-        prepare(ROOT, boot_device())
-        return
-    if sys.argv[1:]:
-        sys.exit("Expected no arguments or --prepare")
-    if not claim(ROOT):
-        return
-    print(f"Checking board at {uptime():.3f} s", flush=True)
+    if sys.argv[1:] != ["--prepare"]:
+        sys.exit("Explicit --prepare required")
     verify_board()
-    checked_boot(ROOT, boot_device())
-    if subprocess.check_output(["findmnt", "-no", "FSTYPE", "-T", "/run"]).strip() != b"tmpfs":
-        sys.exit("Expected /run tmpfs")
-    ensure_fastrpc()
-    work = Path(tempfile.mkdtemp(prefix="salami-als.", dir="/run"))
-    # Use the verified snapshot from the same phone. No device-mapper or
-    # stock mounts at boot. Writes are confined to a new copy in tmpfs.
-    for folder in ("bin", "live"):
-        shutil.copytree(ROOT / folder, work / folder)
-    shutil.copyfile(ROOT / "SHA256SUMS", work / "SHA256SUMS")
-    # Keep the root-only log and the trial directory in RAM until inspected.
-    with (work / "survey.log").open("x") as log:
-        print(f"SSC start uptime={uptime():.3f} s", file=log, flush=True)
-        result = subprocess.run(["/bin/bash", "bin/run-salami-light.sh", "survey", "10"],
-                                cwd=work, env=dict(os.environ, SALAMI_SSC_EARLY="1"),
-                                stdout=log, stderr=subprocess.STDOUT)
-        print(f"SSC end uptime={uptime():.3f} s result={result.returncode}", file=log)
-    return result.returncode
+    if not adsp_running():
+        sys.exit("ADSP unavailable during preflight")
+    device = boot_device()
+    prepare(ROOT, device)
+    pack(ROOT, (Path("/sys/kernel/notes"), DT / "model",
+                DT / "chosen/fdt-handoff/stock-bootargs", DT / "oneplus,salami-voice-pair",
+                Path("/etc/salami-userdata-build"), MODULE, FW / "adsp.mdt", FW / "modem.mdt"))
+    verify_board()
+    checked_boot(ROOT, device)
 
 
 if __name__ == "__main__":
