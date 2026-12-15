@@ -26,9 +26,11 @@ sudo bash scripts/install-server-tools.sh --with-docker
 | Docker Engine 和插件 | Engine `29.1.3`（`linux/arm64`）、Compose `2.40.3`、Buildx `0.30.1`。Buildx 可识别运行中的本机 ARM64 构建器。 |
 | Compose 容器 | 对本地 ARM64 `hello-world` 运行 `docker compose run --rm`，使用 `network_mode: none` 和 `pull_policy: never`。容器正常退出，测试项目未留下容器或网络。 |
 
-## 当前容器联网限制
+## 内置版容器网络
 
-A 槽常驻系统的 Docker 仍采用 `"bridge": "none"` 配置。Phosh 标准构建已加入 `CONFIG_NF_NAT`、`CONFIG_NF_TABLES` 及配套模块。12 月 11 日 13:03 的临时 RAM 启动在真机上成功提交 nftables 与 iptables-nft 规则。用单独的 Docker 实例验证了默认桥出站伪装和关闭用户态代理后的端口发布入站。等常驻系统装上通过验收的内核和模块后，现有 Docker 仍需单独切换桥接配置。[真机验证](../build/coordination-20261211/nat-field-live-20261211/netfilter-live.log) · [Docker 的 iptables 规则](https://docs.docker.com/engine/network/firewall-iptables)
+12 月 15 日的[整合版](full-2026-12-15.md)已在 A 槽启用 Docker 默认桥。原 `/etc/docker/daemon.json` 仍保留无桥接配置。[启动入口](../scripts/peripherals/phb110-dockerd.sh)在服务每次启动时核对内核 notes、内置设备树、通话配套标志、模块清单是否存在，以及原配置文件摘要。全部匹配才用[默认配置](../config/docker-defaults.json)。回到旧镜像或管理员改动原配置后启动服务，按原路径读配置。核对实际状态可用 `sudo docker network inspect bridge`。
+
+[服务覆盖配置](../config/phb110-docker.conf)保留当前 Ubuntu 软件包的套接字和 containerd 参数。升级软件包时复核发行版的 `ExecStart`。临时启动和首次内置重启后均通过真实 Docker 的 IPv4 出站伪装、入站端口转发和自建网络的容器名解析。测试端点位于隔离的本机网络命名空间。IPv6 验证覆盖规则提交。[此前的 RAM 试验](../build/coordination-20261211/nat-field-live-20261211/netfilter-live.log) · [Docker 的 iptables 规则](https://docs.docker.com/engine/network/firewall-iptables)
 
 通话与 NAT 联合 RAM 镜像在 ARM64 QEMU 上复验了 nftables、出站 MASQUERADE、入站 DNAT 和自建桥的容器名解析。临时根本身使用 overlay，默认 `/var/lib/docker` 下的容器层不能作为另一个 overlay 的上层。试机应沿用独立验证入口，在 `/run` 的 tmpfs 上创建该轮的 Docker 数据目录。[默认目录复现](../build/coordination-20261211/voice-ram-docker-default-storage.log) · [独立数据目录复验](../build/coordination-20261211/voice-ram-docker-qemu.log)
 
