@@ -9,6 +9,11 @@ ConditionPathExists=/etc/salami-userdata-build
 
 [Service]
 Type=simple
+# PHB110 has efficiency CPUs 0-2. Keep registration on the faster cores
+# during cold start. This unit does not change the scheduler policy.
+CPUAffinity=3 4 5 6 7
+Nice=-10
+StartupCPUWeight=800
 ExecStart=/bin/bash -p /var/lib/salami-ssc-once/bin/run-salami-ssc-once.sh
 RuntimeMaxSec=165s
 TimeoutStopSec=5s
