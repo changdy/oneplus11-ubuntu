@@ -29,10 +29,14 @@ if [[ $EUID != 0 || $(pwd -P) != /run/salami-als.* || $(stat -c %u:%a .) != 0:70
     exit 2
 fi
 sha256sum --quiet -c SHA256SUMS
+evidence=()
+if [[ $mode == survey && ${SALAMI_SSC_EARLY:-} == 1 ]]; then
+    evidence=(--boot-evidence)
+fi
 if [[ $mode == sample ]] || has_ssc; then
     if [[ $mode == survey ]]; then
         LD_LIBRARY_PATH="$PWD/bin" python3 -IB bin/check-salami-light.py \
-            --ssccli "$PWD/bin/ssccli" --seconds "$seconds" --survey
+            --ssccli "$PWD/bin/ssccli" --seconds "$seconds" --survey "${evidence[@]}"
         exit
     fi
     measure
@@ -80,7 +84,7 @@ if [[ $mode == direct || $mode == survey ]]; then
     flags=()
     budget=$((seconds + 150))
     if [[ $mode == survey ]]; then
-        flags+=(--survey)
+        flags+=(--survey "${evidence[@]}")
         budget=$((seconds * 7 + 60))
     fi
     launch=()

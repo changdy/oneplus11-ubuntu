@@ -21,7 +21,7 @@ class LightChange:
     """Keep the earliest pair of different values as possible baselines."""
 
     def __init__(self):
-        self.first = self.changed = None
+        self.first = self.changed = self.confirmed = None
 
     def add(self, now, value):
         if self.first is None:
@@ -30,6 +30,8 @@ class LightChange:
             self.changed = now, value
         previous = self.first if value != self.first[1] else self.changed
         if previous is not None and now - previous[0] >= 1_000_000_000:
+            if self.confirmed is None:
+                self.confirmed = previous, (now, value)
             return previous[1], value
 
 
@@ -84,16 +86,37 @@ CLI_UNITS = {"accel": "m/s²", "gyro": "m/s", "mag": "μT"}
 CLI_XYZ = re.compile(rb"X=" + NUMBER + rb" Y=" + NUMBER + rb" Z=" + NUMBER)
 
 
+def boot_record(message):
+    """Best effort only. Do not stall discovery or sample delivery on journal I/O."""
+    import socket
+    if "\n" in message or "\r" in message or len(message) > 320:
+        return
+    packet = f"SYSLOG_IDENTIFIER=salami-ssc-once\nMESSAGE={message}\n".encode()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.setblocking(False)
+            sock.sendto(packet, "/run/systemd/journal/socket")
+    except OSError:
+        pass
+
+
 class Survey:
     """Discovery, usable samples and temporal evidence are separate facts."""
 
-    def __init__(self, emit=print):
+    def __init__(self, emit=print, *, record=None):
         self.emit = emit
+        self.record = record
+        self.reported = set()
         self.light = {name: LightChange() for name in LIGHTS}
         self.count = dict.fromkeys((*LIGHTS, *UNITS, "proximity"), 0)
         self.first, self.last, self.pairs = {}, {}, {}
         self.discovery = dict.fromkeys(self.count, "no reply")
         self.source = None
+
+    def note(self, key, message):
+        if self.record and key not in self.reported:
+            self.record(message)
+            self.reported.add(key)
 
     def add(self, name, stamp, reading, *, direct):
         if not self.last.get(name, -1) < stamp < 1 << 64:
@@ -131,6 +154,15 @@ class Survey:
         label = "event_ns" if direct else "received_ns"
         wall = datetime.now().astimezone().isoformat(timespec="milliseconds")
         self.emit(f"{wall} {name} {label}={stamp} {text}", flush=True)
+        # Retain key observations as they happen, even if the next channel
+        # stalls or a recovery boot discards /run. Never forward raw output.
+        point = f"{name} {label}={stamp} {text}"
+        self.note((name, "first"), f"first {point}")
+        if name in self.pairs:
+            (t1, a), (t2, b) = self.light[name].confirmed
+            self.note((name, "pair"), f"lux_changed {name} {label}={t1},{t2} lux={a},{b}")
+        elif name in UNITS and stamp - self.first[name] >= 1_000_000_000:
+            self.note((name, "span"), f"vector_stream {point} first_ns={self.first[name]}")
 
     def direct(self, stream):
         for line in stream:
@@ -138,7 +170,14 @@ class Survey:
                 self.emit(line.decode("utf-8", "replace").rstrip(), flush=True)
                 found = re.fullmatch(rb"SSC direct (\w+) SUID list (empty|nonempty)\n", line)
                 if found:
-                    self.discovery[found[1].decode()] = found[2].decode()
+                    name, state = (part.decode() for part in found.groups())
+                    self.discovery[name] = state
+                    if name in self.count or name in ("registry", "timer", "interrupt",
+                                                       "data_acquisition_engine", "async_com_port"):
+                        self.note((name, state), f"discovery {name} {state}")
+                worker = re.fullmatch(rb"SSC direct worker boottime=([0-9]+\.[0-9]{9}) s\n", line)
+                if worker:
+                    self.note("worker", f"worker boottime={worker[1].decode()} s")
                 selected = re.fullmatch(rb"SSC direct source (\w+)\n", line)
                 if selected:
                     self.source = selected[1].decode()
@@ -179,9 +218,10 @@ class Survey:
                 verified.add(name)
             else:
                 result = "short_stream"
-            self.emit(f"{name} discovery={self.discovery[name]} samples={count} span_ns={span} "
-                      f"result={result}{detail}",
-                      flush=True)
+            summary = (f"{name} discovery={self.discovery[name]} samples={count} span_ns={span} "
+                       f"result={result}{detail}")
+            self.emit(summary, flush=True)
+            self.note((name, "summary"), summary)
         if not any(self.count.values()):
             return 2
         return 0 if verified.issuperset(UNITS) and "proximity" in verified and self.pairs else 1
@@ -193,7 +233,12 @@ def main():
     parser.add_argument("--ssccli", default="ssccli")
     parser.add_argument("--direct-root", help="use the PHB110 direct listener with this private tree")
     parser.add_argument("--survey", action="store_true", help="sample the six PHB110 sources separately")
+    parser.add_argument("--boot-evidence", action="store_true",
+                        help="send limited survey milestones to the local system journal")
     args = parser.parse_args()
+    if args.boot_evidence and not args.survey:
+        parser.error("--boot-evidence requires --survey")
+    record = boot_record if args.boot_evidence else None
     limit = 60 if args.survey else 3600 if args.direct_root else 86400
     if not 2 <= args.seconds <= limit:
         parser.error(f"--seconds must be between 2 and {limit}")
@@ -204,7 +249,7 @@ def main():
     env = dict(os.environ, LC_ALL="C")
     env.pop("SALAMI_SSC_SURVEY", None)
     if args.survey and not args.direct_root:
-        survey = Survey()
+        survey = Survey(record=record)
         survey.discovery["ambient_light_rear"] = "not exposed by ssccli"
         failed = False
         for name, cli_name in CLI_NAMES.items():
@@ -230,7 +275,7 @@ def main():
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env) as child:
         try:
             if args.survey:
-                survey = Survey()
+                survey = Survey(record=record)
                 survey.direct(child.stdout)
                 result = survey.summary()
                 return 2 if child.wait() else result

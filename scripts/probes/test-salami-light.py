@@ -2,8 +2,10 @@
 """Offline evidence checks. These samples do not come from a sensor."""
 
 import runpy
+import socket
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 probe = runpy.run_path(str(Path(__file__).with_name("check-salami-light.py")))
@@ -79,6 +81,44 @@ class SurveyTest(unittest.TestCase):
                             b"SSC direct registry default_sensors.accel data_bytes=17\n",
                             b"SSC reading registry 1200 1 2 3 status=3\n"])
         self.assertEqual(self.survey.summary(), 2)
+
+    def test_evidence_before_shutdown(self):
+        notes = []
+        self.survey = Survey(lambda *a, **kw: None, record=notes.append)
+        self.survey.direct([b"SSC direct worker boottime=17.123456789 s\n",
+                            b"SSC direct unknown_id SUID list nonempty\n",
+                            b"SSC direct registry SUID list nonempty\n",
+                            b"SSC direct registry sns_irq data_bytes=0\n",
+                            b"SSC direct untrusted debug details\n"])
+        self.source("ambient_light", [(5, "7 lux"), (100_000_005, "9 lux"),
+                                      (1_100_000_005, "7 lux"), (2_000_000_005, "4 lux")])
+        self.source("ambient_light_rear", [(3_000_000_005, "2 lux")])
+        self.source("gyro", [(i * 100_000_000, "0 0 0 status=2") for i in range(1, 101)])
+        # No summary yet. Simulate a lost USB link halfway through the survey.
+        self.assertIn("worker boottime=17.123456789 s", notes)
+        self.assertIn("discovery registry nonempty", notes)
+        self.assertEqual([n for n in notes if n.startswith("lux_changed")],
+                         ["lux_changed ambient_light event_ns=100000005,1100000005 lux=9,7"])
+        self.assertEqual(len([n for n in notes if n.startswith("first gyro ")]), 1)
+        self.assertEqual(len([n for n in notes if n.startswith("vector_stream gyro ")]), 1)
+        self.assertFalse(any("debug" in n or "unknown" in n or "data_bytes" in n for n in notes))
+
+    def test_evidence_socket_unavailable(self):
+        with patch.object(socket, "socket") as factory:
+            output = factory.return_value.__enter__.return_value
+            output.sendto.side_effect = BlockingIOError()
+            self.survey = Survey(lambda *a, **kw: None, record=probe["boot_record"])
+            self.source("ambient_light", [(12, "0 lux"), (1_000_000_012, "1 lux")])
+            self.assertIn("ambient_light", self.survey.pairs)
+            output.setblocking.assert_called_with(False)
+            packet, path = output.sendto.call_args.args
+            self.assertEqual(path, "/run/systemd/journal/socket")
+            self.assertEqual(packet, b"SYSLOG_IDENTIFIER=salami-ssc-once\n"
+                             b"MESSAGE=lux_changed ambient_light event_ns=12,1000000012 lux=0,1\n")
+            output.sendto.reset_mock()
+            probe["boot_record"]("line\nMESSAGE=extra")
+            probe["boot_record"]("x" * 321)
+            output.sendto.assert_not_called()
 
 
 class LightTest(unittest.TestCase):
