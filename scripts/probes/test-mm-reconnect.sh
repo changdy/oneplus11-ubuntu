@@ -14,7 +14,9 @@ cd "$out"
 sha256sum -c --strict SHA256SUMS
 tmp=$(mktemp -d "$out/test.XXXXXXXX")
 dpkg-deb -R "$stock" "$tmp/original"
-dpkg-deb -R modemmanager_1.25.95-1ubuntu1+salami1_arm64.deb "$tmp/fixed"
+version=1.25.95-1ubuntu1+salami1
+if [[ -x package/usr/lib/salami/gnss ]]; then version=1.25.95-1ubuntu1+salami3; fi
+dpkg-deb -R "modemmanager_${version}_arm64.deb" "$tmp/fixed"
 daemon=usr/sbin/ModemManager
 cmp "$tmp/original/$daemon" "$root/$daemon"
 cmp "$tmp/fixed/$daemon" "package/$daemon"
@@ -30,8 +32,16 @@ if grep -E 'RPATH|RUNPATH' "$tmp/fixed.dynamic"; then exit 1; fi
 (
     cd "$tmp/fixed"
     md5sum --quiet -c --strict DEBIAN/md5sums
-    # Normalize only the three allowed differences before comparing the entire package.
-    sed -i 's/^Version: 1.25.95-1ubuntu1+salami1$/Version: 1.25.95-1ubuntu1/' DEBIAN/control
+    # Check the opt-in GNSS helper, then compare all other files with Ubuntu.
+    if [[ $version == *+salami3 ]]; then
+        cmp "$here/../salami-gnss.py" usr/lib/salami/gnss
+        test -x usr/lib/salami/gnss
+        rm usr/lib/salami/gnss
+        rmdir usr/lib/salami
+        sed -i '/^Depends: /s/, python3, qrtr-tools$//' DEBIAN/control
+    fi
+    grep -Fxq "Version: $version" DEBIAN/control
+    sed -i 's/^Version: .*/Version: 1.25.95-1ubuntu1/' DEBIAN/control
     cp ../original/DEBIAN/md5sums DEBIAN/
     cp "../original/$daemon" "$daemon"
     diff --no-dereference -qr ../original .
@@ -50,7 +60,7 @@ for probe in test-mm-netlink-lifetime-smoke test-mm-rmnet-reconnect; do
         -L"$lib" -Wl,-rpath-link="$lib" "${libs[@]}" -o "$tmp/$probe"
 done
 run=(qemu-aarch64-static -L "$root" -E "LD_LIBRARY_PATH=$root/usr/lib/aarch64-linux-gnu")
-"${run[@]}" "package/$daemon" --version | grep -F '1.25.95-1ubuntu1+salami1'
+"${run[@]}" "package/$daemon" --version | grep -F "$version"
 timeout 60 "${run[@]}" "$tmp/test-mm-netlink-lifetime-smoke" --repeat
 install -m 755 "$tmp/test-mm-netlink-lifetime-smoke" "$out/test-netlink"
 install -m 755 "$tmp/test-mm-rmnet-reconnect" "$out/test-rmnet"

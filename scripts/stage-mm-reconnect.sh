@@ -11,7 +11,12 @@ manifest=$(realpath -m -- "$3")
 [[ "$root" != / && ! "$root" -ef / && -f "$root/etc/salami-phosh-release" ]]
 [[ ! -e "$root/run/systemd/system" && ! -e "$manifest" ]]
 version=1.25.95-1ubuntu1
-deb=modemmanager_${version}+salami1_arm64.deb
+case ${SALAMI_MM_GNSS:-0} in
+    0) target=$version+salami1 ;;
+    1) target=$version+salami3 ;;
+    *) echo "SALAMI_MM_GNSS must be 0 or 1" >&2; exit 2 ;;
+esac
+deb=modemmanager_${target}_arm64.deb
 current=$(chroot "$root" dpkg-query -W -f='${Version}' modemmanager)
 if [[ "$current" != "$version" ]]; then
     echo "Expected modemmanager $version, found $current. Refusing to replace it." >&2
@@ -25,8 +30,13 @@ cd "$tmp"
 digest=$(sha256sum "$deb")
 grep -Fxq "$digest" "$dir/SHA256SUMS"
 [[ $(dpkg-deb -f "$deb" Package) == modemmanager ]]
-[[ $(dpkg-deb -f "$deb" Version) == "$version+salami1" ]]
+[[ $(dpkg-deb -f "$deb" Version) == "$target" ]]
 [[ $(dpkg-deb -f "$deb" Architecture) == arm64 ]]
 chroot "$root" dpkg -i "${tmp#"$root"}/$deb"
-[[ $(chroot "$root" dpkg-query -W -f='${Version}' modemmanager) == "$version+salami1" ]]
+[[ $(chroot "$root" dpkg-query -W -f='${Version}' modemmanager) == "$target" ]]
+if [[ $target == *+salami3 ]]; then
+    [[ -x "$root/usr/lib/salami/gnss" ]]
+    helper_sha=$(sha256sum "$root/usr/lib/salami/gnss" | cut -d' ' -f1)
+    grep -Fxq "$helper_sha  package/usr/lib/salami/gnss" "$dir/SHA256SUMS"
+fi
 printf '%s\n' "$digest" > "$manifest"

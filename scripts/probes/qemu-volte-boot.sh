@@ -19,7 +19,13 @@ source "$here/phosh-test-disk.sh"
 phosh_test_root
 install -m 0644 "$dropin" "$units/81voltd.service.d/65-salami.conf"
 bash "$here/../stage-salami-ims-boot.sh" root
-install -m 0755 "$build/package/usr/sbin/ModemManager" root/usr/sbin/ModemManager
+if [[ -x $build/package/usr/lib/salami/gnss ]]; then
+    SALAMI_MM_GNSS=1 bash "$here/../stage-mm-reconnect.sh" root "$build" "$scratch/gnss.sha256"
+    cmp "$build/package/usr/sbin/ModemManager" root/usr/sbin/ModemManager
+    cmp "$build/package/usr/lib/salami/gnss" root/usr/lib/salami/gnss
+else
+    install -m 0755 "$build/package/usr/sbin/ModemManager" root/usr/sbin/ModemManager
+fi
 sha256sum root/usr/sbin/ModemManager
 unlink "$units/ModemManager.service.wants/81voltd.service"
 cat > "$units/81voltd.service.d/99-test.conf" <<'TEST'
@@ -92,7 +98,15 @@ else
     test "$(systemctl show "$v" -p ActiveState --value)" = activating
     sleep 8
     systemctl is-active --quiet "$v"
+    # Type=exec reports a successful exec before the interpreter reaches
+    # main(). Keep the 81voltd deadline above, then wait for the separate job.
+    for attempt in {1..40}; do
+        if test -d /run/salami-ims-boot/checked; then break; fi
+        if systemctl is-failed --quiet salami-ims-boot.service; then exit 1; fi
+        sleep .25
+    done
     test -d /run/salami-ims-boot/checked
+    echo "IMS_CHECK_STARTED attempt=$attempt"
     echo "IMS_DELAY_PASS modem not present, unstable, then connected and settled"
     systemctl stop "$m"
     test "$(systemctl show "$v" -p ActiveState --value)" = inactive

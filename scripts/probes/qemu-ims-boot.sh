@@ -5,12 +5,19 @@ if [[ ${1:-} != --private ]]; then
     exec unshare --mount --propagation private bash "$0" --private "$@"
 fi
 shift
-test "$#" = 2 || { echo "Usage: $0 PHOSH_WORK NEW_LINUX_OUTPUT" >&2; exit 2; }
+[[ $# == 2 || $# == 3 ]] || { echo "Usage: $0 PHOSH_WORK NEW_LINUX_OUTPUT [GNSS_BUILD]" >&2; exit 2; }
 base=$(realpath -e -- "$1")
 scratch=$(realpath -m -- "$2")
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 source "$here/phosh-test-disk.sh"
+if [[ $# == 3 ]]; then gnss=$(realpath -e -- "$3"); fi
 phosh_test_root
+if [[ $# == 3 ]]; then
+    SALAMI_MM_GNSS=1 bash "$here/../stage-mm-reconnect.sh" root "$gnss" "$scratch/gnss.sha256"
+    cmp "$gnss/package/usr/sbin/ModemManager" root/usr/sbin/ModemManager
+    cmp "$gnss/package/usr/lib/salami/gnss" root/usr/lib/salami/gnss
+    sha256sum root/usr/sbin/ModemManager | cut -d' ' -f1 > "$fixture/mm.digest"
+fi
 bash "$here/../stage-salami-ims-boot.sh" root
 install -m 0644 "$here/../../config/salami-81voltd.conf" "$units/81voltd.service.d/65-salami.conf"
 mkdir -p "$units/salami-ims-boot.service.d"
@@ -94,6 +101,11 @@ esac
 systemctl start "$m"
 pid=$(systemctl show "$m" -p MainPID --value)
 test "$pid" -gt 1
+if test -f mm.digest; then
+    test "$(dpkg-query -W -f='${Version}' modemmanager)" = "1.25.95-1ubuntu1+salami3"
+    test -x /usr/lib/salami/gnss
+    echo "$(cat mm.digest)  /proc/$pid/exe" | sha256sum --strict -c -
+fi
 for i in {1..160}; do
     if journalctl -q -b -u "$s" -o cat --no-pager | grep -Fq "IMS boot: $expected"; then break; fi
     sleep 1
