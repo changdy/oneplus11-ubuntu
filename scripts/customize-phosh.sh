@@ -178,8 +178,9 @@ Wants=salami-import-gpu-firmware.service
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/salami/reprobe-gpu
-TimeoutStartSec=20s
 EOF
+install -D -m 644 "$project/config/salami-gpu-timeout.conf" \
+    "$root/etc/systemd/system/salami-prepare-gpu.service.d/50-salami-timeout.conf"
 install -d "$root/etc/systemd/system/greetd.service.d"
 cat > "$root/etc/systemd/system/greetd.service.d/50-salami-firmware.conf" <<'EOF'
 [Unit]

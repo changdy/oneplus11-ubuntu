@@ -1,0 +1,22 @@
+# This boot carries its own matching modules, including the kmod indexes.
+# Extract and check the entire tree before enabling userdata writes.
+full_path=/newroot/usr/lib/modules/7.3.5-salami-phosh-adsp-rpmh-trial
+full_run=/run/salami-full
+full_prepare() (
+    set -eu
+    umask 022
+    [ "$(readlink -f "$full_path")" = "$full_path" ] || exit 1
+    mm_check /etc/full-modules.tar __ARCHIVE__ || exit 1
+    mkdir "$full_run" "$full_run/modules" &&
+        cd "$full_run" &&
+        tar -xf /etc/full-modules.tar &&
+        sha256sum -c module.sha256 >/dev/null
+)
+full_bind() {
+    [ "$(readlink -f "$full_path")" = "$full_path" ] &&
+        mount -o bind "$full_run/modules" "$full_path" &&
+        mount -o remount,bind,ro "$full_run/modules" "$full_path" &&
+        grep -Fq " $full_path tmpfs ro," /proc/mounts &&
+        mm_check "$full_path/modules.dep.bin" __INDEX__ &&
+        report "Full paired module tree active, read-only from tmpfs"
+}

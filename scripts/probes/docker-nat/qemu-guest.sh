@@ -19,7 +19,10 @@ finish() {
 }
 trap finish EXIT
 set -x
-mount -t tmpfs -o mode=0755 tmpfs /run
+# The installed PHB110 boot already moved its /run (including paired modules).
+if ! grep -q ' /run tmpfs ' /proc/mounts; then
+    mount -t tmpfs -o mode=0755 tmpfs /run
+fi
 mount -t cgroup2 cgroup2 /sys/fs/cgroup
 mount -t securityfs securityfs /sys/kernel/security
 ip link set lo up
@@ -51,8 +54,14 @@ add chain ip source_check input { type filter hook input priority filter; policy
 add rule ip source_check input ip saddr 198.18.0.1 tcp dport 18081 counter
 NFT
 
-echo '{}' > /run/docker.json
-dockerd --config-file /run/docker.json --userland-proxy=false > /run/docker.log 2>&1 &
+# In the PHB110 fixture /run/systemd/system contains initramfs drop-ins,
+# but PID 1 is this shell. There is no system manager to create scopes.
+if [ -n "${SALAMI_DOCKER_WRAPPER:-}" ]; then
+    "$SALAMI_DOCKER_WRAPPER" --userland-proxy=false > /run/docker.log 2>&1 &
+else
+    echo '{"exec-opts":["native.cgroupdriver=cgroupfs"]}' > /run/docker.json
+    dockerd --config-file /run/docker.json --userland-proxy=false > /run/docker.log 2>&1 &
+fi
 dockerd_pid=$!
 for attempt in $(seq 1 60); do
     docker info >/dev/null 2>&1 && break

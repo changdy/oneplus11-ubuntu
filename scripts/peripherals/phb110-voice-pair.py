@@ -165,7 +165,7 @@ def archive(dest):
     return buf.getvalue()
 
 
-def stage(usb, inputs, archived, dest):
+def stage(usb, inputs, archived, dest, *, extra_files=()):
     install_inputs(inputs, archived, dest)
     current = runpy.run_path(str(ROOT / "scripts/phb110-initramfs.py"))
     pad = current["pad"]
@@ -179,6 +179,7 @@ def stage(usb, inputs, archived, dest):
     helper = ROOT / "scripts/initramfs/usb-voice-stage.sh"
     run("sh", "-n", helper)
     extra = [(b"etc/usb-voice.tar", archive(dest)), (b"bin/usb-voice-stage", helper.read_bytes())]
+    extra.extend(extra_files)
     off = 0
     while off < len(data):
         hdr = data[off:off+110]
