@@ -1,9 +1,15 @@
 #!/bin/bash
-# One prepared attempt. Never start a remote processor or request a reboot.
+# One prepared attempt per invocation. Never start a remote processor or reboot.
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
 root=/var/lib/salami-ssc-once
+mode=once
+if [[ $# == 1 && $1 == --display ]]; then
+    mode=display
+    root=/var/lib/salami-ssc-display
+    shift
+fi
 release=7.3.5-salami-phosh-adsp-rpmh-trial
 module=/lib/modules/$release/kernel/drivers/misc/fastrpc.ko
 node=/dev/fastrpc-adsp
@@ -52,11 +58,25 @@ check_boot() {
     return 1
 }
 
+published() {
+    awk '$1 == 400 && $4 == 5 {found=1} END {exit !found}' <<<"$1"
+}
+start_proxy() {
+    running || stop "ADSP unavailable after discovery"
+    : >/run/salami-ssc-display.ready
+    systemctl --no-block start iio-sensor-proxy.service
+    stamp "desktop proxy requested"
+}
+
 cd -P "$root"
 [[ $EUID == 0 && $# == 0 && $PWD == "$root" && $(stat -c '%u:%a' .) == 0:700 ]] || stop "directory"
-[[ -d armed ]] || exit 0
-rmdir armed
-sync .
+if [[ $mode == once ]]; then
+    [[ -d armed ]] || exit 0
+    rmdir armed
+    sync .
+else
+    [[ ! -e /var/lib/salami-ssc-once/armed ]] || stop "one-boot trial armed"
+fi
 stamp claimed
 before 26 || stop "late start"
 [[ $(uname -r) == "$release" && $(findmnt -no FSTYPE -T /run) == tmpfs ]] || stop "system"
@@ -82,7 +102,13 @@ while [[ ! -c $node ]]; do
 done
 before 26 && running || stop "late FastRPC"
 stamp bridge
-work=$(mktemp -d /run/salami-als.XXXXXXXX)
+if [[ $mode == display ]]; then
+    # systemd removes the private RuntimeDirectory even after a timeout.
+    work=/run/salami-ssc-display
+    [[ ! -L $work && $(stat -c '%u:%a' "$work") == 0:700 ]] || stop "runtime directory"
+else
+    work=$(mktemp -d /run/salami-als.XXXXXXXX)
+fi
 : >"$work/survey.log"
 tar --extract --file=snapshot.tar --directory="$work" --no-same-owner
 cd "$work"
@@ -90,8 +116,11 @@ stamp unpacked
 [[ -d live/sensors/persist && -x bin/salami-ssc-direct ]] || stop "snapshot"
 # Use a single direct listener. Leave any existing QRTR service or client alone.
 lookup=$(timeout 2 qrtr-lookup 400) || stop "QRTR lookup"
-if awk '$1 == 400 && $4 == 5 {found=1} END {exit !found}' <<<"$lookup"; then
-    stop "SSC already published"
+if published "$lookup"; then
+    [[ $mode == display ]] || stop "SSC already published"
+    # Let the standard libssc drivers discover an existing service.
+    start_proxy
+    exit 0
 fi
 if fuser -s "$node"; then
     stop "FastRPC in use"
@@ -126,9 +155,24 @@ timeout -k 2 130 /usr/bin/bwrap --die-with-parent --unshare-pid --cap-drop ALL -
         [[ $zero == 5 && $nnp == 1 && ! -e /run/dbus/system_bus_socket ]] || exit 3
         read -r elapsed _ </proc/uptime
         echo "SSC isolated uptime=$elapsed s"
+        if [[ $1 == display ]]; then
+            export SALAMI_SSC_EARLY=1 SALAMI_SSC_DISPLAY=1 SALAMI_LIGHT_SECONDS=15
+            exec ./bin/salami-ssc-direct -f /dev/fastrpc-adsp -d adsp -s -R "$PWD/live"
+        fi
         SALAMI_SSC_EARLY=1 SALAMI_SSC_SURVEY=1 SALAMI_LIGHT_SECONDS=10 \
             ./bin/salami-ssc-direct -f /dev/fastrpc-adsp -d adsp -s -R "$PWD/live" 2>&1 |
             /usr/bin/python3 -ISB ./bin/check-salami-light.py --survey --boot-evidence --direct-input
-    ' >survey.log 2>&1 || rc=$?
+    ' ssc "$mode" >survey.log 2>&1 || rc=$?
 stamp "finished rc=$rc"
+if [[ $mode == display && $rc == 0 ]]; then
+    grep -Fxq 'SSC display discovery complete' survey.log || stop "incomplete discovery"
+    for attempt in {1..8}; do
+        if lookup=$(timeout 2 qrtr-lookup 400) && published "$lookup"; then
+            start_proxy
+            exit 0
+        fi
+        sleep 0.5
+    done
+    stop "SSC service unavailable after discovery"
+fi
 exit "$rc"

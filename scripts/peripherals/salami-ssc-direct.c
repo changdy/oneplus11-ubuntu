@@ -85,6 +85,17 @@ struct inventory {
     int present[NAME_COUNT];
 };
 
+/* Desktop startup needs discovery only. Never select the rear sensor as a
+ * substitute for the light falling on the screen. */
+static int display_ready(const struct inventory *sensors)
+{
+    return sensors->present[FRONT] && sensors->present[ACCEL] &&
+           memcmp(sensors->ids[FRONT], sensors->ids[ACCEL], 16) &&
+           (!sensors->present[REGISTRY] ||
+            (memcmp(sensors->ids[FRONT], sensors->ids[REGISTRY], 16) &&
+             memcmp(sensors->ids[ACCEL], sensors->ids[REGISTRY], 16)));
+}
+
 static void stop_sampling(int sig)
 {
     stopping = 1;
@@ -476,7 +487,7 @@ done:
     }
 }
 
-static int sample(unsigned seconds, int all)
+static int sample(unsigned seconds, int all, int display)
 {
     struct fastrpc_alloc_dma_buf dma = { .size=RING };
     int rc = 2;
@@ -497,8 +508,11 @@ static int sample(unsigned seconds, int all)
     unsigned discovery = seconds < 15 ? 15 : seconds > 120 ? 120 : seconds;
     fprintf(stderr, "SSC direct discovery window %u s\n", discovery);
     struct inventory inventory = {0};
-    int source = channel(ring, dma.fd, id, -1, discovery, all ? &inventory : NULL);
-    if (all && source == NAME_COUNT && !stopping) {
+    int source = channel(ring, dma.fd, id, -1, discovery, (all || display) ? &inventory : NULL);
+    if (display) {
+        if (source == NAME_COUNT && !stopping && display_ready(&inventory))
+            rc = 0;
+    } else if (all && source == NAME_COUNT && !stopping) {
         const int targets[] = { ACCEL, GYRO, MAG, PROX, FRONT, REAR, REGISTRY };
         rc = 0;
         for (size_t i = 0; i < sizeof(targets)/sizeof(*targets) && !stopping; ++i) {
@@ -551,7 +565,9 @@ void *als_worker(void *unused)
     int seconds = atoi(duration);
     rpc_fd = atoi(fd);
     const char *survey = getenv("SALAMI_SSC_SURVEY");
+    const char *display = getenv("SALAMI_SSC_DISPLAY");
     if (seconds < 2 || seconds > 3600 || rpc_fd < 3 ||
+        (display && (strcmp(display, "1") || survey || !getenv("SALAMI_SSC_EARLY") || seconds != 15)) ||
         (survey && (strcmp(survey, "1") || seconds > 60)))
         exit(2);
     signal(SIGTERM, stop_sampling);
@@ -568,7 +584,9 @@ void *als_worker(void *unused)
         fprintf(stderr, "SSC direct open failed %.240s\n", error);
         exit(2);
     }
-    int rc = sample(seconds, survey != NULL);
+    int rc = sample(seconds, survey != NULL, display != NULL);
     hexagonrpc_close(rpc_fd, handle);
+    if (display && !rc)
+        fprintf(stderr, "SSC display discovery complete\n");
     exit(rc);
 }

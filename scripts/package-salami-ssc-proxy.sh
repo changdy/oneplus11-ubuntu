@@ -15,6 +15,7 @@ libssc_deb=$(realpath -e -- "$4")
 project=$(cd -- "$(dirname -- "$0")/.." && pwd)
 startup_patch=$project/patches/salami-ssc-proxy-startup.patch
 accelerometer_rule=$project/config/81-salami-ssc-accelerometer.rules
+defaults=$project/config/91-salami-display.gschema.override
 
 if [[ -e $output || -L $output ]]; then
     echo 'Use a new SSC package output directory.' >&2
@@ -24,6 +25,7 @@ if [[ $(dpkg-deb -f "$proxy_deb" Package) != iio-sensor-proxy ||
       $(dpkg-deb -f "$proxy_deb" Version) != 3.9-1 ||
       $(dpkg-deb -f "$proxy_deb" Architecture) != arm64 ||
       $(dpkg-deb -f "$libssc_deb" Package) != libssc2 ||
+      $(dpkg-deb -f "$libssc_deb" Version) != 0.4.4-2.1 ||
       $(dpkg-deb -f "$libssc_deb" Architecture) != arm64 ]]; then
     echo 'Use the ARM64 proxy 3.9-1 and matching ARM64 libssc2 packages.' >&2
     exit 2
@@ -44,8 +46,9 @@ mkdir "$delivery"
 dpkg-deb --raw-extract "$proxy_deb" "$pkg"
 install -m 0755 "$proxy_binary" "$pkg/usr/libexec/iio-sensor-proxy"
 install -m 0644 "$accelerometer_rule" "$pkg/usr/lib/udev/rules.d/"
+install -Dm 0644 "$defaults" "$pkg/usr/share/glib-2.0/schemas/${defaults##*/}"
 
-version=3.9-1+salami1
+version=3.9-1+salami2
 size=$(du -sk --exclude=DEBIAN "$pkg" | cut -f1)
 sed -i -e "s/^Version:.*/Version: $version/" -e "s/^Installed-Size:.*/Installed-Size: $size/" \
     "$pkg/DEBIAN/control"
@@ -61,6 +64,7 @@ install -m 0644 "$libssc_deb" "$delivery/"
     printf 'rebuilt-proxy-sha256=%s\n' "$(sha256sum "$proxy_binary" | cut -d' ' -f1)"
     printf 'startup-patch-sha256=%s\n' "$(sha256sum "$startup_patch" | cut -d' ' -f1)"
     printf 'accelerometer-rule-sha256=%s\n' "$(sha256sum "$accelerometer_rule" | cut -d' ' -f1)"
+    printf 'phosh-defaults-sha256=%s\n' "$(sha256sum "$defaults" | cut -d' ' -f1)"
 } > "$delivery/SOURCES.txt"
 (cd "$delivery" && sha256sum -- *.deb SOURCES.txt > SHA256SUMS)
 mv -T --no-clobber "$delivery" "$output"

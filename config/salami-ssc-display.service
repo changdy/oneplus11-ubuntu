@@ -1,0 +1,31 @@
+[Unit]
+Description=Initialize PHB110 light and orientation sensors for Phosh
+DefaultDependencies=no
+After=systemd-remount-fs.service
+Conflicts=shutdown.target
+Before=shutdown.target
+ConditionPathExists=/var/lib/salami-ssc-display/early.sha256
+ConditionPathExists=/etc/salami-userdata-build
+
+[Service]
+# Start early without making sysinit wait for the DSP or D-Bus.
+Type=simple
+CPUAffinity=3 4 5 6 7
+Nice=-10
+StartupCPUWeight=800
+RuntimeDirectory=salami-ssc-display
+RuntimeDirectoryMode=0700
+ExecStart=/bin/bash -p /var/lib/salami-ssc-display/bin/run-salami-ssc-once.sh --display
+RuntimeMaxSec=60s
+TimeoutStopSec=5s
+Restart=no
+UMask=0077
+ProtectHome=yes
+PrivateMounts=yes
+NoNewPrivileges=yes
+MemoryMax=96M
+LimitFSIZE=12582912
+LimitCORE=0
+
+[Install]
+WantedBy=sysinit.target

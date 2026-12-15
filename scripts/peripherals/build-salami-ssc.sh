@@ -100,8 +100,9 @@ PYTHONHOME="$root/usr" qemu-aarch64-static -L "$root" "$root/usr/bin/python3" -B
     "$repo/scripts/probes/test-salami-ssc-once.py"
 bash -n "$repo/scripts/peripherals/run-salami-ssc-once.sh"
 install -m 755 "$repo/scripts/peripherals/"run-salami-ssc-once.{py,sh} bin/
-# Review separately. Never install or arm this optional experiment as part of a build.
+# Review separately. Never enable a service as part of a build.
 install -m 644 "$repo/config/salami-ssc-once.service" .
+install -m 644 "$repo/config/"{salami-ssc-display.service,90-salami-ssc-display.conf} bin/
 # Reuse the board's verified liblp reader. Exclude all firmware installation code.
 reader="$repo/references/oneplus11-mainline-linux/rootfs/salami-device/usr/lib/salami/import-gpu-firmware"
 echo "204a8736a20a547313b4df542975b1c617d5cd036c431f2031ed26141c49672c  $reader" | sha256sum -c -

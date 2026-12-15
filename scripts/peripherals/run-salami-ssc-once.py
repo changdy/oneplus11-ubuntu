@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Prepare a PHB110 one-boot timing trial. Never arm it, reboot or attach."""
+"""Prepare a PHB110 SSC snapshot. Never enable a service, reboot or attach."""
 
 import hashlib
 import mmap
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
 
 
 ROOT = Path("/var/lib/salami-ssc-once")
+DISPLAY = Path("/var/lib/salami-ssc-display")
 DT = Path("/sys/firmware/devicetree/base")
 NOTES = "4c3546952b7600e4aa5916a49f773c1f0d777fe22097da469f132b8b4bb78a44"
 PAIR = "72d1dc9a052787a73ab272818f5d4bd08ec84e8ea037f718a1080a969ce370d8"
@@ -81,7 +83,7 @@ def prepare(root, device):
         check.write(edges + "\n")
         check.flush()
         os.fsync(check.fileno())
-    print("Verified boot_a and snapshot. Trial remains unarmed.")
+    print("Verified boot_a and snapshot inputs.")
 
 
 def checked_boot(root, device):
@@ -90,7 +92,7 @@ def checked_boot(root, device):
         raise RuntimeError("Changed boot_a or missing preflight")
 
 
-def pack(root, board_files):
+def pack(root, board_files, *, inputs=None):
     # Only these files belong in the RAM copy. Do not follow links or package
     # unlisted files from a previous run. The registry uses second-resolution mtimes.
     manifest = root / "SHA256SUMS"
@@ -112,7 +114,7 @@ def pack(root, board_files):
         for name in sorted(hashes):
             if not (name in required or name.startswith("live/")):
                 continue
-            source = root / name
+            source = (inputs or root) / name
             if (source.resolve() != source or not source.is_file() or source.stat().st_nlink != 1
                     or hashlib.sha256(source.read_bytes()).hexdigest() != hashes[name]):
                 raise RuntimeError("Unverified input to SSC archive")
@@ -125,7 +127,32 @@ def pack(root, board_files):
                      root / "boot-a.check", manifest, archive):
             check.write(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path}\n")
     subprocess.run(["sha256sum", "--strict", "--quiet", "-c", "early.sha256"], cwd=root, check=True)
-    print("Prepared the one-boot archive. Trial remains unarmed.")
+    print("Prepared SSC archive. No service enabled.")
+
+
+def display_snapshot(work, root, device, board_files):
+    # Keep the unpacked registry on tmpfs. The persistent directory only
+    # contains the launcher, preflight checks and one sealed input archive.
+    if root.exists() or root.is_symlink():
+        raise RuntimeError("Refusing to overwrite an existing SSC setup")
+    subprocess.run(["sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS"], cwd=work, check=True)
+    subprocess.run([sys.executable, "-IB", "bin/stage-salami-ssc-live.py", "--direct"],
+                   cwd=work, check=True)
+    with (work / "SHA256SUMS").open("a") as manifest:
+        for path in sorted((work / "live").rglob("*")):
+            if path.is_file():
+                manifest.write(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(work)}\n")
+    prepare(work, device)
+    root.mkdir(mode=0o700)
+    try:
+        (root / "bin").mkdir()
+        for name in ("bin/run-salami-ssc-once.sh", "SHA256SUMS", "boot-a.check"):
+            shutil.copyfile(work / name, root / name)
+        pack(root, board_files, inputs=work)
+        checked_boot(root, device)
+    except BaseException:
+        shutil.rmtree(root)
+        raise
 
 
 def adsp_running():
@@ -151,21 +178,31 @@ def verify_board():
 
 def main():
     os.umask(0o077)
-    if (os.geteuid() or Path(__file__).resolve() != ROOT / "bin/run-salami-ssc-once.py"
-            or ROOT.resolve() != ROOT or ROOT.stat().st_uid or ROOT.stat().st_mode & 0o077):
+    work = Path(__file__).resolve().parents[1]
+    if (os.geteuid() or Path(__file__).resolve() != work / "bin/run-salami-ssc-once.py"
+            or work.stat().st_uid or work.stat().st_mode & 0o077):
         sys.exit("Requires the dedicated root-owned PHB110 trial directory")
-    if sys.argv[1:] != ["--prepare"]:
-        sys.exit("Explicit --prepare required")
+    display = sys.argv[1:] == ["--prepare-display"]
+    if display:
+        if (work.parent != Path("/run") or not work.name.startswith("salami-als.")
+                or (ROOT / "armed").exists() or DISPLAY.resolve() != DISPLAY):
+            sys.exit("Use a fresh /run/salami-als.* directory with no armed trial")
+    elif work != ROOT or sys.argv[1:] != ["--prepare"]:
+        sys.exit("Explicit --prepare or --prepare-display in the corresponding directory required")
     verify_board()
     if not adsp_running():
         sys.exit("ADSP unavailable during preflight")
     device = boot_device()
-    prepare(ROOT, device)
-    pack(ROOT, (Path("/sys/kernel/notes"), DT / "model",
-                DT / "chosen/fdt-handoff/stock-bootargs", DT / "oneplus,salami-voice-pair",
-                Path("/etc/salami-userdata-build"), MODULE, FW / "adsp.mdt", FW / "modem.mdt"))
+    board_files = (Path("/sys/kernel/notes"), DT / "model",
+                   DT / "chosen/fdt-handoff/stock-bootargs", DT / "oneplus,salami-voice-pair",
+                   Path("/etc/salami-userdata-build"), MODULE, FW / "adsp.mdt", FW / "modem.mdt")
+    if display:
+        display_snapshot(work, DISPLAY, device, board_files)
+    else:
+        prepare(ROOT, device)
+        pack(ROOT, board_files)
+        checked_boot(ROOT, device)
     verify_board()
-    checked_boot(ROOT, device)
 
 
 if __name__ == "__main__":

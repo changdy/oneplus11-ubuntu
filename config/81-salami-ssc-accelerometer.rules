@@ -1,2 +1,2 @@
-# Enable the experimental SSC accelerometer on the Salami ADSP trial.
-SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel"
+# The proxy's 80 rule already supplies ssc-light and the systemd trigger.
+ACTION!="remove", SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel"

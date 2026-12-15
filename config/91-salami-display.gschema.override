@@ -1,0 +1,6 @@
+# Defaults only. Keep dconf choices and Phosh's learned brightness offset.
+[org.gnome.settings-daemon.plugins.power:Phosh]
+ambient-enabled=true
+
+[org.gnome.settings-daemon.peripherals.touchscreen:Phosh]
+orientation-lock=false

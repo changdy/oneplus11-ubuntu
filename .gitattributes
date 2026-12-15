@@ -24,6 +24,6 @@ config/mozilla-* text eol=lf
 config/docker-daemon-no-bridge.json text eol=lf
 config/docker-defaults.json text eol=lf
 config/mdss-hold/salami-mdss-hold text eol=lf
-config/salami-phosh-apps.gschema.override text eol=lf
+config/*.gschema.override text eol=lf
 backups/**/SHA256SUMS text eol=lf
 backups/**/*.age.* binary

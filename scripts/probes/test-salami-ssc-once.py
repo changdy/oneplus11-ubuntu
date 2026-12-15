@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Test the one-boot marker and deadline without touching an actual device."""
+"""Test the one-boot and Phosh initialization paths on a simulated board."""
 
 import hashlib
 import os
 import subprocess
+import sys
+import tarfile
 from pathlib import Path
 import runpy
 import tempfile
@@ -103,7 +105,15 @@ class Boot(unittest.TestCase):
         stub("findmnt", "echo tmpfs\n")
         stub("insmod", '[[ $1 == "' + str(trial["MODULE"]) + '" ]]\ntouch "$base/loaded"\n')
         stub("fuser", 'test -e "$base/busy"\n')
-        stub("qrtr-lookup", 'if [[ -f $base/qmi ]]; then echo "400 0 0 5"; fi\n')
+        stub("qrtr-lookup", """
+if [[ -f $base/qmi ]]; then echo "400 0 0 5"; else echo "400 0 0 1"; fi
+""")
+        stub("systemctl", """
+[[ "$*" == "--no-block start iio-sensor-proxy.service" ]]
+[[ -f $base/run/salami-ssc-display.ready && -f $base/qmi ]]
+touch "$base/requested"
+""")
+        stub("sleep", "exit 0\n")
         stub("bwrap", """
 [[ "$*" == *'--die-with-parent --unshare-pid --cap-drop ALL'* &&
    "$*" == *'--ro-bind '*'/trial/bin --ro-bind '*'/trial/live --bind '*'/trial/live/sensors/persist '* &&
@@ -111,8 +121,16 @@ class Boot(unittest.TestCase):
 while [[ $1 != /bin/bash ]]; do shift; done
 exec "$@"
 """)
-        put(root / "bin/salami-ssc-direct", "#!/bin/bash\ntouch " + str(base / "started") + """
+        put(root / "bin/salami-ssc-direct", f"#!/bin/bash\nbase={base}\ntouch {base}/started" + """
 set -eu
+if [[ -n ${SALAMI_SSC_DISPLAY:-} ]]; then
+    [[ $SALAMI_SSC_EARLY == 1 && $SALAMI_SSC_DISPLAY == 1 && $SALAMI_LIGHT_SECONDS == 15 ]]
+    [[ -z ${SALAMI_SSC_SURVEY:-} ]]
+    if [[ ! -f $base/missing ]]; then touch "$base/qmi"; fi
+    if [[ ! -f $base/partial ]]; then echo "SSC display discovery complete"; fi
+    if [[ -f $base/failed ]]; then exit 2; fi
+    exit 0
+fi
 [[ $SALAMI_SSC_EARLY == 1 && $SALAMI_SSC_SURVEY == 1 && $SALAMI_LIGHT_SECONDS == 10 ]]
 [[ $3 == -d && $4 == adsp && $5 == -s && $6 == -R && -f $7/sensors/persist/registry/sns_irq ]]
 for name in ambient_light accel gyro mag proximity; do
@@ -140,11 +158,72 @@ done
         self.assertFalse(self.marker.exists())
         self.marker.mkdir()
 
-    def launch(self, *, ok=False):
-        result = subprocess.run(["/bin/bash", "-p", self.script], stdout=subprocess.PIPE,
+    def launch(self, *args, ok=False):
+        result = subprocess.run(["/bin/bash", "-p", self.script, *args], stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, timeout=10)
         self.assertEqual(result.returncode == 0, ok, result.stdout)
         return result.stdout
+
+    def prepare_display(self):
+        self.marker.rmdir()
+        (self.base / "run/salami-ssc-display").mkdir(mode=0o700)
+        dest = self.root.with_name("salami-ssc-display")
+        # Recreate the unpacked tools manifest. Stub only the stock partition reader.
+        stage = self.root / "bin/stage-salami-ssc-live.py"
+        stage.write_text("import sys\nassert sys.argv[1:] == ['--direct']\n")
+        (self.root / "SHA256SUMS").write_text("".join(
+            f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(self.root)}\n"
+            for p in sorted((self.root / "bin").iterdir())))
+        (self.root / "boot-a.check").unlink()
+        digest = hashlib.sha256(self.dev.read_bytes()).hexdigest()
+        # Like the shell stubs, the stock reader fixture runs on the host.
+        # QEMU user mode does not propagate -L to a second ARM interpreter.
+        with patch.dict(trial["prepare"].__globals__, BOOT=digest), \
+                patch.object(sys, "executable", "/usr/bin/python3"):
+            trial["display_snapshot"](self.root, dest, self.dev, [self.identity])
+        self.script = dest / "bin/run-salami-ssc-once.sh"
+        return dest
+
+    def test_display_boot(self):
+        dest = self.prepare_display()
+        self.assertFalse((dest / "live").exists())
+        with tarfile.open(dest / "snapshot.tar") as archive:
+            self.assertEqual(archive.getmember(str(self.cfg.relative_to(self.root))).mtime, 1750315881)
+        with self.assertRaises(RuntimeError):
+            trial["display_snapshot"](self.root, dest, self.dev, [self.identity])
+        self.assertIn("desktop proxy requested", self.launch("--display", ok=True))
+        self.assertTrue((self.base / "started").exists())
+        self.assertTrue((self.base / "requested").exists())
+        self.assertFalse((dest / "armed").exists())
+        # Repeat with an already published SSC. Do not open FastRPC again.
+        (self.base / "started").unlink()
+        (self.base / "requested").unlink()
+        (self.base / "run/salami-ssc-display.ready").unlink()
+        self.launch("--display", ok=True)
+        self.assertFalse((self.base / "started").exists())
+        self.assertTrue((self.base / "requested").exists())
+
+    def test_display_no_proxy(self):
+        self.prepare_display()
+        for name in ("busy", "partial", "failed", "missing"):
+            with self.subTest(name=name):
+                flag = self.base / name
+                flag.touch()
+                self.launch("--display")
+                flag.unlink()
+                (self.base / "qmi").unlink(missing_ok=True)
+                self.assertFalse((self.base / "run/salami-ssc-display.ready").exists())
+                self.assertFalse((self.base / "requested").exists())
+
+    def test_display_trial_or_late(self):
+        self.prepare_display()
+        self.marker.mkdir()
+        self.assertIn("one-boot trial armed", self.launch("--display"))
+        self.marker.rmdir()
+        self.uptime.write_text("26.00 3.55\n")
+        self.assertIn("late start", self.launch("--display"))
+        self.assertFalse((self.base / "started").exists())
+        self.assertFalse((self.base / "requested").exists())
 
     def test_once_and_pipe(self):
         self.assertIn("finished rc=0", self.launch(ok=True))
