@@ -1,0 +1,180 @@
+--- a/drivers/usb/gadget/function/f_ncm.c
++++ b/drivers/usb/gadget/function/f_ncm.c
+@@ -76,7 +76,10 @@
+ 	struct sk_buff			*skb_tx_ndp;
+ 	u16				ndp_dgram_count;
+ 	struct hrtimer			task_timer;
+-	u8				tx_retry_shift; /* owned by the timer callback */
++	spinlock_t			tx_timer_lock;
++	bool				tx_pending;
++	bool				tx_flushing;
++	u8				tx_retry_shift;
+ };
+ 
+ static inline struct f_ncm *func_to_ncm(struct usb_function *f)
+@@ -857,9 +860,29 @@
+ }
+ 
+ 
++/*
++ * Called under gether's lock or after gether_disconnect(). Retiring or
++ * replacing an NTB invalidates any flush that dropped tx_timer_lock to
++ * call gether. Never wait for a running callback under either lock.
++ */
++static void ncm_set_tx_timer(struct f_ncm *ncm, bool pending)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&ncm->tx_timer_lock, flags);
++	ncm->tx_pending = pending;
++	ncm->tx_flushing = false;
++	ncm->tx_retry_shift = 0;
++	if (pending)
++		hrtimer_start(&ncm->task_timer, TX_TIMEOUT_NSECS, HRTIMER_MODE_REL_SOFT);
++	else
++		hrtimer_try_to_cancel(&ncm->task_timer);
++	spin_unlock_irqrestore(&ncm->tx_timer_lock, flags);
++}
++
+ static void ncm_drop_tx(struct f_ncm *ncm)
+ {
+-	hrtimer_try_to_cancel(&ncm->task_timer);
++	ncm_set_tx_timer(ncm, false);
+ 	dev_kfree_skb_any(ncm->skb_tx_data);
+ 	dev_kfree_skb_any(ncm->skb_tx_ndp);
+ 	ncm->skb_tx_data = NULL;
+@@ -979,7 +1002,7 @@
+ 	const int dgram_idx_len = 2 * 2 * opts->dgram_item_len;
+ 
+ 	/* Stop the timer */
+-	hrtimer_try_to_cancel(&ncm->task_timer);
++	ncm_set_tx_timer(ncm, false);
+ 
+ 	ndp_pad = ALIGN(ncm->skb_tx_data->len, ndp_align) -
+ 			ncm->skb_tx_data->len;
+@@ -1112,8 +1135,7 @@
+ 			/* Note: we skip opts->next_ndp_index */
+ 
+ 			/* Start the timer. */
+-			hrtimer_start(&ncm->task_timer, TX_TIMEOUT_NSECS,
+-				      HRTIMER_MODE_REL_SOFT);
++			ncm_set_tx_timer(ncm, true);
+ 		}
+ 
+ 		/* Add the datagram position entries */
+@@ -1136,6 +1158,9 @@
+ 		skb = NULL;
+ 
+ 	} else if (ncm->skb_tx_data) {
++		/* gether serializes wrap with replacement of the aggregate. */
++		if (!READ_ONCE(ncm->tx_flushing))
++			return NULL;
+ 		/* If we get here ncm_wrap_ntb() was called with NULL skb,
+ 		 * because eth_start_xmit() was called with NULL skb by
+ 		 * ncm_tx_timeout() - hence, this is our signal to flush/send.
+@@ -1165,36 +1190,36 @@
+ static enum hrtimer_restart ncm_tx_timeout(struct hrtimer *data)
+ {
+ 	struct f_ncm *ncm = container_of(data, struct f_ncm, task_timer);
+-	struct net_device *netdev = READ_ONCE(ncm->netdev);
+-
+-	if (netdev) {
+-		/* XXX This allowance of a NULL skb argument to ndo_start_xmit
+-		 * XXX is not sane.  The gadget layer should be redesigned so
+-		 * XXX that the dev->wrap() invocations to build SKBs is transparent
+-		 * XXX and performed in some way outside of the ndo_start_xmit
+-		 * XXX interface.
+-		 *
+-		 * This will call directly into u_ether's eth_start_xmit()
+-		 */
+-		if (netdev->netdev_ops->ndo_start_xmit(NULL, netdev) == NETDEV_TX_BUSY &&
+-		    READ_ONCE(ncm->netdev) == netdev && netif_running(netdev) &&
+-		    netif_carrier_ok(netdev) && !hrtimer_is_queued(data)) {
+-			/*
+-			 * gether ran out of IN requests before reaching wrap().
+-			 * Unlike a normal skb, this flush has no qdisc to retry
+-			 * it. Keep the partial NTB live even if no more data
+-			 * arrives. Back off to 76.8 ms if the host stops reading.
+-			 * Use start, not forward, as wrap may rearm concurrently.
+-			 */
+-			pr_info_once("NCM: retrying busy NTB flush\n");
+-			hrtimer_start(data, TX_TIMEOUT_NSECS << ncm->tx_retry_shift,
+-				      HRTIMER_MODE_REL_SOFT);
+-			if (ncm->tx_retry_shift < 8)
+-				ncm->tx_retry_shift++;
+-			return HRTIMER_NORESTART;
+-		}
+-	}
+-	ncm->tx_retry_shift = 0;
++	struct net_device *netdev;
++	unsigned long flags;
++	netdev_tx_t ret;
++
++	spin_lock_irqsave(&ncm->tx_timer_lock, flags);
++	netdev = READ_ONCE(ncm->netdev);
++	if (!netdev || !ncm->tx_pending || hrtimer_is_queued(data))
++		goto unlock;
++
++	/* The single timer callback must not nest gether's lock under ours. */
++	ncm->tx_flushing = true;
++	spin_unlock_irqrestore(&ncm->tx_timer_lock, flags);
++	ret = netdev->netdev_ops->ndo_start_xmit(NULL, netdev);
++	spin_lock_irqsave(&ncm->tx_timer_lock, flags);
++	if (!ncm->tx_flushing)
++		goto unlock;
++
++	ncm->tx_flushing = false;
++	if (ret == NETDEV_TX_BUSY && READ_ONCE(ncm->netdev) == netdev &&
++	    netif_running(netdev) && netif_carrier_ok(netdev)) {
++		hrtimer_start(data, TX_TIMEOUT_NSECS << ncm->tx_retry_shift,
++			      HRTIMER_MODE_REL_SOFT);
++		if (ncm->tx_retry_shift < 8)
++			ncm->tx_retry_shift++;
++	} else {
++		ncm->tx_retry_shift = 0;
++		ncm->tx_pending = false;
++	}
++unlock:
++	spin_unlock_irqrestore(&ncm->tx_timer_lock, flags);
+ 	return HRTIMER_NORESTART;
+ }
+ 
+@@ -1817,6 +1842,7 @@
+ 	}
+ 
+ 	spin_lock_init(&ncm->lock);
++	spin_lock_init(&ncm->tx_timer_lock);
+ 	ncm_reset_values(ncm);
+ 	ncm->port.ioport = netdev_priv(opts->net);
+ 	mutex_unlock(&opts->lock);
+--- a/drivers/usb/gadget/function/u_ether.c
++++ b/drivers/usb/gadget/function/u_ether.c
+@@ -535,19 +535,20 @@
+ 	 * or the hardware can't use skb buffers.
+ 	 * or there's not enough space for extra headers we need
+ 	 */
+-	if (dev->wrap) {
+-		unsigned long	flags;
++	/* A timer flush has no input skb. Disconnect may have retired the
++	 * wrapper after the request was taken off the free list.
++	 */
++	if (!skb || READ_ONCE(dev->wrap)) {
++		bool multi = false;
+ 
+ 		spin_lock_irqsave(&dev->lock, flags);
+-		if (dev->port_usb)
++		if (dev->port_usb && dev->wrap) {
++			multi = dev->port_usb->supports_multi_frame;
+ 			skb = dev->wrap(dev->port_usb, skb);
++		}
+ 		spin_unlock_irqrestore(&dev->lock, flags);
+ 		if (!skb) {
+-			/* Multi frame CDC protocols may store the frame for
+-			 * later which is not a dropped frame.
+-			 */
+-			if (dev->port_usb &&
+-					dev->port_usb->supports_multi_frame)
++			if (multi)
+ 				goto multiframe;
+ 			goto drop;
+ 		}

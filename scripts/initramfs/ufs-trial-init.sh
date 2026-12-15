@@ -119,8 +119,21 @@ region_hash() {
     hash=$(sha256sum /run/gpt-region) || return 1
     echo "${hash%% *}"
 }
+# Enumeration counts disks, not successfully verified GPTs. Validate the
+# entire input first, including the terminating LF required by BusyBox read.
+[ "$(wc -l < /etc/ufs-layout)" -eq 6 ] && awk '
+    /[^0-9a-f ]/ || NF != 9 || $1 !~ /^[0-5]$/ || $1 != NR - 1 { exit 1 }
+    {
+        for (i = 2; i <= 5; i++) if ($i !~ /^[1-9][0-9]*$/) exit 1
+        if ($3 < 2 || $3 > $4 || ($4 + $5) * 8 != $2) exit 1
+        for (i = 6; i <= 9; i++) if (length($i) != 64 || $i ~ /[^0-9a-f]/) exit 1
+    }
+    END { if (NR != 6) exit 1 }
+' /etc/ufs-layout || diagnostics "REJECT invalid UFS layout"
 state=
+verified=0
 while read -r lun sectors primary backup count stockp stockb trialp trialb; do
+    [ "$lun" = "$verified" ] || diagnostics "REJECT unexpected LUN order"
     disk=$(cat "/run/luns/$lun")
     node=/sys/block/$disk
     [ "$(cat "$node/size")" = "$sectors" ] && [ "$(blockdev --getss "/dev/$disk")" = 4096 ] || diagnostics "REJECT LUN $lun geometry"
@@ -138,7 +151,20 @@ while read -r lun sectors primary backup count stockp stockb trialp trialb; do
         diagnostics "REJECT LUN $lun GPT mismatch"
     fi
     report "LUN $lun primary+backup matched disk-ro=1"
+    verified=$((verified + 1))
 done </etc/ufs-layout
+[ "$verified" = 6 ] || diagnostics "REJECT incomplete GPT checks"
+
+# Allow the Ubuntu relative systemd link. Search permission on a directory
+# also satisfies -x, so check the resolved file before cancelling recovery.
+valid_init() {
+    target=$(readlink -f "$1/sbin/init") || return 1
+    case "$target" in
+        "$1"/*) [ -f "$target" ] && [ -s "$target" ] && [ -x "$target" ] ;;
+        *) return 1 ;;
+    esac
+}
+
 if [ -f /bin/userdata-root ]; then
     . /bin/userdata-root
     diagnostics "REJECT userdata handoff returned"
@@ -159,11 +185,12 @@ root=/dev/${part##*/}
 mkdir -p /run/salami-trial/lower /run/salami-trial/upper /run/salami-trial/work /newroot
 lower=/run/salami-trial/lower
 mount -t ext4 -o ro,noload "$root" "$lower" || diagnostics "REJECT ext4"
-[ -r "$lower/etc/salami-phosh-release" ] && [ -x "$lower/sbin/init" ] &&
+[ -r "$lower/etc/salami-phosh-release" ] && valid_init "$lower" &&
     [ "$(cat "$lower/etc/salami-internal-root" 2>/dev/null)" = "phb110-cos15-ro-v1" ] || diagnostics "REJECT root marker"
 insmod /bin/overlay.ko || diagnostics "REJECT overlay module"
 mount -t overlay -o "lowerdir=$lower,upperdir=/run/salami-trial/upper,workdir=/run/salami-trial/work" overlay /newroot ||
     diagnostics "REJECT overlay mount"
+valid_init /newroot || diagnostics "REJECT overlay init"
 report "ACCEPT $root read-only with volatile Ubuntu overlay"
 for m in dev proc sys run; do mount --move "/$m" "/newroot/$m"; done
 kill "$timer" || :

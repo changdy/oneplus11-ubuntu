@@ -19,16 +19,18 @@ class TransferTest(unittest.TestCase):
     status = b"sample-boot\nconfigured\nhigh-speed\n7\n"
 
     def check(self, reply, mode, previous=None):
-        return usb["verify"](reply, self.sent, b"sample-boot", b"high-speed", mode, previous)
+        sent = b"" if mode == "download" else self.sent
+        return usb["verify"](reply, sent, b"sample-boot", b"high-speed", mode, previous, len(self.sent))
 
     def test_remote_commands(self):
         # Execute only the generated payload command. Substitute both USB state reads.
-        for mode in ("echo", "hash"):
+        for mode in ("echo", "hash", "upload", "download"):
             with self.subTest(mode=mode):
                 cmd = usb["command"](mode, len(self.sent))
                 self.assertEqual(cmd.count(usb["STATE"]), 2)
                 cmd = cmd.replace(usb["STATE"], "printf 'sample-boot\\nconfigured\\nhigh-speed\\n7\\n'")
-                reply = subprocess.run(["sh", "-ec", cmd], input=self.sent,
+                data = b"" if mode == "download" else self.sent
+                reply = subprocess.run(["sh", "-ec", cmd], input=data,
                                        stdout=subprocess.PIPE, check=True).stdout
                 self.assertEqual(self.check(reply, mode, b"7"), b"7")
 
@@ -51,6 +53,15 @@ class TransferTest(unittest.TestCase):
                 self.check(self.status + bad + self.status, "hash")
         with self.assertRaises(ValueError):
             self.check(self.status + self.sent[1:] + self.status, "echo")
+
+    def test_one_way_lengths(self):
+        digest = hashlib.sha256(self.sent)
+        upload = digest.hexdigest().encode() + b"  -\n"
+        for mode, payload in (("upload", upload + b"extra"), ("upload", b"bad\n"),
+                              ("download", digest.digest() + self.sent[:-1]),
+                              ("download", bytes(32) + self.sent)):
+            with self.assertRaises(ValueError):
+                self.check(self.status + payload + self.status, mode)
 
 
 class InventoryTest(unittest.TestCase):

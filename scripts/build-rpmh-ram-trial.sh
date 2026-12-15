@@ -110,22 +110,7 @@ printf '%s\n' phb110-ubuntu-userdata-20261205T050700Z > "$scratch/base-build"
 if [[ -d $stock ]]; then
     python3 "$project/scripts/make-ufs-trial-layout.py" "$stock" > "$out/ufs-layout"
 elif [[ -f $stock ]]; then
-    python3 - "$stock" > "$out/ufs-layout" <<'PY'
-import re, sys
-from pathlib import Path
-lines = Path(sys.argv[1]).read_text(encoding="ascii").splitlines()
-if len(lines) != 6:
-    raise SystemExit(f"Expected 6 LUN lines in ufs-layout, got {len(lines)}")
-for idx, line in enumerate(lines):
-    cols = line.split()
-    if len(cols) != 9 or cols[0] != str(idx):
-        raise SystemExit(f"Invalid LUN row {idx}: {line!r}")
-    if not all(c.isdigit() for c in cols[1:5]):
-        raise SystemExit(f"Non-integer geometry in row {idx}: {line!r}")
-    if not all(re.fullmatch(r"[0-9a-f]{64}", c) for c in cols[5:9]):
-        raise SystemExit(f"Invalid SHA-256 digest in row {idx}: {line!r}")
-    print(" ".join(cols))
-PY
+    python3 "$project/scripts/make-ufs-trial-layout.py" --normalize "$stock" > "$out/ufs-layout"
 else
     echo "Expected stock GPT backup directory or ufs-layout file: $stock" >&2
     exit 2

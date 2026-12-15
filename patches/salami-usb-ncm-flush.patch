@@ -1,0 +1,115 @@
+diff --git a/drivers/usb/gadget/function/f_ncm.c b/drivers/usb/gadget/function/f_ncm.c
+--- a/drivers/usb/gadget/function/f_ncm.c
++++ b/drivers/usb/gadget/function/f_ncm.c
+@@ -76,6 +76,7 @@
+ 	struct sk_buff			*skb_tx_ndp;
+ 	u16				ndp_dgram_count;
+ 	struct hrtimer			task_timer;
++	u8				tx_retry_shift; /* owned by the timer callback */
+ };
+ 
+ static inline struct f_ncm *func_to_ncm(struct usb_function *f)
+@@ -856,6 +857,26 @@
+ }
+ 
+ 
++static void ncm_drop_tx(struct f_ncm *ncm)
++{
++	hrtimer_try_to_cancel(&ncm->task_timer);
++	dev_kfree_skb_any(ncm->skb_tx_data);
++	dev_kfree_skb_any(ncm->skb_tx_ndp);
++	ncm->skb_tx_data = NULL;
++	ncm->skb_tx_ndp = NULL;
++	ncm->ndp_dgram_count = 0;
++}
++
++static void ncm_disconnect(struct f_ncm *ncm)
++{
++	/* gether_disconnect serializes with wrap via the gether device lock.
++	 * Never carry an unfinished NTB across alternate settings.
++	 */
++	gether_disconnect(&ncm->port);
++	WRITE_ONCE(ncm->netdev, NULL);
++	ncm_drop_tx(ncm);
++}
++
+ static int ncm_set_alt(struct usb_function *f, unsigned intf, unsigned alt)
+ {
+ 	struct f_ncm		*ncm = func_to_ncm(f);
+@@ -883,8 +904,7 @@
+ 
+ 		if (ncm->netdev) {
+ 			DBG(cdev, "reset ncm\n");
+-			ncm->netdev = NULL;
+-			gether_disconnect(&ncm->port);
++			ncm_disconnect(ncm);
+ 			ncm_reset_values(ncm);
+ 		}
+ 
+@@ -919,7 +939,7 @@
+ 			net = gether_connect(&ncm->port);
+ 			if (IS_ERR(net))
+ 				return PTR_ERR(net);
+-			ncm->netdev = net;
++			WRITE_ONCE(ncm->netdev, net);
+ 		}
+ 
+ 		spin_lock(&ncm->lock);
+@@ -1132,12 +1152,10 @@
+ 
+ 	if (skb)
+ 		dev_kfree_skb_any(skb);
+-	if (ncm->skb_tx_data)
+-		dev_kfree_skb_any(ncm->skb_tx_data);
+-	if (ncm->skb_tx_ndp)
+-		dev_kfree_skb_any(ncm->skb_tx_ndp);
+-
+-	return NULL;
++	ncm_drop_tx(ncm);
++
++	/* A previous, complete NTB can still be sent. */
++	return skb2;
+ }
+ 
+ /*
+@@ -1158,8 +1176,25 @@
+ 		 *
+ 		 * This will call directly into u_ether's eth_start_xmit()
+ 		 */
+-		netdev->netdev_ops->ndo_start_xmit(NULL, netdev);
+-	}
++		if (netdev->netdev_ops->ndo_start_xmit(NULL, netdev) == NETDEV_TX_BUSY &&
++		    READ_ONCE(ncm->netdev) == netdev && netif_running(netdev) &&
++		    netif_carrier_ok(netdev) && !hrtimer_is_queued(data)) {
++			/*
++			 * gether ran out of IN requests before reaching wrap().
++			 * Unlike a normal skb, this flush has no qdisc to retry
++			 * it. Keep the partial NTB live even if no more data
++			 * arrives. Back off to 76.8 ms if the host stops reading.
++			 * Use start, not forward, as wrap may rearm concurrently.
++			 */
++			pr_info_once("NCM: retrying busy NTB flush\n");
++			hrtimer_start(data, TX_TIMEOUT_NSECS << ncm->tx_retry_shift,
++				      HRTIMER_MODE_REL_SOFT);
++			if (ncm->tx_retry_shift < 8)
++				ncm->tx_retry_shift++;
++			return HRTIMER_NORESTART;
++		}
++	}
++	ncm->tx_retry_shift = 0;
+ 	return HRTIMER_NORESTART;
+ }
+ 
+@@ -1379,10 +1414,8 @@
+ 
+ 	DBG(cdev, "ncm deactivated\n");
+ 
+-	if (ncm->netdev) {
+-		ncm->netdev = NULL;
+-		gether_disconnect(&ncm->port);
+-	}
++	if (ncm->netdev)
++		ncm_disconnect(ncm);
+ 
+ 	if (ncm->notify->enabled) {
+ 		usb_ep_disable(ncm->notify);

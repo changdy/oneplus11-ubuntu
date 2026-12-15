@@ -16,7 +16,7 @@ trial=/run/salami-userdata-trial
 mkdir -p "$trial/lower" "$trial/upper" "$trial/work" /newroot
 mount -t ext4 -o ro,noload "$root" "$trial/lower" || diagnostics "REJECT userdata ext4"
 cmp /etc/userdata-base-build "$trial/lower/etc/salami-userdata-build" &&
-    [ -x "$trial/lower/sbin/init" ] || diagnostics "REJECT installed Ubuntu build"
+    valid_init "$trial/lower" || diagnostics "REJECT installed Ubuntu build"
 if [ -e /overlay-payload/BASE-WORKER-SHA256 ]; then
     (cd "$trial/lower" && sha256sum -c /overlay-payload/BASE-WORKER-SHA256) ||
         diagnostics "REJECT installed GNOME session worker"
@@ -27,6 +27,7 @@ insmod /bin/overlay.ko || diagnostics "REJECT overlay module"
 mount -t overlay -o "lowerdir=$trial/lower,upperdir=$trial/upper,workdir=$trial/work" overlay /newroot ||
     diagnostics "REJECT userdata overlay mount"
 [ "$(blockdev --getro "$root")" = 1 ] || diagnostics "REJECT userdata write protection lost"
+valid_init /newroot || diagnostics "REJECT userdata overlay init"
 cp /etc/build-id "$trial/boot-id"
 report "ACCEPT $root ro,noload with a RAM userdata overlay"
 for point in dev proc sys run; do

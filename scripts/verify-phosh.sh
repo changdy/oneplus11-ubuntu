@@ -147,35 +147,43 @@ EOF
 
 reject=$scratch/reject
 mkdir -p "$reject/etc" "$reject/sbin"
-install -m 755 /dev/null "$reject/sbin/init"
-make_rejection_disk "$scratch/usb-no-marker.img" "$reject"
+printf '#!/bin/sh\nexit 1\n' > "$reject/sbin/init"
+chmod 755 "$reject/sbin/init"
+make_rejection_disk "$scratch/usb-marker.img" "$reject"
 printf 'Salami QEMU fixture\n' > "$reject/etc/salami-phosh-release"
 make_rejection_disk "$scratch/non-usb.img" "$reject"
+mv "$reject/sbin/init" "$scratch/control-init"
+mkdir -m 755 "$reject/sbin/init"
+make_rejection_disk "$scratch/usb-init-dir.img" "$reject"
 
 log=$scratch/qemu-reject-non-usb.txt
+internal_checksum=$(sha256sum -- "$scratch/non-usb.img")
 start_guest "$log" -drive if=none,id=nonusb,format=raw,file="$scratch/non-usb.img" \
     -device virtio-blk-device,drive=nonusb
 wait_for_log "$log" 'vda: vda1'
 wait_for_log "$log" 'salami: root salami_phosh_usb not usable \(not found\)'
 stop_guest
+printf '%s\n' "$internal_checksum" | sha256sum --check --strict
 
-log=$scratch/qemu-reject-usb-marker.txt
-checksum=$(sha256sum -- "$scratch/usb-no-marker.img")
-start_guest "$log" -device qemu-xhci,id=xhci \
-    -drive if=none,id=rootusb,format=raw,file="$scratch/usb-no-marker.img" \
-    -device usb-storage,bus=xhci.0,drive=rootusb
-wait_for_log "$log" 'salami: root salami_phosh_usb not usable \(/dev/sd[a-z]+[0-9]+\)'
-stop_guest
-printf '%s\n' "$checksum" | sha256sum --check --strict
-for log in "$scratch/qemu-reject-non-usb.txt" "$scratch/qemu-reject-usb-marker.txt"; do
-    if grep -q 'salami: switching to' "$log"; then
-        echo "QEMU switched to an invalid root: $log" >&2
+for reason in marker init-dir; do
+    image=$scratch/usb-$reason.img
+    log=$scratch/qemu-reject-usb-$reason.txt
+    checksum=$(sha256sum -- "$image")
+    start_guest "$log" -device qemu-xhci,id=xhci \
+        -drive if=none,id=rootusb,format=raw,file="$image" \
+        -device usb-storage,bus=xhci.0,drive=rootusb
+    wait_for_log "$log" 'salami: root salami_phosh_usb not usable \(/dev/sd[a-z]+[0-9]+\)'
+    stop_guest
+    printf '%s\n' "$checksum" | sha256sum --check --strict
+done
+for log in "$scratch"/qemu-reject-*.txt; do
+    if grep -Eq 'salami: switching to|Kernel panic|Oops:' "$log"; then
+        echo "QEMU failed to reject an invalid root safely: $log" >&2
         exit 1
     fi
 done
 
 log=$scratch/qemu-systemd.txt
-internal_checksum=$(sha256sum -- "$scratch/non-usb.img")
 start_guest "$log" -device qemu-xhci,id=xhci \
     -drive if=none,id=nonusb,format=raw,file="$scratch/non-usb.img" \
     -device virtio-blk-device,drive=nonusb \

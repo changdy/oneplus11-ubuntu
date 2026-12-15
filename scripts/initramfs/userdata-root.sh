@@ -27,13 +27,21 @@ if [ -f /bin/install-userdata ]; then
     diagnostics "REJECT installer returned"
 fi
 
+userdata_ready() {
+    marker=/newroot/etc/salami-userdata-build
+    [ -f "$marker" ] && [ "$(readlink -f "$marker")" = "$marker" ] &&
+        cmp /etc/build-id "$marker" && valid_init /newroot
+}
 mkdir -p /newroot
 mount -t ext4 -o ro,noload "$root" /newroot || diagnostics "REJECT userdata filesystem"
-cmp /etc/build-id /newroot/etc/salami-userdata-build &&
-    [ -x /newroot/sbin/init ] || diagnostics "REJECT userdata root marker"
+userdata_ready || diagnostics "REJECT userdata root marker"
 umount /newroot
 enable_userdata
 mount -t ext4 -o rw,errors=remount-ro "$root" /newroot || diagnostics "REJECT userdata mount"
+if ! userdata_ready; then
+    umount /newroot || diagnostics "REJECT userdata unmount"
+    diagnostics "REJECT userdata root after journal replay"
+fi
 report "START Ubuntu on $root read-write; physical LUN 0 partition 14"
 for m in dev proc sys run; do mount --move "/$m" "/newroot/$m"; done
 kill "$timer" || :

@@ -7,20 +7,26 @@ export LC_ALL=C TZ=Asia/Shanghai
 lab=none
 usb_trial=0
 ssc_trial=0
+guard_trial=0
 if [[ $# == 5 && $4 == --lab && $5 =~ ^[ABCDEFG]$ ]]; then
     lab=$5
 elif [[ $# == 4 && $4 == --usb-trial ]]; then
     usb_trial=1
 elif [[ $# == 4 && $4 == --ssc-trial ]]; then
     ssc_trial=1
+elif [[ $# == 4 && $4 == --guard-trial ]]; then
+    guard_trial=1
 elif [[ $# == 4 && $4 == --f11-usb ]]; then
     lab=F
     usb_trial=1
+elif [[ $# == 4 && $4 == --f11-ncm ]]; then
+    lab=F
+    usb_trial=2
 elif [[ $# != 3 ]]; then
     lab=invalid
 fi
 if [[ $lab == invalid || $EUID != 0 ]]; then
-    echo 'Usage (Linux root): rebuild-phb110-boot.sh BASE AOSP_TOOLS NEW_OUTPUT [--lab A|B|C|D|E|F|G | --usb-trial | --f11-usb | --ssc-trial]' >&2
+    echo 'Usage (Linux root): rebuild-phb110-boot.sh BASE AOSP_TOOLS NEW_OUTPUT [--lab A|B|C|D|E|F|G | --guard-trial | --usb-trial | --f11-usb | --f11-ncm | --ssc-trial]' >&2
     exit 2
 fi
 repo=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -32,6 +38,12 @@ work=/opt/salami-build/phosh-hardened-mdss-icc-modclk-20261210/work
 for path in "$repo" "$base" "$out"; do
     [[ $path != "$work" && $path != "$work/"* && $path != /tmp/* && $path != *[,:]* ]]
 done
+expected_cc=$(sed -n 's/^CONFIG_CC_VERSION_TEXT="\(.*\)"$/\1/p' "$base/installed.config")
+actual_cc=$(LC_ALL=C aarch64-linux-gnu-gcc --version | sed -n '1p')
+if [[ -z $expected_cc || $actual_cc != "$expected_cc" ]]; then
+    printf 'Exact PHB110 reconstruction requires %s, found %s\n' "$expected_cc" "$actual_cc" >&2
+    exit 1
+fi
 mkdir -m 0700 -- "$out"
 mkdir "$out/"{tools,modules,view,tmp}
 mkdir "$out/view/"{kernel,kernel-build,initramfs}
@@ -44,6 +56,13 @@ e0e790b4aea15eb3a0121d65952a8e38cde3d0fd0de465813f6ab95a8e76328c  installed.conf
 SUMS
 )
 git -C "$ref" archive f0dde104e823232dd484c0087749482767492068 tools | tar -x -C "$out"
+if (( guard_trial )); then
+    gadget=rootfs/salami-device/usr/lib/salami/usb-gadget
+    git -C "$ref" archive f0dde104e823232dd484c0087749482767492068 "$gadget" | tar -x -C "$out"
+    patch --batch --forward -p1 -d "$out" < "$repo/patches/salami-usb-gadget-retry.patch"
+    cp "$out/$gadget" "$out/usb-gadget"
+    sh -n "$out/usb-gadget"
+fi
 patch --batch --forward -p1 -d "$out" < "$repo/patches/probe-image-only.patch"
 git -C "$tools/mkbootimg" archive --prefix=mkbootimg/ 954bc3ead5e679005fddf3484d247f2557b3c2c9 | tar -x -C "$out/tools"
 git -C "$tools/avb" archive --prefix=avb/ c92ce4cb9a1b6d20a1bc11b7e5864af9f78615bb avbtool.py | tar -x -C "$out/tools"
@@ -55,8 +74,8 @@ SUMS
 )
 # Use separate private overlays: the modules were built at the original
 # absolute paths while the final Image was relinked at the userdata paths.
-unshare --mount --propagation private bash -eu -o pipefail -s -- "$work" "$base" "$repo" "$out" "$lab" "$usb_trial" "$ssc_trial" <<'BUILD'
-work=$1 base=$2 repo=$3 out=$4 lab=$5 usb_trial=$6 ssc_trial=$7
+unshare --mount --propagation private bash -eu -o pipefail -s -- "$work" "$base" "$repo" "$out" "$lab" "$usb_trial" "$ssc_trial" "$guard_trial" <<'BUILD'
+work=$1 base=$2 repo=$3 out=$4 lab=$5 usb_trial=$6 ssc_trial=$7 guard_trial=$8
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- KBUILD_BUILD_USER=root
 KBUILD_BUILD_HOST=$(cat "$base/build-host")
 [[ $KBUILD_BUILD_HOST =~ ^[a-zA-Z0-9.-]+$ ]]
@@ -192,7 +211,8 @@ v3=$repo/config/phb110-iris-v3
 if [[ $lab != none ]]; then
     python3 "$repo/scripts/prepare-phb110-lab.py" "$lab" "$v3" "$out" "$obj/.config" "$base/stock.cpio"
 else
-    python3 "$repo/scripts/prepare-salami-mm-boot.py" "$v3" "$out/modules" "$obj/.config" "$out/handoff"
+    python3 "$repo/scripts/prepare-salami-mm-boot.py" "$v3" "$out/modules" "$obj/.config" "$out/handoff" \
+        --stock "$base/stock.cpio"
     python3 "$repo/scripts/phb110-initramfs.py" assemble "$base/stock.cpio" "$out/modules" "$out/handoff" "$out/fixed.cpio"
 fi
 sh -n "$out/handoff"
@@ -201,6 +221,12 @@ usb_changes() {
     apply salami-usb-soft-connect salami-usb-831-device
     git -C "$src" diff --binary HEAD -- drivers/usb/gadget/udc/core.c \
         drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c > "$out/usb.patch"
+    if (( usb_trial == 2 )); then
+        grep -Fxq CONFIG_USB_F_NCM=y "$obj/.config"
+        grep -Fxq CONFIG_USB_U_ETHER=y "$obj/.config"
+        apply salami-usb-ncm-flush
+        git -C "$src" diff --binary HEAD -- drivers/usb/gadget/function/f_ncm.c > "$out/ncm.patch"
+    fi
 }
 if [[ $lab != none ]]; then
     if (( usb_trial )); then
@@ -233,9 +259,16 @@ link_boot repaired
 cf08fba56d73bfd83775a9b5024257a1fdabde0c12818faf3844eca1898d2071  boot.img
 SUMS
 )
-if (( usb_trial || ssc_trial )); then
-    # Keep the verified recovery image intact. Both trials reuse its modules.
-    if (( ssc_trial )); then
+if (( usb_trial || ssc_trial || guard_trial )); then
+    # Keep the verified recovery image intact. These trials reuse its modules.
+    if (( guard_trial )); then
+        trial=guard-trial
+        python3 "$repo/scripts/prepare-salami-mm-boot.py" "$v3" "$out/modules" "$obj/.config" "$out/guard-handoff"
+        sh -n "$out/guard-handoff"
+        python3 "$repo/scripts/phb110-initramfs.py" guard-trial "$base/stock.cpio" "$out/modules" \
+            "$out/guard-handoff" "$out/usb-gadget" "$out/guard.cpio"
+        install -m 0400 "$out/guard.cpio" "$cpio"
+    elif (( ssc_trial )); then
         trial=ssc-trial
         grep -Fxq CONFIG_QCOM_SMP2P=y "$obj/.config"
         grep -Fxq CONFIG_QCOM_Q6V5_PAS=y "$obj/.config"
@@ -260,6 +293,15 @@ if [[ $lab != none ]]; then
     if (( usb_trial )); then
         # Bind the manual F1.1 runtime window to this kernel only. Leave the
         # original policy, hold service and original F entry point intact.
+        if (( usb_trial == 2 )); then
+            notes=$(sha256sum kernel.notes | cut -d' ' -f1)
+            sed "s/^NOTES = \"40bb91da39d468706168dfb2e33a7eae4eedec4d47abec746e3756ee6dacff29\"$/NOTES = \"$notes\"/" \
+                "$repo/scripts/phb110-mdss-idle.py" > phb110-mdss-idle.py
+            sha256sum --strict -c "$repo/config/phb110-f11-ncm.sha256"
+            sha256sum original-F/boot.img usb.patch ncm.patch lab-F/Image phb110-mdss-idle.py >> SHA256SUMS
+            echo "F1.1 + USB NCM candidate: $out/lab-F/boot.img"
+            exit 0
+        fi
         sha256sum --strict -c - <<'SUMS'
 f4f42a3ec18c5a41f7bfad634749f4fd45a4bc35b90457eff9a8d89e45893560  lab-F/boot.img
 6e8c5b38cf0d8e0afc3ef6204c067dd0a9fd45e10798720636e9043ce4bcf08c  kernel.notes
@@ -278,7 +320,14 @@ SUMS
 fi
 sha256sum base.patch modules.patch kernel.patch modules/*.ko fixed.cpio handoff repaired/{kernel.config,boot.img} > SHA256SUMS
 echo "Verified installed boot_a image: $out/repaired/boot.img"
-if (( usb_trial )); then
+if (( guard_trial )); then
+    (cd "$repo"; sha256sum scripts/{rebuild-phb110-boot.sh,phb110-initramfs.py,prepare-salami-mm-boot.py} \
+        scripts/initramfs/{ufs-trial-init.sh,userdata-root.sh,salami-mm-handoff.sh.in} \
+        patches/salami-usb-gadget-retry.patch) > inputs.sha256
+    sha256sum guard.cpio guard-handoff usb-gadget inputs.sha256 kernel.notes salami.dtb \
+        guard-trial/{kernel.config,Image,boot.img} >> SHA256SUMS
+    echo "Offline PHB110 initramfs trial (unverified on hardware): $out/guard-trial/boot.img"
+elif (( usb_trial )); then
     sha256sum usb.patch kernel.notes salami.dtb usb-trial/{kernel.config,Image,boot.img} >> SHA256SUMS
     echo "Offline PHB110 USB trial (unverified on hardware): $out/usb-trial/boot.img"
 elif (( ssc_trial )); then

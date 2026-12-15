@@ -19,7 +19,9 @@ if [[ ! $build_id =~ ^phb110-ubuntu-userdata-[0-9]{8}T[0-9]{6}Z$ ||
     echo 'Expected the installed PHB110 build ID and space-free paths, with a new output directory.' >&2
     exit 2
 fi
-awk 'NF != 9 || $1 != NR-1 {exit 1} END {if (NR != 6) exit 1}' "$layout"
+scratch=$(mktemp -d "$(dirname -- "$out")/userdata-boot.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+python3 "$project/scripts/make-ufs-trial-layout.py" --normalize "$layout" > "$scratch/ufs-layout"
 
 obj=$work/kernel-build
 release=$(<"$obj/include/config/kernel.release")
@@ -30,8 +32,6 @@ for option in CONFIG_INITRAMFS_FORCE=y CONFIG_SM_DISPCC_8550=m CONFIG_SM_GPUCC_8
     grep -Fxq "$option" "$obj/.config"
 done
 
-scratch=$(mktemp -d "$(dirname -- "$out")/userdata-boot.XXXXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
 printf '%s\n' "$build_id" > "$scratch/build-id.txt"
 handoff="$project/scripts/initramfs/userdata-root.sh"
 if [[ -n ${SALAMI_MM_IRIS_V3:-} || -n ${SALAMI_MM_DRIVERS:-} ]]; then
@@ -73,7 +73,7 @@ awk -v init="$project/scripts/initramfs/ufs-trial-init.sh" -v id="$scratch/build
     END { if (i != 1 || b != 1) exit 1 }
 ' "$work/initramfs/rootfs.list" > "$scratch/userdata.list"
 {
-    printf 'file /etc/ufs-layout %s 0644 0 0\n' "$layout"
+    printf 'file /etc/ufs-layout %s 0644 0 0\n' "$scratch/ufs-layout"
     printf 'file /bin/phy-qcom-qmp-ufs.ko %s 0644 0 0\n' "$scratch/phy-qcom-qmp-ufs.ko"
     printf 'file /bin/salami-fastboot %s 0755 0 0\n' "$scratch/salami-fastboot"
     printf 'file /bin/userdata-root %s 0755 0 0\n' "$handoff"

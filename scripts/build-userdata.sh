@@ -54,7 +54,8 @@ printf '%s %s %s %s\n' "$bytes" "$gz" "$(stat -c %s "$tmp/root.ext4")" "$raw" > 
 cp "$tested/usb-known-hosts" "$stage/"
 fi
 aarch64-linux-gnu-gcc -static -Os -s "$project/scripts/initramfs/reboot-fastboot.c" -o "$tmp/salami-fastboot"
-awk -v id="$stage/build-id.txt" -v layout="$tested/ufs-layout" -v init="$project/scripts/initramfs/ufs-trial-init.sh" '
+python3 "$project/scripts/make-ufs-trial-layout.py" --normalize "$tested/ufs-layout" > "$tmp/ufs-layout"
+awk -v id="$stage/build-id.txt" -v layout="$tmp/ufs-layout" -v init="$project/scripts/initramfs/ufs-trial-init.sh" '
     $2=="/init" {$3=init; i++}
     $2=="/etc/build-id" {$3=id; b++}
     $2=="/etc/ufs-layout" {$3=layout; g++}

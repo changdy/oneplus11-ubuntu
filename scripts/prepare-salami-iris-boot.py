@@ -52,6 +52,12 @@ INPUTS = {
         "43fa93b6dabc318ebbe6bd7aedb79b1548ed4072",
         b"for m in dev proc sys run; do mount --move",
     ),
+    # Same driver, with the root marker and init rechecked after journal replay.
+    "b60e95cfe045936e6b35e0b7d33f1aa43f74da72b56b03078ff5f33ea9eb4f85": (
+        "74696e0d25f17466517da183bd96b29c14a9ce78480843b8b7d4462647693116",
+        "43fa93b6dabc318ebbe6bd7aedb79b1548ed4072",
+        b"for m in dev proc sys run; do mount --move",
+    ),
     # In D, stage only after both tmpfs modules have been verified.
     "15de26bb1c0a1b28a1d03b24edf71cbb32ce6695754ebcc2e3dea315ea70c7c8": (
         "1a3ad23d3f0d7970b74ac41515b7bc014b1dfa8614d7b407c6546a3b582fc7f9",

@@ -1,6 +1,7 @@
 """Describe two exact PHB110 GPT layouts for a read-only initramfs trial."""
 import hashlib
 from pathlib import Path
+import re
 import struct
 import sys
 import uuid
@@ -81,5 +82,26 @@ def main(archive):
         print(lun, length // 512, pcount, bbase, bcount, hashes[0][0], hashes[1][0], hashes[0][1], hashes[1][1])
 
 
+def normalize(layout):
+    """Validate a supplied layout and emit complete records for BusyBox read."""
+    lines = layout.read_text(encoding="ascii").splitlines()
+    require(len(lines) == 6, "expected six LUN records")
+    output = []
+    for lun, line in enumerate(lines):
+        fields = line.split()
+        require(len(fields) == 9 and fields[0] == str(lun), f"LUN {lun} order or fields")
+        require(all(re.fullmatch(r"[1-9][0-9]*", n) for n in fields[1:5]), f"LUN {lun} geometry")
+        sectors, primary, backup, count = map(int, fields[1:5])
+        require(2 <= primary <= backup and (backup + count) * 8 == sectors, f"LUN {lun} bounds")
+        require(all(re.fullmatch(r"[0-9a-f]{64}", h) for h in fields[5:]), f"LUN {lun} SHA-256")
+        output.append(" ".join(fields))
+    print("\n".join(output))
+
+
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    if len(sys.argv) == 3 and sys.argv[1] == "--normalize":
+        normalize(Path(sys.argv[2]))
+    elif len(sys.argv) == 2:
+        main(Path(sys.argv[1]))
+    else:
+        sys.exit("Usage: make-ufs-trial-layout.py STOCK_DIRECTORY | --normalize LAYOUT")

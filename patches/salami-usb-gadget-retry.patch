@@ -1,0 +1,33 @@
+--- a/rootfs/salami-device/usr/lib/salami/usb-gadget
++++ b/rootfs/salami-device/usr/lib/salami/usb-gadget
+@@ -19,10 +19,6 @@
+ echo 'OnePlus 11 Linux' > "$g/strings/0x409/product"
+ echo 'USB NCM' > "$g/configs/c.1/strings/0x409/configuration"
+ echo 250 > "$g/configs/c.1/MaxPower"
+-mkdir -p "$g/functions/ncm.usb0"
+-echo 02:00:00:00:77:02 > "$g/functions/ncm.usb0/dev_addr"
+-echo 02:00:00:00:77:10 > "$g/functions/ncm.usb0/host_addr"
+-[ -e "$g/configs/c.1/ncm.usb0" ] || ln -s "$g/functions/ncm.usb0" "$g/configs/c.1/ncm.usb0"
+ for attempt in 1 2 3 4 5 6 7 8 9 10; do
+     set -- /sys/class/udc/*
+     [ -e "$1" ] && break
+@@ -30,4 +26,19 @@
+ done
+ [ -e "$1" ] || { echo 'USB controller did not register' >&2; exit 1; }
+ [ "$#" -eq 1 ] || { echo 'More than one USB controller' >&2; exit 1; }
++# Only link a function once there is a controller. A failed UDC bind
++# leaves the link live and configfs rejects further address writes.
++func=$g/functions/ncm.usb0
++link=$g/configs/c.1/ncm.usb0
++if [ -L "$link" ]; then
++    [ "$(readlink -f "$link")" = "$func" ] &&
++        [ "$(cat "$func/dev_addr")" = 02:00:00:00:77:02 ] &&
++        [ "$(cat "$func/host_addr")" = 02:00:00:00:77:10 ] ||
++        { echo 'Unexpected linked NCM function' >&2; exit 1; }
++else
++    mkdir -p "$func"
++    echo 02:00:00:00:77:02 > "$func/dev_addr"
++    echo 02:00:00:00:77:10 > "$func/host_addr"
++    ln -s "$func" "$link"
++fi
+ echo "${1##*/}" > "$g/UDC"

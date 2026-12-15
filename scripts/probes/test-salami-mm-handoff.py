@@ -20,7 +20,9 @@ def verify(package, drivers, config):
     render = GEN["render"]
     script = render(package, drivers, config)
     subprocess.run(["sh", "-n"], input=script, check=True)
-    require(script.index(b"mm_originals && mm_prepare") < script.index(b"\nenable_userdata\n")
+    require(script.index(b"ro,noload") < script.index(b"\nuserdata_ready ||")
+            < script.index(b"mm_originals && mm_prepare") < script.index(b"\nenable_userdata\n")
+            < script.index(b"rw,errors=remount-ro") < script.index(b"if ! userdata_ready;")
             < script.index(b"if mm_originals &&") < script.index(b"mount --move"),
             "invalid handoff order")
     require(script.count(b"ExecStart=/bin/sh") == 1 and b"install-userdata" not in script.split(

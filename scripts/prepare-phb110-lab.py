@@ -28,7 +28,7 @@ def assemble(lab, package, modules, config, base):
     boot = runpy.run_path(str(HERE / "prepare-salami-mm-boot.py"))
     archive = runpy.run_path(str(HERE / "phb110-initramfs.py"))
     driver, digest = PAIRS[lab]
-    script = boot["render_pair"](package, modules, config, driver)
+    script = boot["render_pair"](package, modules, config, driver, stock=base)
     data = archive["compose"](base.read_bytes(), modules, script)
     return script, archive["checked"](data, digest)
 

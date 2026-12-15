@@ -39,7 +39,7 @@ def assemble(archive, modules, handoff):
     return checked(compose(archive, modules, handoff), FIXED)
 
 
-def compose(archive, modules, handoff):
+def compose(archive, modules, handoff, *, gadget=None):
     checked(archive, BASE)
     additions = b""
     for index, name in enumerate(("msm.ko", "qcom-iris.ko")):
@@ -48,7 +48,18 @@ def compose(archive, modules, handoff):
         fields = [0x76000 + index, 0o100400, 0, 0, 1, 0, len(data), 0, 0, 0, 0, len(path), 0]
         header = b"070701" + "".join("%08x" % val for val in fields).encode()
         additions += pad(header + path) + pad(data)
-    scripts = Path(__file__).resolve().parent / "initramfs"
+    # Keep all historical, digest-pinned reconstructions byte-for-byte.
+    # Only an explicit guard trial replaces /init and the diagnostic helper.
+    original = {
+        b"init": "9768eaa1c4054f024a0af283487541abf21683de99911b2ec0dee3f6fe2005b0",
+        b"bin/userdata-root": "4bc4ffcfc6d9abd3b9055b106fcd9765344a96fc386882a39767a84476794b60",
+        b"bin/salami-usb-gadget": "cff655e56225413d670aa95af1d0a3ab7648d31f27d68bb8b828c856c2d624e7",
+    }
+    replacements = {b"bin/userdata-root": handoff}
+    if gadget is not None:
+        replacements[b"init"] = (Path(__file__).parent / "initramfs/ufs-trial-init.sh").read_bytes()
+        replacements[b"bin/salami-usb-gadget"] = gadget
+    result = bytearray()
     offset = 0
     for _ in range(128):
         header = archive[offset:offset+110]
@@ -59,13 +70,19 @@ def compose(archive, modules, handoff):
         start = (offset + 110 + n + 3) & ~3
         end = (start + size + 3) & ~3
         name = archive[offset+110:offset+109+n]
-        if name in (b"init", b"bin/userdata-root"):
-            source = "ufs-trial-init.sh" if name == b"init" else "userdata-root.sh"
-            if archive[start:start+size] != (scripts / source).read_bytes():
-                raise ValueError("wrong " + source)
+        if name in original:
+            checked(archive[start:start+size], original.pop(name))
         if name == b"bin/userdata-root":
-            record = header[:54] + ("%08x" % len(handoff)).encode() + archive[offset+62:start]
-            return pad(archive[:offset] + additions + record + pad(handoff) + archive[end:], 512)
+            result.extend(additions)
+        if name in replacements:
+            data = replacements.pop(name)
+            result.extend(header[:54] + ("%08x" % len(data)).encode() + archive[offset+62:start])
+            result.extend(pad(data))
+        else:
+            result.extend(archive[offset:end])
+        if not original and not replacements:
+            result.extend(archive[end:])
+            return pad(bytes(result), 512)
         offset = end
     raise ValueError("no userdata handoff")
 
@@ -81,7 +98,10 @@ if __name__ == "__main__":
     elif action == "assemble":
         cpio, drivers, script, dest = map(Path, args)
         result = assemble(cpio.read_bytes(), drivers, script.read_bytes())
+    elif action == "guard-trial":
+        cpio, drivers, script, gadget, dest = map(Path, args)
+        result = compose(cpio.read_bytes(), drivers, script.read_bytes(), gadget=gadget.read_bytes())
     else:
-        raise SystemExit("choose extract or assemble")
+        raise SystemExit("choose extract, assemble or guard-trial")
     with dest.open("xb") as output:
         output.write(result)

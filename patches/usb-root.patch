@@ -1,15 +1,19 @@
 diff --git a/initramfs/init b/initramfs/init
 --- a/initramfs/init
 +++ b/initramfs/init
-@@ -24,23 +24,46 @@
+@@ -24,23 +24,75 @@
  mount -t sysfs sysfs /sys
  mount -t devtmpfs devtmpfs /dev
  
+-# Persistent image (/etc/root-partlabel): boot the installed root read-only and
+-# leave remount, fsck and the USB link to it. If the root is not found or not
+-# mountable the shell below runs instead, keeping the bounded timer. Failures after
+-# switch_root has taken over are the new init's to handle, not this script's.
 +protect_non_usb_disks() {
 +    for node in /sys/class/block/*; do
 +        [ -e "$node/device" ] && [ ! -e "$node/partition" ] || continue
-+        path=$(readlink -f "$node") || return 1
-+        case "$path" in
++        disk_path=$(readlink -f "$node") || return 1
++        case "$disk_path" in
 +            */usb[0-9]*/*) continue ;;
 +        esac
 +        disk=/dev/${node##*/}
@@ -21,14 +25,30 @@ diff --git a/initramfs/init b/initramfs/init
 +    done
 +}
 +
--# Persistent image (/etc/root-partlabel): boot the installed root read-only and
--# leave remount, fsck and the USB link to it. If the root is not found or not
--# mountable the shell below runs instead, keeping the bounded timer. Failures after
--# switch_root has taken over are the new init's to handle, not this script's.
++# A device name alone does not identify a USB drive across the unmount
++# required for ext4 journal replay. Recheck the original partition and disk.
++same_usb_partition() {
++    [ "$(readlink -f "$d")" = "$path" ] &&
++        [ "$(cat "${path%/*}/diskseq")" = "$sequence" ] &&
++        grep -Fqx DEVTYPE=partition "$d/uevent" &&
++        grep -Fqx "PARTNAME=$label" "$d/uevent"
++}
++
++valid_usb_root() {
++    marker=/newroot/etc/salami-phosh-release
++    [ -f "$marker" ] && [ "$(readlink -f "$marker")" = "$marker" ] || return 1
++    target=$(readlink -f /newroot/sbin/init) || return 1
++    case "$target" in
++        /newroot/*) [ -f "$target" ] && [ -s "$target" ] && [ -x "$target" ] ;;
++        *) return 1 ;;
++    esac
++}
++
 +# With a root label, wait for the user to connect the prepared USB drive.
 +# A matching partition label on internal UFS is never a boot candidate.
  if [ -e /etc/root-partlabel ]; then
      label=$(cat /etc/root-partlabel)
++    [ "$label" = salami_phosh_usb ] || exit 1
      root=
 -    for attempt in $(seq 15); do
 +    for attempt in $(seq 45); do
@@ -36,10 +56,13 @@ diff --git a/initramfs/init b/initramfs/init
 -            if grep -Fqx "PARTNAME=$label" "$u"; then d=${u%/uevent}; root=/dev/${d##*/}; fi
 +            grep -Fqx "PARTNAME=$label" "$u" || continue
 +            d=${u%/uevent}
-+            case "$(readlink -f "$d")" in
++            path=$(readlink -f "$d") || continue
++            case "$path" in
 +                */usb[0-9]*/*) ;;
 +                *) continue ;;
 +            esac
++            sequence=$(cat "${path%/*}/diskseq") || continue
++            [ -n "$sequence" ] && same_usb_partition || continue
 +            root=/dev/${d##*/}
 +            break
          done
@@ -50,13 +73,19 @@ diff --git a/initramfs/init b/initramfs/init
 -    if [ -n "$root" ] && mount -t ext4 -o ro "$root" /newroot; then
 -        if [ -x /newroot/sbin/init ]; then
 +    if [ -n "$root" ] && mount -t ext4 -o ro,noload "$root" /newroot; then
-+        if [ -f /newroot/etc/salami-phosh-release ] && [ -x /newroot/sbin/init ] && protect_non_usb_disks; then
++        if same_usb_partition && valid_usb_root && protect_non_usb_disks; then
 +            umount /newroot
++            same_usb_partition || exit 1
 +            mount -t ext4 -o rw "$root" /newroot
++            if ! same_usb_partition || ! valid_usb_root; then
++                umount /newroot
++                echo "salami: USB root changed before handoff" > /dev/kmsg
++                exit 1
++            fi
              echo "salami: switching to $root ($label)" > /dev/kmsg
              # A failed move still exits through the reboot trap.
              for m in dev proc sys; do mount --move "/$m" "/newroot/$m"; done
-@@ -104,11 +127,10 @@
+@@ -104,11 +156,10 @@
      done
      cat /sys/block/sd*/ro > /run/evidence/disks-ro.txt || true
  fi

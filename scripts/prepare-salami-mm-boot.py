@@ -2,6 +2,7 @@
 """Build the RAM-only MM handoff for the audited 7.3.5 pair and installed Iris v3."""
 import argparse
 import hashlib
+import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent / "initramfs"
@@ -32,11 +33,11 @@ def once(text, old, new):
     return text.replace(old, new)
 
 
-def render(package, modules, config):
-    return render_pair(package, modules, config, MSM)
+def render(package, modules, config, *, stock=None):
+    return render_pair(package, modules, config, MSM, stock=stock)
 
 
-def render_pair(package, modules, config, msm_digest):
+def render_pair(package, modules, config, msm_digest, *, stock=None):
     for name, digest in (("msm.ko", msm_digest), ("qcom-iris.ko", IRIS)):
         verified(modules / name, digest)
     lines = config.read_text().splitlines()
@@ -76,7 +77,17 @@ def render_pair(package, modules, config, msm_digest):
         template = once(template, f"__{key}__", value)
     template = template.replace("__MSM_SHA__", msm_digest).replace("__IRIS_SHA__", IRIS)
     before, after = template.split("# __REMOUNT__\n")
-    root = (HERE / "userdata-root.sh").read_text()
+    if stock is None:
+        root = (HERE / "userdata-root.sh").read_text()
+    else:
+        # Pinned reconstructions use the original template from the stock
+        # archive, independent of the source used for new trial images.
+        with stock.open("rb") as archive:
+            original = subprocess.check_output(
+                ["cpio", "-i", "--quiet", "--to-stdout", "bin/userdata-root"], stdin=archive)
+        if sha(original) != "4bc4ffcfc6d9abd3b9055b106fcd9765344a96fc386882a39767a84476794b60":
+            raise ValueError("wrong archived userdata handoff")
+        root = original.decode("ascii")
     root = once(root, "umount /newroot\nenable_userdata", before + "umount /newroot\nenable_userdata")
     return once(root, "for m in dev proc sys run;", after + "for m in dev proc sys run;").encode()
 
@@ -85,7 +96,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("iris_v3", "modules", "kernel_config", "output"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--stock", type=Path, help="use the archived #4 template for exact reconstruction")
     args = parser.parse_args()
-    data = render(args.iris_v3, args.modules, args.kernel_config)
+    data = render(args.iris_v3, args.modules, args.kernel_config, stock=args.stock)
     with args.output.open("xb") as dest:
         dest.write(data)

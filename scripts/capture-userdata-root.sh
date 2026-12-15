@@ -18,8 +18,31 @@ fi
 
 boot_id=$(</proc/sys/kernel/random/boot_id)
 package_db=$(sha256sum /var/lib/dpkg/status)
-cd /
+# tar --one-file-system still follows overmounted regular files, including
+# the MM pair and the optional voice overlay. Do not unmount the live view.
+unshare --mount --propagation private bash -euo pipefail -s -- / <<'CAPTURE'
+view=$(mktemp -d /run/salami-backup.XXXXXXXX)
+trap 'rmdir "$view"' EXIT
+mount --bind "$1" "$view"
+trap 'cd /; umount "$view"; rmdir "$view"' EXIT
+mount -o remount,bind,ro "$view"
+[[ $(findmnt -n -R -o TARGET --mountpoint "$view") == "$view" ]]
+cd "$view"
+if [[ -d /run/salami-boot-modules ]]; then
+    drivers=usr/lib/modules/7.3.5-salami-phosh-adsp-rpmh-trial/kernel/drivers
+    sha256sum --strict --quiet -c - >&2 <<SUMS
+2042adce8b33e9831b08307df9dec287179497aa7a54f575d6bf374c5ec41eda  $drivers/gpu/drm/msm/msm.ko
+74696e0d25f17466517da183bd96b29c14a9ce78480843b8b7d4462647693116  $drivers/media/platform/qcom/iris/qcom-iris.ko
+SUMS
+fi
+if [[ -f /run/salami-voice-ready ]]; then
+    # The kernel notes are not stored on userdata. Validate every disk file
+    # against the on-disk package, including during a one-boot voice trial.
+    grep -v '  sys/kernel/notes$' usr/lib/salami/voice/stock.sha256 |
+        sha256sum --strict --quiet -c - >&2
+fi
 exclude=(
+    --exclude='./run/*' --exclude='./dev/*' --exclude='./sys/*' --exclude='./proc/*'
     --exclude='./var/cache/*' --exclude='./var/log/*' --exclude='./var/tmp/*'
     --exclude='./var/lib/docker/*' --exclude='./var/lib/containerd/*'
     --exclude='./var/lib/apt/lists/*' --exclude='./var/lib/systemd/coredump/*'
@@ -29,6 +52,7 @@ exclude=(
 )
 tar --create --sparse --one-file-system --numeric-owner --acls --xattrs --xattrs-include='*' "${exclude[@]}" --file=- . |
     zstd -q -3 -c
+CAPTURE
 
 if [[ $(</proc/sys/kernel/random/boot_id) != "$boot_id" ||
       $(sha256sum /var/lib/dpkg/status) != "$package_db" ]]; then

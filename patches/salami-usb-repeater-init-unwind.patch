@@ -1,0 +1,19 @@
+--- a/drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c
++++ b/drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c
+@@ -256,11 +256,12 @@
+ 				       poll_val & RPTR_OK, 10, 5);
+ 	if (ret)
+ 		dev_err(rptr->dev, "initialization timed-out\n");
+-	else if (rptr->salami) {
++	else if (rptr->salami)
+ 		ret = salami_set_tuning(rptr, rptr->mode);
+-		if (ret)
+-			regulator_bulk_disable(rptr->cfg->num_vregs, rptr->vregs);
+-	}
++
++	/* The PHY core only calls ->exit after successful initialization. */
++	if (ret && regulator_bulk_disable(rptr->cfg->num_vregs, rptr->vregs))
++		dev_err(rptr->dev, "failed to disable supplies after init error\n");
+ 
+ 	return ret;
+ }

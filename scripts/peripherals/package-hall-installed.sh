@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Package the live overlay for a specific installed kernel. No boot image writes.
 set -euo pipefail
-if [[ $# != 4 && ! ( $# == 5 && $5 == --f11-usb ) ]]; then
-    echo "Usage: $0 PHOSH_BUILD_DIRECTORY INSTALLED_BOOT_ARTIFACTS HALL_RUNTIME_MODULES NEW_OUTPUT [--f11-usb]" >&2
+if [[ $# != 4 && ! ( $# == 5 && ( $5 == --f11-usb || $5 == --f11-ncm ) ) ]]; then
+    echo "Usage: $0 PHOSH_BUILD_DIRECTORY INSTALLED_BOOT_ARTIFACTS HALL_RUNTIME_MODULES NEW_OUTPUT [--f11-usb | --f11-ncm]" >&2
     exit 2
 fi
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -17,17 +17,21 @@ systemd=$root/usr/lib/systemd
 release=$(<"$obj/include/config/kernel.release")
 
 (cd "$modules"; sha256sum -c --strict SHA256SUMS)
-if [[ ${5:-} == --f11-usb ]]; then
+if [[ $# == 5 ]]; then
     # F adds exactly one DPU notification to the otherwise unchanged module ABI.
     # Pin both sides and keep the runtime check specific to this kernel.
-    (cd "$boot"; sha256sum --strict -c - <<'CHECK'
+    if [[ $5 == --f11-ncm ]]; then
+        (cd "$boot"; sha256sum --strict -c "$repo/config/phb110-f11-ncm.sha256")
+    else
+        (cd "$boot"; sha256sum --strict -c - <<'CHECK'
 f4f42a3ec18c5a41f7bfad634749f4fd45a4bc35b90457eff9a8d89e45893560  lab-F/boot.img
 642194e76141b0d49d696bd4f4acef56718d575f36fdf14d2edb83bfa4e03349  lab-F/kernel.config
 6e8c5b38cf0d8e0afc3ef6204c067dd0a9fd45e10798720636e9043ce4bcf08c  kernel.notes
 382bf7cfeb7c993586a2497d061c8b6d6c8eee6a2df3f7646f562ba9ac9f2e35  Module.symvers
 150f4551fe3f8f3118772d75a348bcd9d00a5c18d18afddc25448b40973524d7  salami.dtb
 CHECK
-    )
+        )
+    fi
     awk -F '\t' '$2 == "salami_mm_frame_done" {
         if ($3 != "vmlinux" || $4 != "EXPORT_SYMBOL_GPL") exit 1
         n++; next

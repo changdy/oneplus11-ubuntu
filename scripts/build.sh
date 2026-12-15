@@ -351,6 +351,7 @@ fetch_commit "$work/mkbootimg" https://android.googlesource.com/platform/system/
 fetch_commit "$work/avb" https://android.googlesource.com/platform/external/avb "$avb_commit"
 
 patch --batch --forward -d "$stage" -p1 < "$project/patches/usb-root.patch"
+patch --batch --forward -d "$stage" -p1 < "$project/patches/salami-usb-gadget-retry.patch"
 patch --batch --forward -d "$stage" -p1 < "$project/patches/probe-image-only.patch"
 if [[ -n $adsp_source ]]; then
     patch --batch --forward -d "$stage" -p1 < "$project/patches/adsp-probe-evidence.patch"
@@ -367,7 +368,7 @@ if [[ $profile == phosh ]]; then
         "$work/kernel/scripts/kconfig/merge_config.sh" -m -O "$stage/kernel" \
         "$stage/kernel/kernel.config" "$docker_config"
     # The reference build copies the staged DTS into the kernel tree.
-    git -C "$stage" apply "$project/patches/phosh-torch-name.patch"
+    patch --batch --forward -d "$stage" -p1 < "$project/patches/phosh-torch-name.patch"
 fi
 if [[ $rpmh_mm_stall_ufs == 1 ]]; then
     rpmh_cmdline=$("$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" --state CMDLINE)
@@ -381,6 +382,17 @@ if [[ $rpmh_mm_stall_ufs == 1 ]]; then
 fi
 sh "$stage/tools/apply-kernel-patches.sh" "$work/kernel"
 git -C "$work/kernel" apply "$project/patches/salami-torch-enable-rollback.patch"
+phosh_usb_patches=()
+if [[ $profile == phosh ]]; then
+    # Match the verified USB stack. The NCM flush needs the ordering fix
+    # so a late callback cannot reschedule a newer aggregate.
+    phosh_usb_patches=(salami-usb-soft-connect salami-usb-831-device
+                       salami-usb-repeater-init-unwind salami-usb-role-rollback
+                       salami-usb-ncm-flush salami-usb-ncm-retry-order)
+    for patch in "${phosh_usb_patches[@]}"; do
+        git -C "$work/kernel" apply "$project/patches/$patch.patch"
+    done
+fi
 if [[ $profile == phosh || $rpmh_trial == 1 ]]; then
     "$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" \
         --set-val DEFAULT_HUNG_TASK_TIMEOUT "$rpmh_hung_task_timeout" --set-val BOOTPARAM_HUNG_TASK_PANIC 0
@@ -485,6 +497,7 @@ if [[ $profile == probe ]]; then
 else
     test -s "$kernel_deb"
     [[ $(dpkg-deb -f "$kernel_deb" Version) == "$kernel_package_version" ]]
+    python3 "$project/scripts/verify-phosh-torch.py" "$output" "$work/kernel-package/boot.img"
     while IFS= read -r config; do
         [[ $config == CONFIG_*=* ]] || continue
         if ! grep -Fxq "$config" "$work/kernel-package/kernel.config"; then
@@ -518,6 +531,10 @@ printf 'profile=%s\nreference=%s\nkernel-base=%s\nmkbootimg=%s\navb=%s\n' \
     "$profile" "$reference_commit" "$kernel_commit" "$mkbootimg_commit" "$avb_commit" \
     > "$work/delivery/SOURCES.txt"
 printf 'busybox-sha256=%s\n' "$(sha256sum -- "$busybox" | cut -d ' ' -f 1)" >> "$work/delivery/SOURCES.txt"
+for patch in usb-root salami-usb-gadget-retry "${phosh_usb_patches[@]}"; do
+    printf '%s-patch-sha256=%s\n' "$patch" \
+        "$(sha256sum -- "$project/patches/$patch.patch" | cut -d ' ' -f 1)" >> "$work/delivery/SOURCES.txt"
+done
 printf 'torch-enable-rollback-patch-sha256=%s\n' \
     "$(sha256sum -- "$project/patches/salami-torch-enable-rollback.patch" | cut -d ' ' -f 1)" \
     >> "$work/delivery/SOURCES.txt"

@@ -1,0 +1,222 @@
+--- a/drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c
++++ b/drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c
+@@ -200,8 +200,12 @@
+ 	do {
+ 		reg = rptr->base + salami_device_tuning[i].reg;
+ 		if (regmap_update_bits(rptr->regmap, reg, salami_device_tuning[i].mask,
+-				       before[i]))
++				       before[i]) ||
++		    regmap_read(rptr->regmap, reg, &val) ||
++		    (val & salami_device_tuning[i].mask) != before[i]) {
+ 			dev_err(rptr->dev, "cannot restore repeater register %#x\n", reg);
++			ret = -EUCLEAN;
++		}
+ 	} while (i--);
+ 	return ret;
+ }
+@@ -265,13 +269,71 @@
+ 	return ret;
+ }
+ 
++/* Change only the clock force bits, and keep the tuning and clock
++ * rollback in the same PHY transaction. A failed write may have landed.
++ */
++static int salami_clock_bit(struct eusb2_repeater *rptr, unsigned int reg,
++			    unsigned int mask, unsigned int bits)
++{
++	unsigned int value;
++	int ret;
++
++	ret = regmap_update_bits(rptr->regmap, rptr->base + reg, mask, bits);
++	if (ret)
++		return ret;
++	ret = regmap_read(rptr->regmap, rptr->base + reg, &value);
++	if (ret)
++		return ret;
++	return (value & mask) == (bits & mask) ? 0 : -EIO;
++}
++
++static int salami_repeater_role(struct eusb2_repeater *rptr, enum phy_mode mode)
++{
++	const unsigned int reg[] = { EUSB2_FORCE_EN_5, EUSB2_FORCE_VAL_5 };
++	const unsigned int mask[] = { F_CLK_19P2M_EN, V_CLK_19P2M_EN };
++	unsigned int before[ARRAY_SIZE(reg)], i;
++	int ret;
++
++	if (mode != PHY_MODE_USB_HOST && mode != PHY_MODE_USB_DEVICE)
++		return -EINVAL;
++	for (i = 0; i < ARRAY_SIZE(reg); i++) {
++		ret = regmap_read(rptr->regmap, rptr->base + reg[i], &before[i]);
++		if (ret)
++			return ret;
++	}
++	for (i = 0; i < ARRAY_SIZE(reg); i++) {
++		ret = salami_clock_bit(rptr, reg[i], mask[i],
++				       mode == PHY_MODE_USB_HOST ? mask[i] : 0);
++		if (ret)
++			goto restore;
++	}
++	ret = salami_set_tuning(rptr, mode);
++	if (!ret) {
++		rptr->mode = mode;
++		return 0;
++	}
++	i--;
++restore:
++	do {
++		if (salami_clock_bit(rptr, reg[i], mask[i], before[i]))
++			ret = -EUCLEAN;
++	} while (i--);
++	if (ret == -EUCLEAN) {
++		rptr->mode = PHY_MODE_INVALID;
++		dev_err(rptr->dev, "USB role restore incomplete\n");
++	}
++	return ret;
++}
++
+ static int eusb2_repeater_set_mode(struct phy *phy,
+ 				   enum phy_mode mode, int submode)
+ {
+ 	struct eusb2_repeater *rptr = phy_get_drvdata(phy);
+ 	struct regmap *regmap = rptr->regmap;
+ 	u32 base = rptr->base;
+-	int ret;
++
++	if (rptr->salami)
++		return salami_repeater_role(rptr, mode);
+ 
+ 	switch (mode) {
+ 	case PHY_MODE_USB_HOST:
+@@ -297,11 +359,6 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	ret = salami_set_tuning(rptr, mode);
+-	if (ret) {
+-		dev_err(rptr->dev, "USB role tuning failed: %d\n", ret);
+-		return ret;
+-	}
+ 	rptr->mode = mode;
+ 	return 0;
+ }
+--- a/drivers/phy/phy-snps-eusb2.c
++++ b/drivers/phy/phy-snps-eusb2.c
+@@ -179,10 +179,15 @@
+ static int snps_eusb2_hsphy_set_mode(struct phy *p, enum phy_mode mode, int submode)
+ {
+ 	struct snps_eusb2_hsphy *phy = phy_get_drvdata(p);
+-
+-	phy->mode = mode;
+-
+-	return phy_set_mode_ext(phy->repeater, mode, submode);
++	int ret;
++
++	ret = phy_set_mode_ext(phy->repeater, mode, submode);
++	if (!ret)
++		phy->mode = mode;
++	else if (ret == -EUCLEAN)
++		phy->mode = PHY_MODE_INVALID;
++
++	return ret;
+ }
+ 
+ static void snps_eusb2_hsphy_write_mask(void __iomem *base, u32 offset,
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -169,6 +169,7 @@
+ 	int ret;
+ 	u32 reg;
+ 	u32 desired_dr_role;
++	bool salami = of_machine_is_compatible("oneplus,salami");
+ 	int i;
+ 
+ 	mutex_lock(&dwc->mutex);
+@@ -176,7 +177,12 @@
+ 	desired_dr_role = dwc->desired_dr_role;
+ 	spin_unlock_irqrestore(&dwc->lock, flags);
+ 
+-	pm_runtime_get_sync(dwc->dev);
++	ret = pm_runtime_get_sync(dwc->dev);
++	if (salami && ret < 0) {
++		pm_runtime_put_noidle(dwc->dev);
++		mutex_unlock(&dwc->mutex);
++		return;
++	}
+ 
+ 	if (dwc->current_dr_role == DWC3_GCTL_PRTCAP_OTG)
+ 		dwc3_otg_update(dwc, 0);
+@@ -241,14 +247,26 @@
+ 
+ 	switch (desired_dr_role) {
+ 	case DWC3_GCTL_PRTCAP_HOST:
++		/* Salami uses a single eUSB2 port and usb-role-switch. Configure
++		 * it before exposing the host controller or enabling VBUS.
++		 */
++		if (salami) {
++			ret = phy_set_mode(dwc->usb2_generic_phy[0], PHY_MODE_USB_HOST);
++			if (ret)
++				goto role_failed;
++		}
+ 		ret = dwc3_host_init(dwc);
++		if (salami && ret) {
++			dwc->xhci = NULL;
++			goto role_failed;
++		}
+ 		if (ret) {
+ 			dev_err(dwc->dev, "failed to initialize host\n");
+ 		} else {
+ 			if (dwc->usb2_phy)
+ 				otg_set_vbus(dwc->usb2_phy->otg, true);
+ 
+-			for (i = 0; i < dwc->num_usb2_ports; i++)
++			for (i = salami ? 1 : 0; i < dwc->num_usb2_ports; i++)
+ 				phy_set_mode(dwc->usb2_generic_phy[i], PHY_MODE_USB_HOST);
+ 			for (i = 0; i < dwc->num_usb3_ports; i++)
+ 				phy_set_mode(dwc->usb3_generic_phy[i], PHY_MODE_USB_HOST);
+@@ -261,16 +279,26 @@
+ 		}
+ 		break;
+ 	case DWC3_GCTL_PRTCAP_DEVICE:
+-		dwc3_core_soft_reset(dwc);
++		ret = dwc3_core_soft_reset(dwc);
++		if (salami && ret)
++			goto role_failed;
+ 
+ 		dwc3_event_buffers_setup(dwc);
+ 
+ 		if (dwc->usb2_phy)
+ 			otg_set_vbus(dwc->usb2_phy->otg, false);
+-		phy_set_mode(dwc->usb2_generic_phy[0], PHY_MODE_USB_DEVICE);
++		ret = phy_set_mode(dwc->usb2_generic_phy[0], PHY_MODE_USB_DEVICE);
++		if (salami && ret) {
++			dwc3_event_buffers_cleanup(dwc);
++			goto role_failed;
++		}
+ 		phy_set_mode(dwc->usb3_generic_phy[0], PHY_MODE_USB_DEVICE);
+ 
+ 		ret = dwc3_gadget_init(dwc);
++		if (salami && ret) {
++			dwc3_event_buffers_cleanup(dwc);
++			goto role_failed;
++		}
+ 		if (ret)
+ 			dev_err(dwc->dev, "failed to initialize peripheral\n");
+ 		break;
+@@ -281,7 +309,16 @@
+ 	default:
+ 		break;
+ 	}
+-
++	goto out;
++
++role_failed:
++	/* Neither side is registered. A later request for the same role must
++	 * not be skipped or try to tear down a controller that never started.
++	 */
++	dev_err(dwc->dev, "USB role setup failed: %d\n", ret);
++	spin_lock_irqsave(&dwc->lock, flags);
++	dwc->current_dr_role = 0;
++	spin_unlock_irqrestore(&dwc->lock, flags);
+ out:
+ 	pm_runtime_put_autosuspend(dwc->dev);
+ 	mutex_unlock(&dwc->mutex);

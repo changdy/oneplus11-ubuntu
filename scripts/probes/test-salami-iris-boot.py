@@ -13,10 +13,12 @@ render = generator["render"]
 rule = generator["RULE_PATH"]
 helper = generator["HELPER_PATH"]
 
-# Exact handoffs checked using the stock and D boot fixtures respectively.
+# Preserve the inspected Iris stage for the original and rechecked root templates.
 expected = {
     "4bc4ffcfc6d9abd3b9055b106fcd9765344a96fc386882a39767a84476794b60":
         "381d848a4754f7e7236b8bc892818f8d18806336fca01295c2d9e2910e799714",
+    "b60e95cfe045936e6b35e0b7d33f1aa43f74da72b56b03078ff5f33ea9eb4f85":
+        "c332dcfa94cd714c98cc762787df7885b9ca9333ca551f5db32029ff503f2da2",
     "15de26bb1c0a1b28a1d03b24edf71cbb32ce6695754ebcc2e3dea315ea70c7c8":
         "76b2078a37235a28c6160b50dccb9a1deeb100967ff9fb488dfbfce9bb18aee0",
 }
