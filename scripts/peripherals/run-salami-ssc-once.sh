@@ -100,18 +100,35 @@ elif (( $? != 1 )); then
 fi
 running && before 28 || stop "missed attachment window"
 stamp launching
-# Start the native listener and the parser concurrently. Both are confined
-# to the same transient unit. Recheck the deadline in the listener itself.
+# dbus.socket appeared at 31 s on the reference boot. Spawn the protected
+# worker directly. Only setpriv needs SETPCAP, to empty the bounding set.
 rc=0
-systemd-run --quiet --collect --wait --pipe --expand-environment=no --unit="${PWD##*/}-sensors" \
-    -p DefaultDependencies=no -p Conflicts=shutdown.target -p Before=shutdown.target \
-    -p ProtectSystem=strict -p ProtectHome=yes -p "ReadWritePaths=$PWD/live/sensors/persist" \
-    -p NoNewPrivileges=yes -p CapabilityBoundingSet= -p UMask=0077 \
-    -p RuntimeMaxSec=130s -p MemoryMax=96M -p LimitFSIZE=12582912 \
-    /bin/bash -p -o pipefail -c '
+timeout -k 2 130 /usr/bin/bwrap --die-with-parent --unshare-pid --cap-drop ALL --cap-add CAP_SETPCAP --clearenv \
+    --setenv PATH /usr/bin:/bin --setenv LC_ALL C.UTF-8 \
+    --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib \
+    --ro-bind /etc/ld.so.cache /etc/ld.so.cache --ro-bind-try /etc/localtime /etc/localtime \
+    --proc /proc --remount-ro /proc --dev /dev --dev-bind /dev/fastrpc-adsp /dev/fastrpc-adsp \
+    --ro-bind-try /run/systemd/journal/socket /run/systemd/journal/socket \
+    --ro-bind "$PWD/bin" /trial/bin --ro-bind "$PWD/live" /trial/live \
+    --bind "$PWD/live/sensors/persist" /trial/live/sensors/persist \
+    --chdir /trial --remount-ro / -- \
+    /usr/bin/setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all -- \
+    /bin/bash -p -eo pipefail -c '
+        zero=0; nnp=0
+        while read -r field value; do
+            case $field in
+                CapInh:|CapPrm:|CapEff:|CapBnd:|CapAmb:)
+                    [[ $value == 0000000000000000 ]] || exit 3
+                    ((++zero)) ;;
+                NoNewPrivs:) nnp=$value ;;
+            esac
+        done </proc/self/status
+        [[ $zero == 5 && $nnp == 1 && ! -e /run/dbus/system_bus_socket ]] || exit 3
+        read -r elapsed _ </proc/uptime
+        echo "SSC isolated uptime=$elapsed s"
         SALAMI_SSC_EARLY=1 SALAMI_SSC_SURVEY=1 SALAMI_LIGHT_SECONDS=10 \
-            "$1/bin/salami-ssc-direct" -f /dev/fastrpc-adsp -d adsp -s -R "$1/live" 2>&1 |
-            /usr/bin/python3 -ISB "$1/bin/check-salami-light.py" --survey --boot-evidence --direct-input
-    ' survey "$PWD" >survey.log 2>&1 || rc=$?
+            ./bin/salami-ssc-direct -f /dev/fastrpc-adsp -d adsp -s -R "$PWD/live" 2>&1 |
+            /usr/bin/python3 -ISB ./bin/check-salami-light.py --survey --boot-evidence --direct-input
+    ' >survey.log 2>&1 || rc=$?
 stamp "finished rc=$rc"
 exit "$rc"

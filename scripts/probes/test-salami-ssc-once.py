@@ -74,6 +74,9 @@ class Boot(unittest.TestCase):
         for prefix in ("/sys/", "/dev/", "/proc/uptime", "/run/", "/var/lib/"):
             text = text.replace(prefix, str(base) + prefix)
         text = text.replace("/usr/sbin/insmod", str(base / "tools/insmod"))
+        self.assertNotIn("systemd-run", text)
+        text = text.replace("/usr/bin/bwrap", str(base / "tools/bwrap"))
+        text = text.replace("/proc/self/status", str(base / "proc/self/status"))
         text = text.replace("PATH=/usr/sbin:", f"PATH={base}/tools:/usr/sbin:")
         text = text.replace("-b $dev", "-f $dev").replace("-c $node", "-f $node")
         text = text.replace("$EUID == 0", "1 == 1").replace("== 0:700", f"== {os.geteuid()}:700")
@@ -81,6 +84,9 @@ class Boot(unittest.TestCase):
         self.assertNotIn(" /usr/sbin/insmod", text)
         self.assertNotIn(" -f /dev/fastrpc", text)
         self.uptime = put(base / "proc/uptime", "18.03 3.55\n")
+        self.status = put(base / "proc/self/status", "".join(
+            f"Cap{k}:\t0000000000000000\n" for k in ("Inh", "Prm", "Eff", "Bnd", "Amb")
+        ) + "NoNewPrivs:\t1\n")
         self.dev = put(base / "dev/sda1", "abcdefgh" * 32768)
         put(base / "sys/class/block/sda1/dev", "0:0\n")
         put(base / "sys/class/block/sda1/size", "512\n")
@@ -98,14 +104,14 @@ class Boot(unittest.TestCase):
         stub("insmod", '[[ $1 == "' + str(trial["MODULE"]) + '" ]]\ntouch "$base/loaded"\n')
         stub("fuser", 'test -e "$base/busy"\n')
         stub("qrtr-lookup", 'if [[ -f $base/qmi ]]; then echo "400 0 0 5"; fi\n')
-        stub("systemd-run", """
-[[ "$*" == *'DefaultDependencies=no'* && "$*" == *'ProtectSystem=strict'* &&
-   "$*" == *'CapabilityBoundingSet='* && "$*" == *'MemoryMax=96M'* ]] || exit 9
+        stub("bwrap", """
+[[ "$*" == *'--die-with-parent --unshare-pid --cap-drop ALL'* &&
+   "$*" == *'--ro-bind '*'/trial/bin --ro-bind '*'/trial/live --bind '*'/trial/live/sensors/persist '* &&
+   "$*" == *'--remount-ro / -- /usr/bin/setpriv --no-new-privs --bounding-set=-all'* ]] || exit 9
 while [[ $1 != /bin/bash ]]; do shift; done
-touch "$base/started"
 exec "$@"
 """)
-        put(root / "bin/salami-ssc-direct", """#!/bin/bash
+        put(root / "bin/salami-ssc-direct", "#!/bin/bash\ntouch " + str(base / "started") + """
 set -eu
 [[ $SALAMI_SSC_EARLY == 1 && $SALAMI_SSC_SURVEY == 1 && $SALAMI_LIGHT_SECONDS == 10 ]]
 [[ $3 == -d && $4 == adsp && $5 == -s && $6 == -R && -f $7/sensors/persist/registry/sns_irq ]]
@@ -187,6 +193,18 @@ done
         self.assertIn("in use", self.launch())
         self.assertFalse((self.base / "started").exists())
         self.assertFalse((self.base / "run/salami-als.lock").exists())
+
+    def test_reject_retained_capabilities(self):
+        self.status.write_text(self.status.read_text().replace("CapBnd:\t0", "CapBnd:\t1"))
+        self.launch()
+        self.assertFalse((self.base / "started").exists())
+
+    def test_reject_visible_bus(self):
+        socket = self.base / "run/dbus/system_bus_socket"
+        socket.parent.mkdir()
+        socket.touch()
+        self.launch()
+        self.assertFalse((self.base / "started").exists())
 
     def test_existing_lock(self):
         lock = self.base / "run/salami-als.lock"
