@@ -29,6 +29,18 @@ class SurveyTest(unittest.TestCase):
         self.assertEqual(self.survey.discovery['mag'], 'no reply')
         self.assertEqual(self.survey.summary(), 2)
 
+    def test_usb_log_line_endings(self):
+        self.survey.direct([b"SSC direct accel SUID list empty\r\n",
+                            b"SSC direct ambient_light SUID list nonempty\r\n",
+                            b"SSC direct source ambient_light\r\n",
+                            b"SSC reading ambient_light 1 0 lux\r\n",
+                            b"SSC reading ambient_light 1000000001 2 lux\r"])
+        self.assertEqual(self.survey.discovery["accel"], "empty")
+        self.assertEqual(self.survey.count["ambient_light"], 1)
+        self.assertFalse(self.survey.pairs)
+        self.survey.direct([b"SSC reading ambient_light 1000000001 2 lux\r\n"])
+        self.assertIn("ambient_light", self.survey.pairs)
+
     def test_independent(self):
         self.source("ambient_light", [(1, "12 lux")])
         self.source("ambient_light_rear", [(2_000_000_000, "20 lux")])

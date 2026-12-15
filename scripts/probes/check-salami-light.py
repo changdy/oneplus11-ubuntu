@@ -166,6 +166,10 @@ class Survey:
 
     def direct(self, stream):
         for line in stream:
+            # USB SSH logs saved by PowerShell use CRLF. Preserve the strict
+            # newline requirement so interrupted records still cannot pass.
+            if line.endswith(b"\r\n"):
+                line = line[:-2] + b"\n"
             if line.startswith(b"SSC direct "):
                 self.emit(line.decode("utf-8", "replace").rstrip(), flush=True)
                 found = re.fullmatch(rb"SSC direct (\w+) SUID list (empty|nonempty)\n", line)
