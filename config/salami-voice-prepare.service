@@ -1,0 +1,17 @@
+[Unit]
+Description=Prepare PHB110 voice drivers before sound devices are discovered
+DefaultDependencies=no
+Before=systemd-udevd.service systemd-udev-trigger.service systemd-modules-load.service sysinit.target
+ConditionPathExists=!/run/salami-userdata-trial/boot-id
+ConditionPathExists=!/run/salami-voice-ram/boot-id
+ConditionPathExists=!/var/lib/salami-voice/pending
+ConditionPathExists=!/etc/salami-voice-disabled
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/salami/voice/prepare
+RemainAfterExit=yes
+TimeoutStartSec=15s
+
+[Install]
+WantedBy=sysinit.target

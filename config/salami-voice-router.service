@@ -1,0 +1,21 @@
+[Unit]
+Description=Route a single connected cellular call through the Salami voice DSP
+After=ModemManager.service salami-voice-prepare.service
+PartOf=ModemManager.service
+ConditionPathExists=/run/salami-voice-ready
+ConditionPathExists=!/etc/salami-voice-disabled
+
+[Service]
+Type=exec
+Environment=PATH=/usr/lib/salami/voice:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStartPre=/usr/lib/salami/voice/prepare --check-pcms
+ExecStart=/usr/lib/salami/voice-monitor --all-calls
+ExecStartPost=/usr/lib/salami/voice/prepare --confirm
+KillMode=mixed
+TimeoutStartSec=75s
+TimeoutStopSec=30s
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=ModemManager.service

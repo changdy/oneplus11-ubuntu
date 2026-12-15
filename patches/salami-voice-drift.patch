@@ -1,0 +1,131 @@
+diff --git a/sound/soc/qcom/qdsp6/audioreach.c b/sound/soc/qcom/qdsp6/audioreach.c
+--- a/sound/soc/qcom/qdsp6/audioreach.c
++++ b/sound/soc/qcom/qdsp6/audioreach.c
+@@ -130,6 +130,7 @@
+ #define APM_MODULE_PROP_ID_CTRL_LINK_INTENT_LIST	0x08001062
+ #define APM_MODULE_PROP_ID_CTRL_LINK_HEAP_ID	0x0800136F
+ #define INTENT_ID_MODULE_INSTANCE_INFO		0x08001089
++#define INTENT_ID_TIMER_DRIFT_INFO		0x080010C2
+ #define APM_CTRL_LINK_HEAP_ID_DEFAULT		1
+ 
+ /* apm_module_ctrl_link_cfg_t followed by its two properties, the vendor's 48 B */
+@@ -832,8 +833,27 @@
+ 	return 1;
+ }
+ 
++/* PHB110 handset TX, COS15 831. The TX sample slip receives the
++ * capture endpoint and mailbox clocks on separate control ports. Only
++ * extend the resolved instance-info link of the pinned Salami graph.
++ */
++static int salami_ctrl_link_count(const struct audioreach_graph_info *info,
++				  const struct audioreach_ctrl_link *link)
++{
++	uint32_t slip = 0;
++
++	if (info->id != 5 || link->peer_1_iid != 0x6090 ||
++	    link->peer_1_port != AR_CTRL_PORT_TX_ENDPOINT ||
++	    link->peer_2_iid != 0x41b0 || link->peer_2_port != AR_CTRL_PORT_TX_MAILBOX)
++		return 1;
++	if (audioreach_count_module(info, 0x0700105a, &slip) != 1 || slip != 0x4199)
++		return 1;
++	return 3;
++}
++
+ static void audioreach_fill_ctrl_link(struct apm_ctrl_link_obj *obj,
+-				      const struct audioreach_ctrl_link *link)
++				      const struct audioreach_ctrl_link *link,
++				      uint32_t intent)
+ {
+ 	obj->peer_1_mod_iid = link->peer_1_iid;
+ 	obj->peer_1_mod_ctrl_port_id = link->peer_1_port;
+@@ -843,10 +863,36 @@
+ 	obj->intent_prop.prop_id = APM_MODULE_PROP_ID_CTRL_LINK_INTENT_LIST;
+ 	obj->intent_prop.prop_size = sizeof(obj->num_intents) + sizeof(obj->intent_id);
+ 	obj->num_intents = 1;
+-	obj->intent_id = INTENT_ID_MODULE_INSTANCE_INFO;
++	obj->intent_id = intent;
+ 	obj->heap_prop.prop_id = APM_MODULE_PROP_ID_CTRL_LINK_HEAP_ID;
+ 	obj->heap_prop.prop_size = sizeof(obj->heap_id);
+ 	obj->heap_id = APM_CTRL_LINK_HEAP_ID_DEFAULT;
++}
++
++static void salami_pack_ctrl_links(struct apm_ctrl_link_list_params *clp,
++				   const struct audioreach_ctrl_link *link,
++				   int count)
++{
++	struct audioreach_ctrl_link drift = {
++		.peer_1_iid = 0x4199,
++		.peer_1_port = 0xc0000001,
++		.peer_2_iid = link->peer_1_iid,
++		.peer_2_port = 0x80000004,
++	};
++
++	clp->param_data.module_instance_id = APM_MODULE_INSTANCE_ID;
++	clp->param_data.param_id = APM_PARAM_ID_MODULE_CTRL_LINK_CFG;
++	/* Only the outer allocation is rounded to eight bytes. */
++	clp->param_data.param_size = struct_size(clp, link_obj, count) -
++				     APM_MODULE_PARAM_DATA_SIZE;
++	clp->num_ctrl_link_cfg = count;
++	audioreach_fill_ctrl_link(&clp->link_obj[0], link, INTENT_ID_MODULE_INSTANCE_INFO);
++	if (count == 3) {
++		audioreach_fill_ctrl_link(&clp->link_obj[1], &drift, INTENT_ID_TIMER_DRIFT_INFO);
++		drift.peer_1_port = 0xc0000003;
++		drift.peer_2_iid = link->peer_2_iid;
++		audioreach_fill_ctrl_link(&clp->link_obj[2], &drift, INTENT_ID_TIMER_DRIFT_INFO);
++	}
+ }
+ 
+ /*
+@@ -929,7 +975,7 @@
+ 	struct apm_mod_list_obj *mlobj;
+ 	struct apm_module_conn_obj cross[AR_MAX_MOD_LINKS];
+ 	int cross_gid[AR_MAX_MOD_LINKS];
+-	int own_connections, ncross, i;
++	int own_connections, ncross, i, nctrl = 0;
+ 	int num_connections = 0;
+ 	int num_containers = 0;
+ 	int num_sub_graphs = 0;
+@@ -984,8 +1030,10 @@
+ 
+ 	mp_sz = APM_MOD_PROP_PSIZE(mprop, num_modules);
+ 	mc_sz =	APM_MOD_CONN_PSIZE(mcon, num_connections);
+-	if (audioreach_voice_ctrl_link(apm, infos, ninfo, &link) > 0)
+-		cl_sz = APM_CTRL_LINK_PSIZE(clp, 1);
++	if (audioreach_voice_ctrl_link(apm, infos, ninfo, &link) > 0) {
++		nctrl = salami_ctrl_link_count(info, &link);
++		cl_sz = APM_CTRL_LINK_PSIZE(clp, nctrl);
++	}
+ 
+ 	payload_size = sg_sz + cont_sz + ml_sz + mp_sz + mc_sz + cl_sz;
+ 	payload_size += audioreach_voice_cfg_size(info);
+@@ -1044,14 +1092,9 @@
+ 	params.ctrl_link_data = NULL;
+ 	if (cl_sz) {
+ 		params.ctrl_link_data = p;
+-		param_data = &params.ctrl_link_data->param_data;
+-		param_data->module_instance_id = APM_MODULE_INSTANCE_ID;
+-		param_data->param_id = APM_PARAM_ID_MODULE_CTRL_LINK_CFG;
+-		/* the vendor declares the unpadded 52 B; the pad stays zero */
+-		param_data->param_size = struct_size(clp, link_obj, 1) -
+-					 APM_MODULE_PARAM_DATA_SIZE;
+-		params.ctrl_link_data->num_ctrl_link_cfg = 1;
+-		audioreach_fill_ctrl_link(&params.ctrl_link_data->link_obj[0], &link);
++		salami_pack_ctrl_links(params.ctrl_link_data, &link, nctrl);
++		if (nctrl == 3)
++			dev_info(apm->dev, "PHB110 TX graph requests capture and mailbox drift links\n");
+ 		p += cl_sz;
+ 	}
+ 
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -177,6 +177,9 @@
+ 	graph->open_result.opcode = apm->result.opcode;
+ 	graph->open_result.status = apm->result.status;
+ 	graph->open_result.seen = true;
++	if (graph_id == 5)
++		dev_info(apm->dev, "PHB110 TX GRAPH_OPEN rc %d status %u\n",
++			 graph->open_result.rc, graph->open_result.status);
+ 
+ 	if (be) {
+ 		be->open_result = graph->open_result;

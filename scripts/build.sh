@@ -16,6 +16,11 @@ avb_commit=c92ce4cb9a1b6d20a1bc11b7e5864af9f78615bb
 audio_commit=d6bb205aca5f4b8fa6b2f44cf8b5f6a081cbf037
 voice_reference_commit=d52d8c6c818c28a68c31a22e41fa967e073d089b
 voice_audio=${SALAMI_VOICE_AUDIO:-0}
+voice_session=${SALAMI_VOICE_SESSION_TRIAL:-0}
+if [[ $voice_session != 0 && ( $voice_session != 1 || $voice_audio != 1 ) ]]; then
+    echo 'SALAMI_VOICE_SESSION_TRIAL=1 requires SALAMI_VOICE_AUDIO=1.' >&2
+    exit 2
+fi
 rpmh_trial=${SALAMI_RPMH_TRIAL:-0}
 rpmh_mm_stall_ufs=0
 rpmh_mm_boot=0
@@ -262,6 +267,7 @@ if [[ $voice_audio == 1 ]]; then
         echo 'The voice candidate is paired with PHB110_15.0.0.831(CN01) ADSP firmware.' >&2
         exit 2
     fi
+    if [[ $voice_session == 1 ]]; then variant=$variant-vcpm1; fi
     variant=$variant-voice
     voice_firmware=$work/salami-voice-firmware
     voice_archive=firmware-oneplus-salami-a15/usr/lib/firmware/qcom/sm8550
@@ -403,6 +409,9 @@ fi
 if [[ $voice_audio == 1 ]]; then
     git -C "$work/kernel" apply --index "$project/patches/salami-voice-audioreach.patch"
     git -C "$work/kernel" apply --index "$project/patches/salami-voice-tx-logging.patch"
+    if [[ $voice_session == 1 ]]; then
+        git -C "$work/kernel" apply --index "$project/patches/salami-voice-session.patch"
+    fi
 elif [[ $profile == phosh ]]; then
     git -C "$work/kernel" apply "$project/patches/salami-q6apm-spf-ready.patch"
 fi
@@ -560,6 +569,11 @@ if [[ $profile == phosh ]]; then
             "$(sha256sum -- "$project/patches/salami-voice-tx-logging.patch" | cut -d ' ' -f 1)" \
             "$(sha256sum -- "$work/rootfs/usr/lib/salami/voice-audio" | cut -d ' ' -f 1)" \
             >> "$work/delivery/SOURCES.txt"
+        if [[ $voice_session == 1 ]]; then
+            printf 'voice-session-patch-sha256=%s\n' \
+                "$(sha256sum -- "$project/patches/salami-voice-session.patch" | cut -d ' ' -f 1)" \
+                >> "$work/delivery/SOURCES.txt"
+        fi
     else
         printf 'audioreach-topology=%s\n' "$audio_commit" >> "$work/delivery/SOURCES.txt"
         printf 'q6apm-spf-ready-patch-sha256=%s\n' \

@@ -1,5 +1,6 @@
 #!/usr/bin/python3
-"""Open the voice path only for an answered, explicitly selected outgoing call."""
+"""Route audio for an active ModemManager call."""
+import argparse
 from pathlib import Path
 import re
 import signal
@@ -22,19 +23,25 @@ def log(message):
 
 
 class Observer:
-    def __init__(self, bus, audio='/usr/lib/salami/voice-audio', number_file='/run/salami-voice-ram/dial-number'):
+    def __init__(self, bus, audio='/usr/lib/salami/voice-audio',
+                 number_file='/run/salami-voice-ram/dial-number', *, all_calls=False, launch=None):
         self.bus = bus
         self.audio = audio
         self.number_file = Path(number_file)
+        self.all_calls = all_calls
+        self.launch = launch
         self.selected = None
         self.last = None
         self.child = None
+        refresh = self.refresh if all_calls else None
         self.ids = [
-            bus.signal_subscribe(MM, VOICE, 'CallAdded', None, None, 0, self.added),
-            bus.signal_subscribe(MM, VOICE, 'CallDeleted', None, None, 0, self.removed),
-            bus.signal_subscribe(MM, PROPERTIES, 'PropertiesChanged', None, CALL, 0, self.properties),
-            bus.signal_subscribe(MM, CALL, 'StateChanged', None, None, 0, self.changed),
+            bus.signal_subscribe(MM, VOICE, 'CallAdded', None, None, 0, refresh or self.added),
+            bus.signal_subscribe(MM, VOICE, 'CallDeleted', None, None, 0, refresh or self.removed),
+            bus.signal_subscribe(MM, PROPERTIES, 'PropertiesChanged', None, CALL, 0, refresh or self.properties),
+            bus.signal_subscribe(MM, CALL, 'StateChanged', None, None, 0, refresh or self.changed),
         ]
+        if all_calls:
+            self.ids.append(bus.signal_subscribe(MM, PROPERTIES, 'PropertiesChanged', None, VOICE, 0, self.refresh))
 
     def inspect_call(self, owner, path):
         if self.selected is not None or not re.fullmatch(ROOT + r'/Call/[0-9]+', path):
@@ -82,7 +89,7 @@ class Observer:
         if self.child is not None:
             if self.child.poll() is None:
                 self.child.terminate()
-            self.child.wait(timeout=10)
+            self.child.wait(timeout=20)
             self.child = None
 
     def added(self, bus, owner, obj, iface, member, args):
@@ -117,15 +124,58 @@ class Observer:
         if new and new != old:
             self.scan_modems(new)
 
-    def scan_modems(self, owner):
+    def modem_calls(self, owner):
         try:
             objects, = self.bus.call_sync(owner, ROOT, OBJECTS, 'GetManagedObjects', None, None,
                                           Gio.DBusCallFlags.NO_AUTO_START, 2000).unpack()
         except GLib.Error:
-            return
+            return ()
+        paths = {}
         for interfaces in objects.values():
             for path in interfaces.get(VOICE, {}).get('Calls', []):
+                if re.fullmatch(ROOT + r'/Call/[0-9]+', path):
+                    paths[path] = None
+        return tuple(paths)
+
+    def scan_modems(self, owner):
+        paths = self.modem_calls(owner)
+        if self.all_calls:
+            self.route_active_call(owner, paths)
+        else:
+            for path in paths:
                 self.inspect_call(owner, path)
+
+    def refresh(self, bus, owner, obj, iface, member, args):
+        if member == 'PropertiesChanged':
+            interface, changed, invalidated = args.unpack()
+            prop = 'Calls' if interface == VOICE else 'State'
+            if prop not in changed and prop not in invalidated:
+                return
+        self.scan_modems(owner)
+
+    def route_active_call(self, owner, paths):
+        active = []
+        for path in paths:
+            try:
+                value, = self.bus.call_sync(owner, path, PROPERTIES, 'Get', GLib.Variant('(ss)', (CALL, 'State')),
+                                            None, Gio.DBusCallFlags.NO_AUTO_START, 2000).unpack()
+            except GLib.Error:
+                # A hangup can remove the call between the two reads.
+                continue
+            if value == 4:
+                active.append(path)
+
+        selected = (owner, active[0]) if len(active) == 1 else None
+        if selected == self.selected:
+            return
+        self.stop_audio()
+        self.selected = selected
+        if selected is not None:
+            log('routing active call')
+            if self.launch is not None:
+                self.child = self.launch(*selected)
+            else:
+                self.child = subprocess.Popen([self.audio, '--active-call', selected[1], '--until-hangup'])
 
     def start(self):
         self.ids.append(self.bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus',
@@ -144,13 +194,18 @@ class Observer:
         self.stop_audio()
 
 
-def main():
+def main(*, launch=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--all-calls', action='store_true',
+                        help='Route any single active cellular call. By default, follow the selected outgoing trial.')
+    args = parser.parse_args()
     loop = GLib.MainLoop()
-    observer = Observer(Gio.bus_get_sync(Gio.BusType.SYSTEM))
+    observer = Observer(Gio.bus_get_sync(Gio.BusType.SYSTEM), all_calls=args.all_calls, launch=launch)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
+    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, loop.quit)
     try:
         observer.start()
-        log('listening for a call from the dialer')
+        log('listening for active cellular calls' if args.all_calls else 'listening for a call from the dialer')
         loop.run()
     finally:
         observer.close()

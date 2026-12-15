@@ -1,0 +1,149 @@
+diff --git a/sound/soc/qcom/qdsp6/audioreach.c b/sound/soc/qcom/qdsp6/audioreach.c
+index 824aca3..e601bb3 100644
+--- a/sound/soc/qcom/qdsp6/audioreach.c
++++ b/sound/soc/qcom/qdsp6/audioreach.c
+@@ -2256,7 +2256,7 @@ static int audioreach_send_vcpm_param(struct q6apm_graph *graph, uint32_t pid,
+ 	void *p;
+ 
+ 	struct gpr_pkt *pkt __free(kfree) =
+-		audioreach_alloc_apm_cmd_pkt(APM_MODULE_PARAM_DATA_SIZE + size,
++		audioreach_alloc_apm_cmd_pkt(ALIGN(APM_MODULE_PARAM_DATA_SIZE + size, 8),
+ 					     APM_CMD_SET_CFG, 0);
+ 	if (IS_ERR(pkt))
+ 		return PTR_ERR(pkt);
+@@ -2286,7 +2286,9 @@ int audioreach_send_voice_config(struct q6apm_graph *graph, int dir,
+ 				 uint32_t lb_delay_ms)
+ {
+ 	struct audioreach_voice_roles r;
+-	bool send_lb_delay;
++	struct q6apm *apm = graph->apm;
++	struct q6apm_vcal *vc = &apm->vcal;
++	bool paired, send_lb_delay;
+ 	int ret;
+ 
+ 	ret = audioreach_collect_voice_roles(graph->info, &r);
+@@ -2301,6 +2303,27 @@ int audioreach_send_voice_config(struct q6apm_graph *graph, int dir,
+ 			return -EINVAL;
+ 	}
+ 
++	/*
++	 * Session parameters address VCPM, independent of the front-end
++	 * port. Match PAL: after both opens and TX calibration, send VSID
++	 * and TX channel count once, before the first graph starts. Keep
++	 * the role checks above even on the second prepare.
++	 */
++	guard(mutex)(&apm->voice_lock);
++	guard(mutex)(&vc->lock);
++	paired = apm->voice_tx_channels && apm->voice_open_count == 2;
++	if (paired) {
++		if (vsid != apm->voice_vsid || !vc->graph ||
++		    vc->ntables != Q6APM_VCAL_MAX_TABLES)
++			return -EIO;
++		if (dir == SNDRV_PCM_STREAM_CAPTURE &&
++		    (vc->graph != graph || tx_channels != apm->voice_tx_channels))
++			return -EINVAL;
++		if (apm->voice_configured)
++			return 0;
++		tx_channels = apm->voice_tx_channels;
++	}
++
+ 	send_lb_delay = lb_delay_ms &&
+ 			(vsid == VOICE_VSID_LB_SUB1 || vsid == VOICE_VSID_LB_SUB2);
+ 
+@@ -2313,7 +2336,7 @@ int audioreach_send_voice_config(struct q6apm_graph *graph, int dir,
+ 			return ret;
+ 	}
+ 
+-	if (dir == SNDRV_PCM_STREAM_CAPTURE && tx_channels) {
++	if ((paired || dir == SNDRV_PCM_STREAM_CAPTURE) && tx_channels) {
+ 		struct vcpm_tx_ch_info ci = {
+ 			.vsid = vsid,
+ 			.num_channels = tx_channels,
+@@ -2339,6 +2362,13 @@ int audioreach_send_voice_config(struct q6apm_graph *graph, int dir,
+ 			return ret;
+ 	}
+ 
++	if (paired) {
++		apm->voice_configured = true;
++		dev_info(graph->dev, "VCPM session accepted before %s prepare, TX %u ch, %u tables\n",
++			 dir == SNDRV_PCM_STREAM_PLAYBACK ? "RX" : "TX",
++			 tx_channels, vc->ntables);
++	}
++
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(audioreach_send_voice_config);
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+index c9436ce..b97c1fa 100644
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -997,6 +997,7 @@ void q6apm_voice_release(struct device *dev)
+ 	mutex_lock(&apm->voice_lock);
+ 	if (!WARN_ON(apm->voice_open_count == 0))
+ 		apm->voice_open_count--;
++	apm->voice_configured = false;
+ 	mutex_unlock(&apm->voice_lock);
+ }
+ EXPORT_SYMBOL_GPL(q6apm_voice_release);
+@@ -1186,7 +1187,48 @@ static int q6apm_voice_vsid_put(struct snd_kcontrol *kcontrol,
+ 	return ret;
+ }
+ 
++/*
++ * snd_pcm_hw_params() prepares each PCM in turn. Let the caller declare
++ * the intended capture format before opening either voice graph so RX
++ * prepare can already describe the microphone path to the vocoder.
++ */
++static const char * const q6apm_voice_tx_texts[] = { "Late", "One", "Two" };
++
++static SOC_ENUM_SINGLE_EXT_DECL(q6apm_voice_tx_enum, q6apm_voice_tx_texts);
++
++static int q6apm_voice_tx_get(struct snd_kcontrol *kcontrol,
++			      struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct q6apm *apm = dev_get_drvdata(c->dev);
++
++	guard(mutex)(&apm->voice_lock);
++	ucontrol->value.enumerated.item[0] = apm->voice_tx_channels;
++	return 0;
++}
++
++static int q6apm_voice_tx_put(struct snd_kcontrol *kcontrol,
++			      struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct q6apm *apm = dev_get_drvdata(c->dev);
++	unsigned int idx = ucontrol->value.enumerated.item[0];
++
++	if (idx >= ARRAY_SIZE(q6apm_voice_tx_texts))
++		return -EINVAL;
++
++	guard(mutex)(&apm->voice_lock);
++	if (apm->voice_open_count)
++		return -EBUSY;
++	if (apm->voice_tx_channels == idx)
++		return 0;
++	apm->voice_tx_channels = idx;
++	return 1;
++}
++
+ static const struct snd_kcontrol_new q6apm_controls[] = {
++	SOC_ENUM_EXT("Voice TX Channels", q6apm_voice_tx_enum,
++		     q6apm_voice_tx_get, q6apm_voice_tx_put),
+ 	SOC_ENUM_EXT("Voice VSID", q6apm_voice_vsid_enum,
+ 		     q6apm_voice_vsid_get, q6apm_voice_vsid_put),
+ };
+diff --git a/sound/soc/qcom/qdsp6/q6apm.h b/sound/soc/qcom/qdsp6/q6apm.h
+index c9926af..7a2b2b9 100644
+--- a/sound/soc/qcom/qdsp6/q6apm.h
++++ b/sound/soc/qcom/qdsp6/q6apm.h
+@@ -117,6 +117,8 @@ struct q6apm {
+ 	unsigned int voice_open_count;
+ 	uint32_t voice_vsid_idx;
+ 	uint32_t voice_vsid;
++	unsigned int voice_tx_channels; /* 0: configure each direction separately */
++	bool voice_configured; /* both graphs open and VCPM session accepted */
+ 
+ 	/* VCPM per-subgraph persistent calibration (q6apm-vcpm-cal.c) */
+ 	struct q6apm_vcal vcal;

@@ -1,0 +1,341 @@
+diff --git a/sound/soc/qcom/qdsp6/q6apm.h b/sound/soc/qcom/qdsp6/q6apm.h
+--- a/sound/soc/qcom/qdsp6/q6apm.h
++++ b/sound/soc/qcom/qdsp6/q6apm.h
+@@ -180,6 +180,11 @@
+ 
+ typedef void (*q6apm_cb) (uint32_t opcode, uint32_t token,
+ 			  void *payload, void *priv);
++/* This ID is absent from the installed Salami topology. */
++#define SALAMI_TEST_GRAPH	3
++#define SALAMI_TEST_NAME	"Salami TX Test Playback"
++#define SALAMI_TEST_SHMEM	0x458e
++
+ struct q6apm_graph {
+ 	void *priv;
+ 	q6apm_cb cb;
+diff --git a/sound/soc/qcom/qdsp6/topology.c b/sound/soc/qcom/qdsp6/topology.c
+--- a/sound/soc/qcom/qdsp6/topology.c
++++ b/sound/soc/qcom/qdsp6/topology.c
+@@ -1214,7 +1214,15 @@
+ 				struct snd_soc_tplg_link_config *cfg)
+ {
+ 	link->nonatomic = true;
+-	link->dynamic = true;
++	/* A software-only source inside the DSP. No DPCM backend or amp. */
++	if (link->id == SALAMI_TEST_GRAPH) {
++		if (!link->name || strcmp(link->name, SALAMI_TEST_NAME) ||
++		    !link->playback_only || link->capture_only)
++			return -EINVAL;
++		link->dynamic = false;
++	} else {
++		link->dynamic = true;
++	}
+ 	link->platforms->name = NULL;
+ 	link->platforms->of_node = of_get_compatible_child(component->dev->of_node,
+ 							   "qcom,q6apm-dais");
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -770,7 +770,8 @@
+ 		token = hdr->token & APM_WRITE_TOKEN_MASK;
+ 
+ 		done = data->payload;
+-		if (!graph->rx_data.buf) {
++		if (!graph->rx_data.buf || token >= graph->rx_data.num_periods ||
++		    data->payload_size < offsetofend(struct data_cmd_rsp_wr_sh_mem_ep_data_buffer_done_v2, status)) {
+ 			mutex_unlock(&graph->lock);
+ 			break;
+ 		}
+@@ -1082,9 +1083,13 @@
+ {
+ 	struct audioreach_graph *ar_graph = graph->ar_graph;
+ 
++	/* Drain any test playback callbacks before freeing the PCM context. */
++	if (graph->id == SALAMI_TEST_GRAPH)
++		gpr_free_port_sync(graph->port);
+ 	graph->ar_graph = NULL;
+ 	kref_put(&ar_graph->refcount, q6apm_put_audioreach_graph);
+-	gpr_free_port(graph->port);
++	if (graph->id != SALAMI_TEST_GRAPH)
++		gpr_free_port(graph->port);
+ 	kfree(graph);
+ 
+ 	return 0;
+diff --git a/sound/soc/qcom/qdsp6/q6apm-dai.c b/sound/soc/qcom/qdsp6/q6apm-dai.c
+--- a/sound/soc/qcom/qdsp6/q6apm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: GPL-2.0
+ // Copyright (c) 2021, Linaro Limited
+ 
++#include <linux/capability.h>
++#include <linux/sched/signal.h>
+ #include <linux/init.h>
+ #include <linux/err.h>
+ #include <linux/module.h>
+@@ -84,11 +86,68 @@
+ 	/* hostless voice graph */
+ 	bool voice;
+ 	uint32_t vsid;
++	bool tx_test;
++	bool test_failed;
++	u64 test_epoch;
++	unsigned int test_periods;
++	atomic_t test_done;
+ };
+ 
+ struct q6apm_dai_data {
+ 	long long sid;
++	struct mutex test_lock;
++	struct pid *voice_owner[2];
++	u64 voice_epoch;
++	unsigned int voice_open;
++	bool test_used;
+ };
++
++/* Tie the diagnostic PCM to the two running Voice1 PCMs of a single
++ * thread. An old descriptor cannot feed a later call, even under PID reuse.
++ */
++static void salami_voice_running(struct q6apm_dai_data *d,
++				 struct q6apm_dai_rtd *prtd, bool start)
++{
++	int dir = prtd->substream->stream;
++
++	if (!prtd->voice || prtd->vsid != VOICE_VSID_SUB1)
++		return;
++
++	guard(mutex)(&d->test_lock);
++	put_pid(d->voice_owner[dir]);
++	d->voice_owner[dir] = start ? get_pid(prtd->substream->pid) : NULL;
++	d->voice_epoch++;
++}
++
++static void salami_voice_opened(struct q6apm_dai_data *d, int dir, bool opened)
++{
++	guard(mutex)(&d->test_lock);
++	if (opened)
++		d->voice_open |= BIT(dir);
++	else
++		d->voice_open &= ~BIT(dir);
++	if (!d->voice_open)
++		d->test_used = false;
++}
++
++static int salami_test_check(struct q6apm_dai_data *d, struct q6apm_dai_rtd *prtd,
++			     bool opening)
++{
++	guard(mutex)(&d->test_lock);
++	if (d->voice_open != 3 || !capable(CAP_SYS_ADMIN) ||
++	    d->voice_owner[0] != task_pid(current) ||
++	    d->voice_owner[1] != task_pid(current))
++		return -EPERM;
++	if (opening) {
++		if (d->test_used)
++			return -EBUSY;
++		d->test_used = true;
++		prtd->test_epoch = d->voice_epoch;
++	} else if (prtd->test_epoch != d->voice_epoch || READ_ONCE(prtd->test_failed)) {
++		return -EPIPE;
++	}
++	return 0;
++}
+ 
+ static const struct snd_pcm_hardware q6apm_dai_hardware_capture = {
+ 	.info =                 (SNDRV_PCM_INFO_MMAP | SNDRV_PCM_INFO_BLOCK_TRANSFER |
+@@ -171,6 +230,14 @@
+ 		prtd->state = Q6APM_STREAM_STOPPED;
+ 		break;
+ 	case APM_CLIENT_EVENT_DATA_WRITE_DONE:
++		if (prtd->tx_test) {
++			struct data_cmd_rsp_wr_sh_mem_ep_data_buffer_done_v2 *done = payload;
++
++			if (done->status)
++				WRITE_ONCE(prtd->test_failed, true);
++			else
++				atomic_inc(&prtd->test_done);
++		}
+ 		snd_pcm_period_elapsed(substream);
+ 
+ 		break;
+@@ -261,6 +328,11 @@
+ 		return -EINVAL;
+ 	}
+ 
++	if (prtd->tx_test) {
++		ret = salami_test_check(pdata, prtd, false);
++		if (ret || prtd->state)
++			return ret ?: -EBUSY;
++	}
+ 	cfg.direction = substream->stream;
+ 	cfg.sample_rate = runtime->rate;
+ 	cfg.num_channels = runtime->channels;
+@@ -406,12 +478,23 @@
+ 
+ 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+ 		avail_periods = (runtime->control->appl_ptr - prtd->queue_ptr)/runtime->period_size;
++		if (prtd->tx_test) {
++			ret = salami_test_check(snd_soc_component_get_drvdata(component), prtd, false);
++			if (ret)
++				return ret;
++			/* One bounded test, at most two seconds of 10 ms periods. */
++			if (avail_periods < 0 || avail_periods > 8 ||
++			    prtd->test_periods + avail_periods > 200)
++				return -EPIPE;
++		}
+ 		for (i = 0; i < avail_periods; i++) {
+ 			ret = q6apm_write_async(prtd->graph, prtd->pcm_count, 0, 0, NO_TIMESTAMP);
+ 			if (ret < 0) {
+ 				dev_err(component->dev, "Error queuing playback buffer %d\n", ret);
+ 				return ret;
+ 			}
++			if (prtd->tx_test)
++				prtd->test_periods++;
+ 			prtd->queue_ptr += runtime->period_size;
+ 		}
+ 	}
+@@ -430,15 +513,17 @@
+ 	case SNDRV_PCM_TRIGGER_START:
+ 	case SNDRV_PCM_TRIGGER_RESUME:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
++		salami_voice_running(snd_soc_component_get_drvdata(component), prtd, true);
+ 		break;
+ 	case SNDRV_PCM_TRIGGER_STOP:
+ 		/* TODO support be handled via SoftPause Module */
+ 		prtd->state = Q6APM_STREAM_STOPPED;
+ 		prtd->queue_ptr = 0;
+ 		prtd->last_pos_index = 0;
+-		break;
++		fallthrough;
+ 	case SNDRV_PCM_TRIGGER_SUSPEND:
+ 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
++		salami_voice_running(snd_soc_component_get_drvdata(component), prtd, false);
+ 		break;
+ 	default:
+ 		ret = -EINVAL;
+@@ -473,6 +558,26 @@
+ 
+ 	spin_lock_init(&prtd->lock);
+ 	prtd->substream = substream;
++	if (graph_id == SALAMI_TEST_GRAPH) {
++		struct q6apm *apm = dev_get_drvdata(dev->parent);
++
++		if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK ||
++		    strcmp(soc_prtd->dai_link->name, SALAMI_TEST_NAME)) {
++			ret = -EINVAL;
++			goto err;
++		}
++		guard(mutex)(&apm->voice_lock);
++		if (!apm->voice_configured || apm->voice_vsid != VOICE_VSID_SUB1 ||
++		    apm->voice_open_count != 2) {
++			ret = -ENOTCONN;
++			goto err;
++		}
++		ret = salami_test_check(pdata, prtd, true);
++		if (ret)
++			goto err;
++		prtd->tx_test = true;
++		atomic_set(&prtd->test_done, 0);
++	}
+ 	prtd->graph = q6apm_graph_open(dev, event_handler, prtd, graph_id, substream->stream);
+ 	if (IS_ERR(prtd->graph)) {
+ 		dev_err(dev, "%s: Could not allocate memory\n", __func__);
+@@ -480,6 +585,16 @@
+ 		goto err;
+ 	}
+ 
++	if (prtd->tx_test) {
++		struct audioreach_graph_cmd_result *opened = &prtd->graph->ar_graph->open_result;
++
++		if (!opened->seen || opened->rc || opened->status ||
++		    prtd->graph->shm_iid != SALAMI_TEST_SHMEM ||
++		    !prtd->graph->info->mem_map_handle) {
++			ret = -EIO;
++			goto err_close;
++		}
++	}
+ 	prtd->voice = q6apm_is_voice_graph(prtd->graph, substream->stream);
+ 	if (prtd->voice) {
+ 		/*
+@@ -489,6 +604,7 @@
+ 		ret = q6apm_voice_acquire(dev, &prtd->vsid);
+ 		if (ret)
+ 			goto err_close;
++		salami_voice_opened(pdata, substream->stream, true);
+ 		runtime->hw = q6apm_dai_hardware_voice;
+ 		runtime->private_data = prtd;
+ 		/*
+@@ -509,6 +625,15 @@
+ 	else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+ 		runtime->hw = q6apm_dai_hardware_capture;
+ 
++	if (prtd->tx_test) {
++		runtime->hw = q6apm_dai_hardware_voice;
++		runtime->hw.channels_min = 2;
++		runtime->hw.info |= SNDRV_PCM_INFO_NO_REWINDS | SNDRV_PCM_INFO_SYNC_APPLPTR;
++		runtime->hw.periods_min = 8;
++		runtime->hw.periods_max = 8;
++		runtime->hw.buffer_bytes_max = 8 * VOICE_PERIOD_BYTES;
++	}
++
+ 	/* Ensure that buffer size is a multiple of period size */
+ 	ret = snd_pcm_hw_constraint_integer(runtime, SNDRV_PCM_HW_PARAM_PERIODS);
+ 	if (ret < 0) {
+@@ -568,6 +693,7 @@
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 	struct q6apm_dai_rtd *prtd = runtime->private_data;
+ 
++	salami_voice_running(snd_soc_component_get_drvdata(component), prtd, false);
+ 	q6apm_graph_slot_close(prtd->graph, substream->stream);
+ 
+ 	if (prtd->state) {
+@@ -581,15 +707,32 @@
+ 		/* stopped, port still live, graph not yet closed */
+ 		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+ 			q6apm_voice_cal_deregister(prtd->graph);
++		salami_voice_opened(snd_soc_component_get_drvdata(component),
++				    substream->stream, false);
+ 		q6apm_voice_release(component->dev);
+ 	}
+ 
++	if (prtd->tx_test && !prtd->state)
++		q6apm_free_fragments(prtd->graph, substream->stream);
+ 	q6apm_graph_close(prtd->graph);
++	if (prtd->tx_test)
++		dev_info(component->dev, "TX test queued %u completed %d failed %d\n",
++			 prtd->test_periods, atomic_read(&prtd->test_done), prtd->test_failed);
+ 	prtd->graph = NULL;
+ 	kfree(prtd);
+ 	runtime->private_data = NULL;
+ 
+ 	return 0;
++}
++
++/* ALSA drains only when the whole ring is available. A write-done
++ * event returns a complete period, including its last frame.
++ */
++static snd_pcm_uframes_t salami_test_position(unsigned int completed,
++					     unsigned int periods,
++					     snd_pcm_uframes_t period_size)
++{
++	return completed % periods * period_size;
+ }
+ 
+ static snd_pcm_uframes_t q6apm_dai_pointer(struct snd_soc_component *component,
+@@ -621,6 +764,9 @@
+ 		ptr = bytes_to_frames(runtime, index);
+ 		return ptr;
+ 	}
++	if (prtd->tx_test)
++		return salami_test_position(atomic_read(&prtd->test_done),
++					    runtime->periods, runtime->period_size);
+ 	ptr = q6apm_get_hw_pointer(prtd->graph, substream->stream) * runtime->period_size;
+ 	if (ptr)
+ 		return ptr - 1;
+@@ -1162,6 +1308,7 @@
+ 	if (!pdata)
+ 		return -ENOMEM;
+ 
++	mutex_init(&pdata->test_lock);
+ 	rc = of_parse_phandle_with_fixed_args(node, "iommus", 1, 0, &args);
+ 	if (rc < 0)
+ 		pdata->sid = -1;
