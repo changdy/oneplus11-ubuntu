@@ -68,7 +68,7 @@ KBUILD_BUILD_HOST=$(cat "$base/build-host")
 export KBUILD_BUILD_HOST
 printf '%s\n' 'init/utsversion-tmp.h: private KBUILD_BUILD_VERSION :=' \
     'init/utsversion-tmp.h: private KBUILD_BUILD_TIMESTAMP :=' > "$out/weak.mk"
-MAKEFILES="$out/weak.mk" make -s -C "$src" O="$obj" LOCALVERSION= -j"${JOBS:-6}" Image qcom/sm8550-oneplus-salami.dtb
+MAKEFILES="$out/weak.mk" make -s -C "$src" O="$obj" LOCALVERSION= -j"${JOBS:-6}" Image
 gzip -dc "$obj/usr/initramfs_inc_data" | cmp - "$cpio"
 cmp "$guard/guard-trial/kernel.config" "$obj/.config"
 cmp "$out/salami.dtb" "$obj/arch/arm64/boot/dts/qcom/sm8550-oneplus-salami.dtb"

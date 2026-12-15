@@ -1,10 +1,13 @@
 --- a/tools/build-kernel.sh
 +++ b/tools/build-kernel.sh
-@@ -28,8 +28,12 @@
+@@ -28,8 +28,15 @@
      -e CONFIG_INITRAMFS_COMPRESSION_GZIP
  
  make -C "$k" O="$b" ARCH=arm64 CROSS_COMPILE="$cc_prefix" LOCALVERSION= olddefconfig
-+set -- Image qcom/sm8550-oneplus-salami.dtb
++# With a built-in tree, Image already triggers dtbs in a separate submake.
++grep -Fxq CONFIG_GENERIC_BUILTIN_DTB=y "$b/.config"
++grep -Fxq 'CONFIG_BUILTIN_DTB_NAME="qcom/sm8550-oneplus-salami"' "$b/.config"
++set -- Image
 +if [ "${SALAMI_BOOT_ONLY:-0}" != 1 ]; then
 +    set -- "$@" modules
 +fi
@@ -14,7 +17,7 @@
  # Never append in place to kbuild's Image; incremental rebuilds would append the DTB twice.
  cat "$b/arch/arm64/boot/Image" "$b/arch/arm64/boot/dts/qcom/sm8550-oneplus-salami.dtb" > "$b/Image-dtb"
  
-@@ -36,3 +40,3 @@
+@@ -36,3 +43,3 @@
  rm -rf "$o"
  mkdir -p "$o"
 -sh "$here/tools/package-kernel.sh" "$k" "$b" "$o" 1

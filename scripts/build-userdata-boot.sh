@@ -88,7 +88,7 @@ awk -v init="$project/scripts/initramfs/ufs-trial-init.sh" -v id="$scratch/build
 cp -a --reflink=auto "$obj" "$scratch/obj"
 export CROSS_COMPILE=aarch64-linux-gnu-
 make -C "$work/kernel" O="$scratch/obj" ARCH=arm64 LOCALVERSION= \
-    CONFIG_INITRAMFS_SOURCE="$scratch/userdata.cpio" -j"$(nproc)" Image qcom/sm8550-oneplus-salami.dtb
+    CONFIG_INITRAMFS_SOURCE="$scratch/userdata.cpio" -j"$(nproc)" Image
 grep -Fq "$scratch/userdata.cpio" "$scratch/obj/usr/.initramfs_inc_data.cmd"
 cmp "$obj/Module.symvers" "$scratch/obj/Module.symvers"
 cmp "$obj/arch/arm64/boot/dts/qcom/sm8550-oneplus-salami.dtb" \

@@ -21,12 +21,12 @@ for path in "$base" "$guard" "$usb" "$voice" "$archive"; do [[ $out != "$path"* 
 cd "$repo"
 export LC_ALL=C TZ=Asia/Shanghai PYTHONDONTWRITEBYTECODE=1 SOURCE_DATE_EPOCH=1797292800
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
-(cd "$usb"; echo '2bcfa9a2112e3ce3968c728c4274ba802f7248376a836e61d31d7821cc548e18  SHA256SUMS' | sha256sum -c -)
+(cd "$usb"; echo 'dad1a116f95d19e3ae10fd4b0dcf0a38554cbfc24a881834fea0ff0bdd9a6835  SHA256SUMS' | sha256sum -c -)
 (cd "$voice"
  sha256sum --strict --quiet -c SHA256SUMS
  echo '2d76a3813e222250539be010031684c68205fe34abeef8af27cd16c0a23aa9b7  format/salami-voice-format.ko' | sha256sum -c -)
 sha256sum --strict --quiet -c "$voice/inputs.sha256"
-(cd "$guard"; echo '9ebffdbf5fd594a18e8b261e1f72cdf7c6bde33abeda3935b7979f042923a3ba  SHA256SUMS' | sha256sum -c -
+(cd "$guard"; echo '150bb71216ae0cf533a55db1f98c6703f35b08fb3425773e3fbca38ea89d844c  SHA256SUMS' | sha256sum -c -
  sha256sum --strict -c - <<'SUMS'
 8d6fac990f2d73766fd60f74fcd506ed9783f8c1752ed61fe19a8e07263ec48a  tools/package-kernel.sh
 37d84b3d162e0bc62e36c1f4e1c63c85ea0caa9f29be023eb2f8efe006ad948c  tools/mkbootimg/mkbootimg.py
@@ -83,7 +83,10 @@ KBUILD_BUILD_HOST=$(cat "$base/build-host")
 export KBUILD_BUILD_HOST
 printf '%s\n' 'init/utsversion-tmp.h: private KBUILD_BUILD_VERSION :=' \
     'init/utsversion-tmp.h: private KBUILD_BUILD_TIMESTAMP :=' > "$out/weak.mk"
-MAKEFILES="$out/weak.mk" make -s -C "$src" O="$obj" LOCALVERSION= -j"${JOBS:-6}" Image qcom/sm8550-oneplus-salami.dtb
+# Image already builds the embedded DTB. A second parallel DTB goal can
+# truncate the same preprocessed DTS while the first dtc is reading it.
+grep -Fxq CONFIG_GENERIC_BUILTIN_DTB=y "$obj/.config"
+MAKEFILES="$out/weak.mk" make -s -C "$src" O="$obj" LOCALVERSION= -j"${JOBS:-6}" Image
 gzip -dc "$obj/usr/initramfs_inc_data" | cmp - "$out/guard.cpio"
 cmp "$usb/guard-trial/kernel.config" "$obj/.config"
 for table in "$base/work/kernel-build/Module.symvers" "$voice/modules/Module.symvers"; do

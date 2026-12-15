@@ -57,7 +57,7 @@ unset KBUILD_BUILD_TIMESTAMP KBUILD_BUILD_VERSION
 obj=$work/kernel-build
 args=(-C "$work/kernel" O="$obj" ARCH=arm64 LOCALVERSION=)
 make "${args[@]}" olddefconfig
-make "${args[@]}" -j"${JOBS:-10}" Image qcom/sm8550-oneplus-salami.dtb modules
+make "${args[@]}" -j"${JOBS:-10}" Image modules
 cd "$obj"
 sha256sum -c - <<'SUMS'
 599ab78e39e4fd8c20a34825c9e546bc283f5c1f694f1bb9a2f508385eadfc64  .config

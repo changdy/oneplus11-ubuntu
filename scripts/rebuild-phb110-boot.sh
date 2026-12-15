@@ -158,7 +158,7 @@ printf '%s\n' 'init/utsversion-tmp.h: private KBUILD_BUILD_VERSION :=' \
     'init/utsversion-tmp.h: private KBUILD_BUILD_TIMESTAMP :=' > "$out/weak.mk"
 link_boot() {
     MAKEFILES="$out/weak.mk" make -C "$src" O="$obj" ARCH=arm64 LOCALVERSION= \
-        -j"${JOBS:-8}" Image qcom/sm8550-oneplus-salami.dtb
+        -j"${JOBS:-8}" Image
     gzip -dc "$obj/usr/initramfs_inc_data" | cmp - "$cpio"
     if [[ $1 == ssc-trial ]]; then
         # Only the new sleepstate entry may differ in the boot device tree.
