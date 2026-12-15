@@ -39,6 +39,10 @@ if grep -q '  patches/salami-voice-drift\.patch$' "$mods/inputs.sha256"; then
     [[ $version == *+vcpm1 || $version == *+vcpm1+txsrc3 ]]
     version=$version+drift1
 fi
+if grep -q '  patches/salami-voice-graph-guard\.patch$' "$mods/inputs.sha256"; then
+    # Keep the offline recovery modules distinct from the installed packages.
+    version=$version+recovery1
+fi
 release=7.3.5-salami-phosh-adsp-rpmh-trial
 dir=usr/lib/modules/$release/kernel/sound/soc/qcom/qdsp6
 top=usr/lib/firmware/qcom/sm8550

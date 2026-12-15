@@ -28,7 +28,7 @@ install -D -m 644 config/salami-voice-uplink.conf "$root/$unit"
 cat > "$root/DEBIAN/control" <<'EOF'
 Package: salami-voice-uplink
 Architecture: arm64
-Version: 1.0+phb110.20261215
+Version: 1.0+phb110.20261215+retry1
 Maintainer: Salami Ubuntu <salami@localhost>
 Depends: salami-voice (= 1.0+phb110.20261214), salami-voice-handoff (= 1.0+phb110.20261214), kmod, python3-gi
 Description: Match PHB110 cellular voice TX to the negotiated speech rate

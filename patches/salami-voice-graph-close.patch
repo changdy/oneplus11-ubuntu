@@ -1,0 +1,71 @@
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -1081,11 +1081,18 @@
+ {
+ 	struct audioreach_graph *ar_graph = graph->ar_graph;
+-
++	struct q6apm *apm = graph->apm;
++
++	/* As in the paired kernel, drain GPR before freeing the client
++	 * or its descriptors. Do not wait on the RX worker under graph_lock.
++	 */
++	gpr_free_port_sync(graph->port);
++	audioreach_graph_free_buf(graph);
+ 	graph->ar_graph = NULL;
++	mutex_lock(&apm->graph_lock);
+ 	kref_put(&ar_graph->refcount, q6apm_put_audioreach_graph);
+-	gpr_free_port(graph->port);
++	mutex_unlock(&apm->graph_lock);
+ 	kfree(graph);
+ 
+-	return 0;
++	return READ_ONCE(apm->topology_uncertain) ? -EUCLEAN : 0;
+ }
+ EXPORT_SYMBOL_GPL(q6apm_graph_close);
+--- a/sound/soc/qcom/qdsp6/q6apm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -500,6 +500,12 @@
+ 		 * halves are open.
+ 		 */
+-		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+-			q6apm_voice_cal_register(prtd->graph, pdata->sid);
++		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
++			ret = q6apm_voice_cal_register(prtd->graph, pdata->sid);
++			if (ret) {
++				q6apm_voice_release(dev);
++				runtime->private_data = NULL;
++				goto err_close;
++			}
++		}
+ 		return 0;
+ 	}
+@@ -568,13 +574,10 @@
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	int ret = 0, closed;
+ 
+ 	q6apm_graph_slot_close(prtd->graph, substream->stream);
+ 
+-	if (prtd->state) {
+-		/* only stop graph that is started */
+-		q6apm_graph_stop(prtd->graph);
+-		if (!prtd->voice)
+-			q6apm_free_fragments(prtd->graph, substream->stream);
+-	}
++	if (prtd->state)
++		ret = q6apm_graph_stop(prtd->graph);
+ 
+ 	if (prtd->voice) {
+@@ -585,10 +588,10 @@
+ 	}
+ 
+-	q6apm_graph_close(prtd->graph);
++	closed = q6apm_graph_close(prtd->graph);
+ 	prtd->graph = NULL;
+ 	kfree(prtd);
+ 	runtime->private_data = NULL;
+ 
+-	return 0;
++	return ret ?: closed;
+ }
+ 

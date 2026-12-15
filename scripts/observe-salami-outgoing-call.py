@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Route audio for an active ModemManager call."""
 import argparse
+import os
 from pathlib import Path
 import re
 import signal
@@ -16,6 +17,17 @@ VOICE = MM + '.Modem.Voice'
 PROPERTIES = 'org.freedesktop.DBus.Properties'
 OBJECTS = 'org.freedesktop.DBus.ObjectManager'
 STATES = ('unknown', 'dialing', 'ringing-out', 'ringing-in', 'active', 'held', 'waiting', 'terminated')
+RETRY_DELAYS = (1, 2)
+
+
+def routing_ready():
+    if not Path('/run/salami-voice-ready').is_file() or Path('/etc/salami-voice-disabled').exists():
+        return False
+    try:
+        inventory = Path('/proc/asound/pcm').read_text()
+    except OSError:
+        return False
+    return 'MultiMedia5 Playback' in inventory and 'MultiMedia6 Capture' in inventory
 
 
 def log(message):
@@ -33,6 +45,10 @@ class Observer:
         self.selected = None
         self.last = None
         self.child = None
+        self.watch_id = None
+        self.retry_at = None
+        self.retries = {}
+        self.blocked = set()
         refresh = self.refresh if all_calls else None
         self.ids = [
             bus.signal_subscribe(MM, VOICE, 'CallAdded', None, None, 0, refresh or self.added),
@@ -86,6 +102,7 @@ class Observer:
             self.selected = self.last = None
 
     def stop_audio(self):
+        self.retry_at = None
         if self.child is not None:
             if self.child.poll() is None:
                 self.child.terminate()
@@ -129,7 +146,7 @@ class Observer:
             objects, = self.bus.call_sync(owner, ROOT, OBJECTS, 'GetManagedObjects', None, None,
                                           Gio.DBusCallFlags.NO_AUTO_START, 2000).unpack()
         except GLib.Error:
-            return ()
+            return None
         paths = {}
         for interfaces in objects.values():
             for path in interfaces.get(VOICE, {}).get('Calls', []):
@@ -139,6 +156,8 @@ class Observer:
 
     def scan_modems(self, owner):
         paths = self.modem_calls(owner)
+        if paths is None:
+            return
         if self.all_calls:
             self.route_active_call(owner, paths)
         else:
@@ -153,42 +172,100 @@ class Observer:
                 return
         self.scan_modems(owner)
 
-    def route_active_call(self, owner, paths):
+    def active_call(self, owner, paths):
+        # Propagate read failures. An unreadable call might also be active.
         active = []
         for path in paths:
-            try:
-                value, = self.bus.call_sync(owner, path, PROPERTIES, 'Get', GLib.Variant('(ss)', (CALL, 'State')),
-                                            None, Gio.DBusCallFlags.NO_AUTO_START, 2000).unpack()
-            except GLib.Error:
-                # A hangup can remove the call between the two reads.
-                continue
+            value, = self.bus.call_sync(owner, path, PROPERTIES, 'Get', GLib.Variant('(ss)', (CALL, 'State')),
+                                        None, Gio.DBusCallFlags.NO_AUTO_START, 2000).unpack()
             if value == 4:
                 active.append(path)
 
-        selected = (owner, active[0]) if len(active) == 1 else None
+        return (owner, active[0]) if len(active) == 1 else None
+
+    def route_active_call(self, owner, paths):
+        self.reap_audio()
+        try:
+            selected = self.active_call(owner, paths)
+        except GLib.Error:
+            return
+        live = {(owner, path) for path in paths}
+        self.blocked.intersection_update(live)
+        self.retries = {key: count for key, count in self.retries.items() if key in live}
         if selected == self.selected:
             return
         self.stop_audio()
         self.selected = selected
-        if selected is not None:
-            log('routing active call')
-            if self.launch is not None:
-                self.child = self.launch(*selected)
-            else:
-                self.child = subprocess.Popen([self.audio, '--active-call', selected[1], '--until-hangup'])
+        if selected is not None and selected not in self.blocked:
+            self.start_audio()
 
-    def start(self):
-        self.ids.append(self.bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus',
-                            'NameOwnerChanged', '/org/freedesktop/DBus', MM, 0, self.owner_changed))
+    def start_audio(self):
+        log('routing active call')
+        try:
+            if self.launch is not None:
+                self.child = self.launch(*self.selected)
+            else:
+                self.child = subprocess.Popen([self.audio, '--active-call', self.selected[1], '--until-hangup'])
+        except (OSError, subprocess.SubprocessError):
+            self.blocked.add(self.selected)
+            log('unable to launch audio helper, skipping this call')
+
+    def reap_audio(self):
+        if self.child is None:
+            return
+        status = self.child.poll()
+        if status is None:
+            return
+        self.child = None
+        if status == 0:
+            return
+        count = self.retries.get(self.selected, 0)
+        if status == os.EX_TEMPFAIL and count < len(RETRY_DELAYS):
+            self.retry_at = time.monotonic() + RETRY_DELAYS[count]
+            self.retries[self.selected] = count + 1
+            log('mixer lock busy, waiting before another attempt')
+        else:
+            self.blocked.add(self.selected)
+            log(f'audio helper exited ({status}), no retry for this call')
+
+    def watch_audio(self):
+        self.reap_audio()
+        if self.retry_at is None or time.monotonic() < self.retry_at:
+            return True
+        self.retry_at = None
+        owner = self.current_owner()
+        if owner is None or owner != self.selected[0] or not routing_ready():
+            return True
+        paths = self.modem_calls(owner)
+        try:
+            if paths and self.active_call(owner, paths) == self.selected and self.current_owner() == owner:
+                self.start_audio()
+        except GLib.Error:
+            pass
+        return True
+
+    def current_owner(self):
         try:
             reply = self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
                                        'GetNameOwner', GLib.Variant('(s)', (MM,)), None, 0, 1500)
             owner, = reply.unpack()
         except GLib.Error:
             return
-        self.scan_modems(owner)
+        return owner
+
+    def start(self):
+        self.ids.append(self.bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus',
+                            'NameOwnerChanged', '/org/freedesktop/DBus', MM, 0, self.owner_changed))
+        if self.all_calls:
+            self.watch_id = GLib.timeout_add(500, self.watch_audio)
+        owner = self.current_owner()
+        if owner:
+            self.scan_modems(owner)
 
     def close(self):
+        if self.watch_id is not None:
+            GLib.source_remove(self.watch_id)
+            self.watch_id = None
         for subscription in self.ids:
             self.bus.signal_unsubscribe(subscription)
         self.stop_audio()

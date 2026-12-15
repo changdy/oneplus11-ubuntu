@@ -120,11 +120,42 @@ def install_loop(root, arm, obj):
     (root / "usr/lib/ld-linux-aarch64.so.1").chmod(0o755)
 
 
-def test(base, repaired, deb, arm, out, handoff=None, trial=None):
+UNPAIRED = """#!/bin/sh
+export PATH=/bin
+/bin/busybox --install -s /bin
+trap 'echo UFS-QEMU FAIL; /bin/busybox poweroff -f' EXIT
+set -eu
+cd /
+lib=/usr/lib/salami/voice
+sha256sum -c "$lib/files.sha256" >/dev/null
+grep -v '  sys/kernel/notes$' "$lib/stock.sha256" >/run/stock-files
+sha256sum -c /run/stock-files >/dev/null
+grep '  sys/kernel/notes$' "$lib/stock.sha256" >/run/expected-notes
+sha256sum -c /etc/actual-notes
+if sha256sum -c /run/expected-notes; then exit 1; fi
+for opt in --check ''; do
+    if sh -x "$lib/prepare" $opt 2>/run/trace; then exit 1; fi
+    test "$(grep '^+ ' /run/trace | tail -n 1)" = "+ sha256sum -c $lib/stock.sha256"
+    test ! -e /var/lib/salami-voice/pending
+    test ! -e /run/salami-voice-ready
+    sha256sum -c /run/stock-files >/dev/null
+done
+echo PHB110-VOICE-UNPAIRED
+trap - EXIT
+poweroff -f
+"""
+
+
+def test(base, repaired, deb, arm, out, handoff=None, trial=None, *, unpaired=False):
     out.mkdir(mode=0o700)
-    payload = (repaired / "repaired/Image").read_bytes()
-    v.need(v.digest(payload) == "ed492a99184bba1303630941f76e8c025a6671a3562b73b14ecba22bbb6f756e",
-           "wrong kernel")
+    if unpaired:
+        v.run("sha256sum", "--quiet", "--strict", "-c", "SHA256SUMS", cwd=repaired)
+        payload = (repaired / "guard-trial/Image").read_bytes()
+        notes = v.digest((repaired / "kernel.notes").read_bytes())
+    else:
+        payload = (repaired / "repaired/Image").read_bytes()
+        v.need(v.digest(payload) == "ed492a99184bba1303630941f76e8c025a6671a3562b73b14ecba22bbb6f756e",
+               "wrong kernel")
     obj = base / "work/kernel-build"
     dtb = (obj / "arch/arm64/boot/dts/qcom/sm8550-oneplus-salami.dtb").read_bytes()
     v.need(payload.endswith(dtb), "unexpected device tree")
@@ -193,7 +224,10 @@ def test(base, repaired, deb, arm, out, handoff=None, trial=None):
             cases = ("ONCE", *cases)
         top = "usr/lib/firmware/qcom/sm8550/salamisnd-tplg.bin"
         shutil.copyfile(arm / top, root / top)
-        (root / "sbin/init").write_text(GUEST)
+        if unpaired:
+            (root / "etc/actual-notes").write_text(f"{notes}  sys/kernel/notes\n")
+            cases = ("UNPAIRED",)
+        (root / "sbin/init").write_text(UNPAIRED if unpaired else GUEST)
         (root / "sbin/init").chmod(0o755)
         fs = scratch / "root.ext4"
         with fs.open("xb") as f:
@@ -203,6 +237,12 @@ def test(base, repaired, deb, arm, out, handoff=None, trial=None):
         images = v.overlays(scratch, "voice", disks)
         for case in cases:
             serial = v.boot(kernel, images, out, case, 100)
+            if unpaired:
+                v.need("PHB110-VOICE-UNPAIRED" in serial and "Oops:" not in serial
+                       and "WARNING: CPU" not in serial, "unpaired voice package was not rejected as expected")
+                v.verify_maps(images, out, case, positive=True)
+                print("PASS: unpaired kernel refused before any voice mounts or pending marker", flush=True)
+                continue
             v.need("PHB110-VOICE-" + case in serial and "PHB110-VOICE-MODULES-OK" in serial
                    and "Oops:" not in serial and "WARNING: CPU" not in serial, "voice check failed")
             if uplink:
@@ -225,7 +265,9 @@ def test(base, repaired, deb, arm, out, handoff=None, trial=None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (6, 8):
-        raise SystemExit("Usage: test-phb110-voice-boot.py BASE REPAIRED_BUILD DEB ARM64_ROOT NEW_DIR "
+    unpaired = sys.argv[1:2] == ["--reject-unpaired"]
+    args = sys.argv[2:] if unpaired else sys.argv[1:]
+    if len(args) not in ((5,) if unpaired else (5, 7)):
+        raise SystemExit("Usage: test-phb110-voice-boot.py [--reject-unpaired] BASE BUILD DEB ARM64_ROOT NEW_DIR "
                          "[INSTALLED_HANDOFF_DEB TRIAL_TAR_GZ]")
-    test(*(Path(p).resolve() for p in sys.argv[1:]))
+    test(*(Path(p).resolve() for p in args), unpaired=unpaired)

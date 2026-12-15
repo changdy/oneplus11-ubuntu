@@ -1,0 +1,199 @@
+--- a/sound/soc/qcom/qdsp6/q6apm-vcpm-cal.c
++++ b/sound/soc/qcom/qdsp6/q6apm-vcpm-cal.c
+@@ -551,6 +551,47 @@
+ 
+ /* ------------------------------------------------------------------- arms */
+ 
++/* Called with graph_lock and vcal.lock held. Once the DSP ownership of a
++ * buffer is uncertain, keep all remaining coherent mappings intact and
++ * refuse another session on this APM. Do not retain a PCM graph pointer.
++ */
++static int vcal_release_tables(struct q6apm_graph *graph)
++{
++	struct q6apm *apm = graph->apm;
++	struct q6apm_vcal *vc = &apm->vcal;
++	int i;
++
++	vc->graph = NULL;
++	vc->ntables = 0;
++	vc->in_flight = false;
++	if (READ_ONCE(apm->topology_uncertain))
++		return -EUCLEAN;
++
++	for (i = Q6APM_VCAL_MAX_TABLES - 1; i >= 0; --i) {
++		struct q6apm_vcal_table *t = &vc->tbl[i];
++
++		if (t->registered) {
++			if (vcal_send(graph, t, APM_CMD_DEREGISTER_CFG))
++				goto unknown;
++			t->registered = false;
++			t->deregistered = true;
++		}
++		if (t->mapped) {
++			if (q6apm_unmap_cal_region(apm, i, t->mem_map_handle))
++				goto unknown;
++			t->mapped = false;
++		}
++		if (t->allocated)
++			vcal_free(graph->dev, t);
++	}
++	return 0;
++
++unknown:
++	WRITE_ONCE(apm->topology_uncertain, true);
++	dev_err(graph->dev, "vcpm-cal: cleanup unconfirmed, keeping DSP buffers\n");
++	return -EUCLEAN;
++}
++
+ /**
+  * q6apm_voice_cal_register() - register the arm's tables for a TX voice graph
+  * @graph: the live TX voice graph, already opened
+@@ -564,8 +605,8 @@
+  * the graph continues unaffected: a preflight refusal is a recorded outcome,
+  * not an error the session has to survive.
+  *
+- * Returns 0 whether or not tables were registered; only a partial arm that
+- * could not be unwound is fatal.
++ * Preflight refusals can leave calibration disabled. An existing owner or
++ * uncertain DSP state must prevent a new session.
+  */
+ int q6apm_voice_cal_register(struct q6apm_graph *graph, long long sid)
+ {
+@@ -576,16 +617,14 @@
+ 	unsigned int i;
+ 	int ret, records;
+ 
++	guard(mutex)(&apm->graph_lock);
++	guard(mutex)(&apm->voice_lock);
+ 	guard(mutex)(&vc->lock);
+ 
+-	if (vc->ntables) {
+-		dev_err(dev, "vcpm-cal: tables are still registered from an earlier session; registering nothing\n");
+-		return 0;
+-	}
+-	if (vc->in_flight) {
+-		dev_err(dev, "vcpm-cal: a registration is already in flight; registering nothing\n");
+-		return 0;
+-	}
++	if (READ_ONCE(apm->topology_uncertain))
++		return -EUCLEAN;
++	if (vc->ntables || vc->in_flight)
++		return -EBUSY;
+ 	vc->ntables = 0;
+ 
+ 	if (apm->voice_open_count < 2) {
+@@ -628,15 +667,20 @@
+ 		if (ret) {
+ 			dev_err(dev, "vcpm-cal: %s: shared-memory map failed %d\n",
+ 				t->fw->name, ret);
+-			vcal_free(dev, t);
++			if (ret == -ETIMEDOUT || ret == -ENODEV)
++				WRITE_ONCE(apm->topology_uncertain, true);
+ 			goto unwind;
+ 		}
+ 		t->mapped = true;
+ 		dev_dbg(dev, "vcpm-cal: %s: mapped, handle %#x\n",
+ 			 t->fw->name, t->mem_map_handle);
+ 
+-		if (vcal_send(graph, t, APM_CMD_REGISTER_CFG))
++		ret = vcal_send(graph, t, APM_CMD_REGISTER_CFG);
++		if (ret) {
++			if (ret == -ETIMEDOUT || (t->send_called && !t->response_seen))
++				WRITE_ONCE(apm->topology_uncertain, true);
+ 			goto unwind;
++		}
+ 		t->registered = true;
+ 		vc->ntables = i + 1;
+ 		dev_dbg(dev, "vcpm-cal: %s: REGISTERED for subgraph %#x\n",
+@@ -647,46 +691,7 @@
+ 	return 0;
+ 
+ unwind:
+-	/*
+-	 * Never continue with an accidental partial arm: drop what is already
+-	 * registered while both graphs are still unstarted, then release
+-	 * everything this attempt owns.
+-	 */
+-	dev_err(dev, "vcpm-cal: registration incomplete - unwinding %u registered table(s); this call's uplink will be silent\n",
+-		vc->ntables);
+-	while (vc->ntables) {
+-		struct q6apm_vcal_table *t = &vc->tbl[--vc->ntables];
+-
+-		if (t->registered) {
+-			if (vcal_send(graph, t, APM_CMD_DEREGISTER_CFG)) {
+-				dev_err(dev, "vcpm-cal: %s: deregistration failed; its mapping is deliberately leaked for this boot and cleanup is invalid\n",
+-					t->fw->name);
+-				t->mapped = false;
+-				t->virt = NULL;
+-				t->allocated = false;
+-				continue;
+-			}
+-			t->registered = false;
+-			t->deregistered = true;
+-		}
+-		if (t->mapped) {
+-			q6apm_unmap_cal_region(apm, vc->ntables, t->mem_map_handle);
+-			t->mapped = false;
+-		}
+-		vcal_free(dev, t);
+-	}
+-	for (i = 0; i < Q6APM_VCAL_MAX_TABLES; i++) {
+-		struct q6apm_vcal_table *t = &vc->tbl[i];
+-
+-		if (t->mapped) {
+-			q6apm_unmap_cal_region(apm, i, t->mem_map_handle);
+-			t->mapped = false;
+-		}
+-		vcal_free(dev, t);
+-	}
+-	vc->ntables = 0;
+-	vc->in_flight = false;
+-	return 0;
++	return vcal_release_tables(graph);
+ }
+ EXPORT_SYMBOL_GPL(q6apm_voice_cal_register);
+ 
+@@ -703,39 +708,17 @@
+ void q6apm_voice_cal_deregister(struct q6apm_graph *graph)
+ {
+ 	struct q6apm *apm = graph->apm;
+-	struct device *dev = graph->dev;
+ 	struct q6apm_vcal *vc = &apm->vcal;
+ 
++	guard(mutex)(&apm->graph_lock);
+ 	guard(mutex)(&vc->lock);
+-
+ 	if (!vc->ntables)
+ 		return;
+ 	if (vc->graph != graph) {
+-		dev_err(dev, "vcpm-cal: teardown on a graph that did not register; leaving the tables alone\n");
++		dev_err(graph->dev, "vcpm-cal: refusing teardown by another graph\n");
+ 		return;
+ 	}
+-
+-	while (vc->ntables) {
+-		struct q6apm_vcal_table *t = &vc->tbl[--vc->ntables];
+-
+-		if (!t->registered)
+-			continue;
+-		if (vcal_send(graph, t, APM_CMD_DEREGISTER_CFG)) {
+-			dev_err(dev, "vcpm-cal: %s: deregistration failed - the mapping is not reused or freed this boot, cleanup is INVALID, power-cycle before another arm\n",
+-				t->fw->name);
+-			t->mapped = false;
+-			t->virt = NULL;
+-			t->allocated = false;
+-			continue;
+-		}
+-		t->registered = false;
+-		t->deregistered = true;
+-		dev_dbg(dev, "vcpm-cal: %s: DEREGISTERED for subgraph %#x\n",
+-			 t->fw->name, t->sg_id);
+-		q6apm_unmap_cal_region(apm, vc->ntables, t->mem_map_handle);
+-		t->mapped = false;
+-		vcal_free(dev, t);
+-	}
+-	vc->graph = NULL;
++	/* A failed release is surfaced by graph_close via topology_uncertain. */
++	vcal_release_tables(graph);
+ }
+ EXPORT_SYMBOL_GPL(q6apm_voice_cal_deregister);

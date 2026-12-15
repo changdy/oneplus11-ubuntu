@@ -34,6 +34,17 @@ case ${SALAMI_VOICE_TX_DRIFT:-0} in
         patches+=(salami-voice-drift) ;;
     *) echo 'Set SALAMI_VOICE_TX_DRIFT to 0, 1 or with-txsrc3.' >&2; exit 2 ;;
 esac
+case ${SALAMI_VOICE_RECOVERY_TRIAL:-0} in
+    0) ;;
+    1)
+        patches+=(salami-voice-graph-guard salami-voice-cal-guard)
+        if [[ ${SALAMI_VOICE_UPLINK_TEST:-0} == 1 ]]; then
+            patches+=(salami-voice-graph-close-tx)
+        else
+            patches+=(salami-voice-graph-close)
+        fi ;;
+    *) echo 'Set SALAMI_VOICE_RECOVERY_TRIAL to 0 or 1.' >&2; exit 2 ;;
+esac
 work=/opt/salami-build/phosh-hardened-mdss-icc-modclk-20261210/work
 for path in "$base" "$boot" "$out" "$repo"; do
     [[ $path != "$work"* && $path != *[,:]* ]]

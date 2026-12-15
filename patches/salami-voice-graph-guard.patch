@@ -1,0 +1,224 @@
+--- a/sound/soc/qcom/qdsp6/q6apm.h
++++ b/sound/soc/qcom/qdsp6/q6apm.h
+@@ -132,4 +132,10 @@
+ 	struct mutex slot_lock;
+ 	struct list_head slot_list;
++
++	/* Serialize publication, last put and graph transitions. An unknown
++	 * DSP state survives all PCM closes for this APM instance.
++	 */
++	struct mutex graph_lock;
++	bool topology_uncertain;
+ };
+ 
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -99,12 +99,17 @@
+ 	int id;
+ 
++	guard(mutex)(&apm->graph_lock);
++	if (READ_ONCE(apm->topology_uncertain))
++		return ERR_PTR(-EUCLEAN);
++
+ 	mutex_lock(&apm->lock);
+ 	graph = idr_find(&apm->graph_idr, graph_id);
++	if (graph && !kref_get_unless_zero(&graph->refcount)) {
++		mutex_unlock(&apm->lock);
++		return ERR_PTR(-EBUSY);
++	}
+ 	mutex_unlock(&apm->lock);
+-
+-	if (graph) {
+-		kref_get(&graph->refcount);
++	if (graph)
+ 		return graph;
+-	}
+ 
+ 	info = idr_find(&apm->graph_info_idr, graph_id);
+@@ -149,4 +154,5 @@
+ 		dev_err(apm->dev, "Unable to allocate graph id (%d)\n", graph_id);
+ 		kfree(graph->graph);
++		kfree(be);
+ 		kfree(graph);
+ 		mutex_unlock(&apm->lock);
+@@ -186,4 +192,21 @@
+ 	}
+ 
++	if (graph->open_result.rc) {
++		int rc = graph->open_result.rc;
++
++		/* A merged open has only one DSP response. Invalidate both
++		 * IDs before any other opener can take either reference.
++		 */
++		WRITE_ONCE(apm->topology_uncertain, true);
++		mutex_lock(&apm->lock);
++		idr_remove(&apm->graph_idr, graph_id);
++		if (be)
++			idr_remove(&apm->graph_idr, be->id);
++		mutex_unlock(&apm->lock);
++		kfree(graph->graph);
++		kfree(be);
++		kfree(graph);
++		return ERR_PTR(rc);
++	}
+ 	return graph;
+ }
+@@ -226,5 +249,8 @@
+ 	apm = graph->apm;
+ 
+-	audioreach_graph_mgmt_cmd(graph, APM_CMD_GRAPH_CLOSE);
++	/* All final puts, including adopted backends, hold graph_lock. */
++	if (!READ_ONCE(apm->topology_uncertain) &&
++	    audioreach_graph_mgmt_cmd(graph, APM_CMD_GRAPH_CLOSE))
++		WRITE_ONCE(apm->topology_uncertain, true);
+ 
+ 	mutex_lock(&apm->lock);
+@@ -434,5 +460,6 @@
+ 
+ 	ret = q6apm_send_cmd_sync(apm, pkt, APM_CMD_SHARED_MEM_UNMAP_REGIONS);
+-	apm->vcal.tbl[slot].mem_map_handle = 0;
++	if (!ret)
++		apm->vcal.tbl[slot].mem_map_handle = 0;
+ 	return ret;
+ }
+@@ -1073,5 +1100,7 @@
+ 	kfree(graph);
+ put_ar_graph:
++	mutex_lock(&apm->graph_lock);
+ 	kref_put(&ar_graph->refcount, q6apm_put_audioreach_graph);
++	mutex_unlock(&apm->graph_lock);
+ 	return ERR_PTR(ret);
+ }
+@@ -1093,5 +1122,13 @@
+ int q6apm_graph_prepare(struct q6apm_graph *graph)
+ {
+-	return audioreach_graph_mgmt_cmd(graph->ar_graph, APM_CMD_GRAPH_PREPARE);
++	int ret;
++
++	guard(mutex)(&graph->apm->graph_lock);
++	if (READ_ONCE(graph->apm->topology_uncertain))
++		return -EUCLEAN;
++	ret = audioreach_graph_mgmt_cmd(graph->ar_graph, APM_CMD_GRAPH_PREPARE);
++	if (ret == -ETIMEDOUT)
++		WRITE_ONCE(graph->apm->topology_uncertain, true);
++	return ret;
+ }
+ EXPORT_SYMBOL_GPL(q6apm_graph_prepare);
+@@ -1102,6 +1139,11 @@
+ 	int ret;
+ 
++	guard(mutex)(&graph->apm->graph_lock);
++	if (READ_ONCE(graph->apm->topology_uncertain))
++		return -EUCLEAN;
+ 	if (ar_graph->start_count == 0) {
+ 		ret = audioreach_graph_mgmt_cmd(ar_graph, APM_CMD_GRAPH_START);
++		if (ret == -ETIMEDOUT)
++			WRITE_ONCE(graph->apm->topology_uncertain, true);
+ 		if (ret)
+ 			return ret;
+@@ -1117,12 +1159,21 @@
+ {
+ 	struct audioreach_graph *ar_graph = graph->ar_graph;
+-
+-	if (ar_graph->start_count == 0)
++	int ret;
++
++	guard(mutex)(&graph->apm->graph_lock);
++	if (READ_ONCE(graph->apm->topology_uncertain))
++		return -EUCLEAN;
++	if (!ar_graph->start_count)
+ 		return 0;
+-
+-	if (--ar_graph->start_count > 0)
++	if (ar_graph->start_count > 1) {
++		ar_graph->start_count--;
+ 		return 0;
+-
+-	return audioreach_graph_mgmt_cmd(ar_graph, APM_CMD_GRAPH_STOP);
++	}
++	ret = audioreach_graph_mgmt_cmd(ar_graph, APM_CMD_GRAPH_STOP);
++	if (ret)
++		WRITE_ONCE(graph->apm->topology_uncertain, true);
++	else
++		ar_graph->start_count = 0;
++	return ret;
+ }
+ EXPORT_SYMBOL_GPL(q6apm_graph_stop);
+@@ -1238,4 +1289,7 @@
+ 	int ret = 0;
+ 
++	guard(mutex)(&apm->graph_lock);
++	if (READ_ONCE(apm->topology_uncertain))
++		return -EUCLEAN;
+ 	mutex_lock(&apm->slot_lock);
+ 	if (on == slot->on)
+@@ -1421,4 +1475,5 @@
+ 
+ 	mutex_init(&apm->lock);
++	mutex_init(&apm->graph_lock);
+ 	mutex_init(&apm->voice_lock);
+ 	mutex_init(&apm->slot_lock);
+@@ -1511,5 +1566,6 @@
+ 				unsigned int slot = !!(hdr->token & APM_MMAP_TOKEN_CAL_SLOT);
+ 
+-				apm->vcal.tbl[slot].mem_map_handle = 0;
++				if (!result->status)
++					apm->vcal.tbl[slot].mem_map_handle = 0;
+ 				apm->result.opcode = result->opcode;
+ 				apm->result.status = result->status;
+--- a/sound/soc/qcom/qdsp6/q6apm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -264,4 +264,6 @@
+ 	cfg.direction = substream->stream;
+ 	cfg.sample_rate = runtime->rate;
++	if (READ_ONCE(prtd->graph->apm->topology_uncertain))
++		return -EUCLEAN;
+ 	cfg.num_channels = runtime->channels;
+ 	cfg.bit_width = prtd->bits_per_sample;
+@@ -272,5 +274,7 @@
+ 		if (prtd->state) {
+ 			/* re-prepare: stop, nothing else to tear down */
+-			q6apm_graph_stop(prtd->graph);
++			ret = q6apm_graph_stop(prtd->graph);
++			if (ret)
++				return ret;
+ 			prtd->state = Q6APM_STREAM_IDLE;
+ 		}
+@@ -316,8 +320,11 @@
+ 
+ 	if (prtd->state) {
+-		/* clear the previous setup if any  */
+-		q6apm_graph_stop(prtd->graph);
+-		q6apm_free_fragments(prtd->graph, substream->stream);
+-	}
++		ret = q6apm_graph_stop(prtd->graph);
++		if (ret)
++			return ret;
++		prtd->state = Q6APM_STREAM_IDLE;
++	}
++	/* A failed prepare may already own descriptors with different sizes. */
++	q6apm_free_fragments(prtd->graph, substream->stream);
+ 
+ 	prtd->last_pos_index = 0;
+--- a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
++++ b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+@@ -196,5 +196,7 @@
+ 
+ 	if (dai_data->graph[dai->id]) {
+-		q6apm_graph_close(dai_data->graph[dai->id]);
++		rc = q6apm_graph_close(dai_data->graph[dai->id]);
++		if (rc)
++			dev_err(dai->dev, "APM graph cleanup incomplete (%d)\n", rc);
+ 		dai_data->graph[dai->id] = NULL;
+ 	}
+@@ -235,7 +237,8 @@
+ 
+ 	if (dai_data->is_port_started[dai->id]) {
+-		q6apm_graph_stop(dai_data->graph[dai->id]);
++		rc = q6apm_graph_stop(dai_data->graph[dai->id]);
++		if (rc)
++			return rc;
+ 		dai_data->is_port_started[dai->id] = false;
+-
+ 	}
+ 

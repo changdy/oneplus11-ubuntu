@@ -1,0 +1,80 @@
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -1086,15 +1086,18 @@
+ {
+ 	struct audioreach_graph *ar_graph = graph->ar_graph;
+-
+-	/* Drain any test playback callbacks before freeing the PCM context. */
+-	if (graph->id == SALAMI_TEST_GRAPH)
+-		gpr_free_port_sync(graph->port);
++	struct q6apm *apm = graph->apm;
++
++	/* As in the paired kernel, drain GPR before freeing the client
++	 * or its descriptors. Do not wait on the RX worker under graph_lock.
++	 */
++	gpr_free_port_sync(graph->port);
++	audioreach_graph_free_buf(graph);
+ 	graph->ar_graph = NULL;
++	mutex_lock(&apm->graph_lock);
+ 	kref_put(&ar_graph->refcount, q6apm_put_audioreach_graph);
+-	if (graph->id != SALAMI_TEST_GRAPH)
+-		gpr_free_port(graph->port);
++	mutex_unlock(&apm->graph_lock);
+ 	kfree(graph);
+ 
+-	return 0;
++	return READ_ONCE(apm->topology_uncertain) ? -EUCLEAN : 0;
+ }
+ EXPORT_SYMBOL_GPL(q6apm_graph_close);
+--- a/sound/soc/qcom/qdsp6/q6apm-dai.c
++++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -616,6 +616,13 @@
+ 		 * halves are open.
+ 		 */
+-		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+-			q6apm_voice_cal_register(prtd->graph, pdata->sid);
++		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
++			ret = q6apm_voice_cal_register(prtd->graph, pdata->sid);
++			if (ret) {
++				salami_voice_opened(pdata, substream->stream, false);
++				q6apm_voice_release(dev);
++				runtime->private_data = NULL;
++				goto err_close;
++			}
++		}
+ 		return 0;
+ 	}
+@@ -693,14 +700,11 @@
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	int ret = 0, closed;
+ 
+ 	salami_voice_running(snd_soc_component_get_drvdata(component), prtd, false);
+ 	q6apm_graph_slot_close(prtd->graph, substream->stream);
+ 
+-	if (prtd->state) {
+-		/* only stop graph that is started */
+-		q6apm_graph_stop(prtd->graph);
+-		if (!prtd->voice)
+-			q6apm_free_fragments(prtd->graph, substream->stream);
+-	}
++	if (prtd->state)
++		ret = q6apm_graph_stop(prtd->graph);
+ 
+ 	if (prtd->voice) {
+@@ -713,7 +717,5 @@
+ 	}
+ 
+-	if (prtd->tx_test && !prtd->state)
+-		q6apm_free_fragments(prtd->graph, substream->stream);
+-	q6apm_graph_close(prtd->graph);
++	closed = q6apm_graph_close(prtd->graph);
+ 	if (prtd->tx_test)
+ 		dev_info(component->dev, "TX test queued %u completed %d failed %d\n",
+@@ -723,5 +725,5 @@
+ 	runtime->private_data = NULL;
+ 
+-	return 0;
++	return ret ?: closed;
+ }
+ 

@@ -315,11 +315,14 @@ def wait_for_speaker(card, modem, call):
 
 
 @contextmanager
-def lock_audio():
+def lock_audio(*, retry_busy=False):
     with Path('/run/salami-voice-audio.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
+            # Only this failure is known to precede all mixer and DSP changes.
+            if retry_busy:
+                raise SystemExit(os.EX_TEMPFAIL) from error
             raise RuntimeError('Another voice audio helper already owns the mixer') from error
         yield
 
@@ -395,7 +398,8 @@ def main(*, test_source=None, before_tx_prepare=None, on_active=None):
     if call is not None and call_state(modem, call) != expected:
         raise RuntimeError('The call ended before audio setup could start')
     output = args.output or ('speaker' if call is not None else None)
-    with lock_audio(), tempfile.TemporaryDirectory(prefix='salami-voice-audio-', dir='/run') as temp:
+    automatic = args.active_call is not None and args.until_hangup and not args.downlink_only
+    with lock_audio(retry_busy=automatic), tempfile.TemporaryDirectory(prefix='salami-voice-audio-', dir='/run') as temp:
         if args.ringing_call:
             # The test controller must leave HiFi idle before the answer.
             # Do not pause an active ringtone or start a graph with no RX link.
