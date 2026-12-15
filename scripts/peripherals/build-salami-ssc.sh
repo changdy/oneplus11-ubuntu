@@ -64,11 +64,28 @@ grep -qx 'file=config=/vendor/etc/sensors/config' fixture/legacy/sensors/sns_reg
 
 # Compile a separate listener with a single, private generic channel.
 patch --batch --fuzz=0 -p1 < "$repo/patches/hexagonrpc-salami-direct.patch"
-"${cc[@]}" -std=gnu17 -pthread -Ihexagonrpcd "${daemon_sources[@]}" \
+direct_cc=("${cc[@]}" -std=gnu17 -Ihexagonrpcd -I"$repo/scripts/peripherals")
+"${direct_cc[@]}" -pthread "${daemon_sources[@]}" \
     "$repo/scripts/peripherals/salami-ssc-direct.c" -o "$out/bin/salami-ssc-direct"
 "${cc[@]}" -std=gnu17 -Ihexagonrpcd -ffunction-sections -fdata-sections -Wl,--gc-sections \
     "$repo/scripts/probes/test-salami-ssc-direct.c" -o test_salami_ssc_direct
 qemu-aarch64-static ./test_salami_ssc_direct
+
+# Test actual reads through the same patched filesystem as the direct worker.
+"${direct_cc[@]}" -DTEST_SSC_READS "$repo/scripts/probes/test-salami-ssc-vfs.c" \
+    hexagonrpcd/{hexagonfs,hexagonfs_mapped,hexagonfs_plat_subtype_name,hexagonfs_virt_dir,rpcd_builder}.c \
+    -o test_salami_ssc_reads
+groups=fixture/live/sensors/persist/registry
+mkdir -p "$groups"
+for name in sns_reg_config sns_irq dae sns_cm default_sensors alsps_platform.config cct_rear_platform.config unknown; do
+    printf fixture > "$groups/$name"
+done
+SALAMI_SSC_SURVEY=1 qemu-aarch64-static ./test_salami_ssc_reads "$PWD/fixture/live" 2> reads.log
+for tag in vendor_config registry_index sns_irq dae sns_cm default_sensors alsps_platform.config cct_rear_platform.config; do
+    test "$(grep -Fc "SSC direct file_read $tag boottime=" reads.log)" = 1
+done
+test "$(wc -l < reads.log)" = 8
+echo 'First reads of eight allowlisted files verified'
 
 cd "$out"
 install -m 755 stage/usr/bin/ssccli bin/

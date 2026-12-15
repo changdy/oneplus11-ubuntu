@@ -36,6 +36,24 @@ int main(int argc, char **argv)
         assert(!memcmp(buf, cases[i].content, len));
         hexagonfs_close(fds, fd);
     }
+#ifdef TEST_SSC_READS
+    const char *groups[] = {"sns_reg_config", "sns_irq", "dae", "sns_cm", "default_sensors",
+                            "alsps_platform.config", "cct_rear_platform.config", "unknown"};
+    for (size_t i = 0; i < sizeof(groups) / sizeof(groups[0]); ++i) {
+        char name[160], buf[16];
+        for (int alias = 0; alias < 2; alias++) {
+            snprintf(name, sizeof(name), "%s/persist/sensors/registry/registry/%s",
+                     alias ? "" : "/mnt/vendor", groups[i]);
+            int fd = hexagonfs_openat(fds, root, root, name);
+            assert(fd >= 0 && fds[fd]->ssc_read_tag == (i == 7 ? 0 : i + 2));
+            assert(hexagonfs_read(fds, fd, 0, buf) == 0);
+            assert(hexagonfs_read(fds, fd, 2, buf) == 2);
+            assert(hexagonfs_read(fds, fd, sizeof(buf), buf) == 5);
+            assert(hexagonfs_read(fds, fd, sizeof(buf), buf) == 0);
+            assert(!hexagonfs_close(fds, fd));
+        }
+    }
+#endif
     hexagonfs_close(fds, root);
     puts("HexagonFS separate vendor and ODM paths and timestamps passed");
     return 0;

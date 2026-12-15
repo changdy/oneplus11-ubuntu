@@ -32,3 +32,25 @@
 +		goto err_close_dev;
 +
  	start_reverse_tunnel(fd, device_dir, dsp);
+--- a/hexagonrpcd/hexagonfs.h
++++ b/hexagonrpcd/hexagonfs.h
+@@ -68,0 +69 @@
++	unsigned ssc_read_tag;
+--- a/hexagonrpcd/hexagonfs.c
++++ b/hexagonrpcd/hexagonfs.c
+@@ -30,0 +31 @@
++#include "salami-ssc-reads.h"
+@@ -91,0 +93 @@
++			fd->ssc_read_tag = 0;
+@@ -182,0 +185,2 @@
++	if (ret >= 0)
++		fd->ssc_read_tag = ssc_read_tag(name);
+@@ -254 +258,4 @@
+-	return fd->ops->read(fd, size, ptr);
++	ssize_t result = fd->ops->read(fd, size, ptr);
++	if (result > 0)
++		ssc_first_read(fd->ssc_read_tag);
++	return result;
+@@ -362,0 +370,2 @@
++	if (ret >= 0)
++		fd->ssc_read_tag = ssc_read_tag(name);

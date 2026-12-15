@@ -132,6 +132,18 @@ class SurveyTest(unittest.TestCase):
             probe["boot_record"]("x" * 321)
             output.sendto.assert_not_called()
 
+    def test_only_first_known_file_time(self):
+        notes = []
+        survey = Survey(lambda *a, **kw: None, record=notes.append)
+        survey.direct([b"SSC direct file_read sns_irq boottime=22.010000000 s\n",
+                       b"SSC direct file_read sns_irq boottime=23.020000000 s\n",
+                       b"SSC direct file_read dae boottime=23.030000000 s\n",
+                       b"SSC direct file_read arbitrary boottime=22.010000000 s\n",
+                       b"SSC direct file_read vendor_config boottime=22.010000000 s extra\n"])
+        self.assertEqual(notes, ["file_read sns_irq boottime=22.010000000 s",
+                                 "file_read dae boottime=23.030000000 s"])
+        self.assertEqual(survey.summary(), 2)
+
 
 class LightTest(unittest.TestCase):
     def check(self, events, expected):

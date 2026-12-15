@@ -182,6 +182,12 @@ class Survey:
                 worker = re.fullmatch(rb"SSC direct worker boottime=([0-9]+\.[0-9]{9}) s\n", line)
                 if worker:
                     self.note("worker", f"worker boottime={worker[1].decode()} s")
+                read = re.fullmatch(
+                    rb"SSC direct file_read (vendor_config|registry_index|sns_irq|dae|sns_cm|"
+                    rb"default_sensors|alsps_platform\.config|cct_rear_platform\.config) "
+                    rb"boottime=([0-9]+\.[0-9]{9}) s\n", line)
+                if read:
+                    self.note(("read", read[1]), f"file_read {read[1].decode()} boottime={read[2].decode()} s")
                 selected = re.fullmatch(rb"SSC direct source (\w+)\n", line)
                 if selected:
                     self.source = selected[1].decode()
