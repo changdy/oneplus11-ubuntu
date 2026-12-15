@@ -18,6 +18,7 @@ source "$here/phosh-test-disk.sh"
 (cd "$build"; sha256sum --strict -c SHA256SUMS)
 phosh_test_root
 install -m 0644 "$dropin" "$units/81voltd.service.d/65-salami.conf"
+bash "$here/../stage-salami-ims-boot.sh" root
 install -m 0755 "$build/package/usr/sbin/ModemManager" root/usr/sbin/ModemManager
 sha256sum root/usr/sbin/ModemManager
 unlink "$units/ModemManager.service.wants/81voltd.service"
@@ -86,9 +87,13 @@ else
     sleep 3
     test "$(systemctl show "$v" -p ActiveState --value)" = activating
     echo connected >/run/test-registration
-    sleep 5
+    # The first connected launch also waits for the new data call to settle.
+    sleep 4
+    test "$(systemctl show "$v" -p ActiveState --value)" = activating
+    sleep 8
     systemctl is-active --quiet "$v"
-    echo "IMS_DELAY_PASS modem not present, connecting and unstable held until connected"
+    test -d /run/salami-ims-boot/checked
+    echo "IMS_DELAY_PASS modem not present, unstable, then connected and settled"
     systemctl stop "$m"
     test "$(systemctl show "$v" -p ActiveState --value)" = inactive
     echo registered >/run/test-registration

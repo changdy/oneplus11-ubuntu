@@ -54,6 +54,7 @@ install -D -m 644 "$project/config/salami-network-shutdown.conf" \
 install -D -m 644 "$project/config/salami-81voltd.conf" \
     "$root/etc/systemd/system/81voltd.service.d/65-salami.conf"
 install -D -m 755 "$project/scripts/check-salami-ims.py" "$root/usr/lib/salami/check-ims"
+bash "$project/scripts/stage-salami-ims-boot.sh" "$root"
 install -D -m 644 "$project/config/80-salami-charge-limit.rules" \
     "$root/usr/lib/udev/rules.d/80-salami-charge-limit.rules"
 # UPower 1.91 reads an exact single byte. Preserve an existing opt-out.

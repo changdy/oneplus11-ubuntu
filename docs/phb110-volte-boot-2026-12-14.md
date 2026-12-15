@@ -1,5 +1,7 @@
 # PHB110 正常重启后自动注册 VoLTE
 
+12 月 15 日，旧版与[USB 和通话整合版](usb-voice-2026-12-15.md#真机记录)各出现一次 `call-already-present` 后 IMS 未注册。两次均在通话空闲时单独重启 `81voltd` 后恢复。本页保留 14 日当次结果，后续处理见[开机时序调整与限定重试](phb110-ims-boot-2026-12-15.md)。
+
 12 月 14 日，国行一加 11 PHB110（项目 22811、COS15 831、已解锁 A 槽）在内置 Ubuntu 正常重启一次后自动注册了 IMS。系统构建为 `phb110-ubuntu-userdata-20261205T050700Z`，使用 [12 月 13 日的内置内核](boot-a-2026-12-13.md)、`81voltd 1.1.0-1` 和 [ModemManager 1.25.95-1ubuntu1+salami1](phb110-cellular-reconnect-2026-12-14.md)。下文使用北京时间。
 
 ## 修改前的对照

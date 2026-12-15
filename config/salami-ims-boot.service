@@ -1,0 +1,22 @@
+[Unit]
+Description=Check for a failed Salami IMS connection at boot
+After=ModemManager.service 81voltd.service
+ConditionPathExists=/var/lib/rmtfs/.salami-mobile-ready
+ConditionPathExists=!/run/salami-ims-boot/checked
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -IB /usr/lib/salami/ims-boot/recover.py
+RuntimeDirectory=salami-ims-boot
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+RuntimeMaxSec=180s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX AF_QIPCRTR
+CapabilityBoundingSet=
+UMask=0077

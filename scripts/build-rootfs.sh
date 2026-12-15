@@ -70,6 +70,10 @@ test "$(stat -c %s "$root/var/lib/upower/charging-threshold-status")" = 1
 test -s "$root/usr/share/libcamera/ipa/simple/uncalibrated.yaml"
 test -s "$root/usr/lib/aarch64-linux-gnu/spa-0.2/libcamera/libspa-libcamera.so"
 test -L "$root/etc/systemd/system/ModemManager.service.wants/81voltd.service"
+cmp "$project/config/salami-ims-boot.conf" "$root/etc/systemd/system/81voltd.service.d/70-salami-ims-boot.conf"
+cmp "$project/config/salami-ims-boot.service" "$root/etc/systemd/system/salami-ims-boot.service"
+cmp "$project/scripts/salami-ims-boot.py" "$root/usr/lib/salami/ims-boot/recover.py"
+cmp "$project/scripts/check-salami-ims.py" "$root/usr/lib/salami/ims-boot/check-ims"
 test ! -L "$root/etc/systemd/system/default.target.wants/81voltd.service"
 # Ubuntu's greetd and greetd-greeter PAM stacks both include the login policy.
 test -s "$root/etc/pam.d/login"
