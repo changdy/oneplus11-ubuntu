@@ -102,34 +102,23 @@ if [[ -n $radio_source ]]; then
     fi
     radio_source=$(realpath -e -- "$radio_source")
 fi
-keep_usb_awake=${SALAMI_PROBE_USB_KEEP_AWAKE:-0}
-if [[ $keep_usb_awake != 0 && $keep_usb_awake != 1 ]]; then
-    echo 'Set SALAMI_PROBE_USB_KEEP_AWAKE to 0 or 1.' >&2
-    exit 2
-fi
-if [[ $keep_usb_awake == 1 && ( $profile != probe || -z $adsp_source ) ]]; then
-    echo 'The USB runtime PM comparison requires the ADSP RAM probe.' >&2
-    exit 2
-fi
-ucsi_log=${SALAMI_PROBE_UCSI_LOG:-0}
-if [[ $ucsi_log != 0 && $ucsi_log != 1 ]]; then
-    echo 'Set SALAMI_PROBE_UCSI_LOG to 0 or 1.' >&2
-    exit 2
-fi
-if [[ $ucsi_log == 1 && ( $profile != probe || -z $adsp_source ) ]]; then
-    echo 'UCSI logging requires the ADSP RAM probe.' >&2
-    exit 2
-fi
-otg_vbus_log=${SALAMI_PROBE_OTG_VBUS_LOG:-0}
-if [[ $otg_vbus_log != 0 && $otg_vbus_log != 1 ]]; then
-    echo 'Set SALAMI_PROBE_OTG_VBUS_LOG to 0 or 1.' >&2
-    exit 2
-fi
-if [[ $otg_vbus_log == 1 ]]; then
-    if [[ $profile != probe || -z $adsp_source ]]; then
-        echo 'OTG VBUS logging requires the ADSP RAM probe.' >&2
-        exit 2
+probe_switch() {
+    local option=$1 description=$2
+    local value=${!option:-0}
+    if [[ $value != 0 && $value != 1 ]]; then
+        echo "Set $option to 0 or 1." >&2
+        return 2
     fi
+    if [[ $value == 1 && ( $profile != probe || -z $adsp_source ) ]]; then
+        echo "$description requires the ADSP RAM probe." >&2
+        return 2
+    fi
+    echo "$value"
+}
+keep_usb_awake=$(probe_switch SALAMI_PROBE_USB_KEEP_AWAKE 'The USB runtime PM comparison')
+ucsi_log=$(probe_switch SALAMI_PROBE_UCSI_LOG 'UCSI logging')
+otg_vbus_log=$(probe_switch SALAMI_PROBE_OTG_VBUS_LOG 'OTG VBUS logging')
+if [[ $otg_vbus_log == 1 ]]; then
     ucsi_log=1
 fi
 output=$(realpath -m -- "$2")
@@ -317,10 +306,7 @@ if [[ $otg_vbus_log == 1 ]]; then
     early_config+=(CONFIG_BATTERY_QCOM_BATTMGR=y)
 fi
 if [[ $profile == phosh || -n $adsp_source ]]; then
-    early_config+=(CONFIG_USB_UAS=y)
-fi
-if [[ $profile == phosh || -n $adsp_source ]]; then
-    early_config+=(CONFIG_EXT4_FS=y)
+    early_config+=(CONFIG_USB_UAS=y CONFIG_EXT4_FS=y)
 fi
 if [[ $profile == phosh ]]; then
     early_config+=(
@@ -538,40 +524,39 @@ else
 fi
 cp "$work/initramfs/build-id.txt" "$work/delivery/"
 cp "$work/kernel-package/kernel.config" "$work/delivery/"
-printf 'profile=%s\nreference=%s\nkernel-base=%s\nmkbootimg=%s\navb=%s\n' \
-    "$profile" "$reference_commit" "$kernel_commit" "$mkbootimg_commit" "$avb_commit" \
-    > "$work/delivery/SOURCES.txt"
-printf 'busybox-sha256=%s\n' "$(sha256sum -- "$busybox" | cut -d ' ' -f 1)" >> "$work/delivery/SOURCES.txt"
-for patch in usb-root salami-usb-gadget-retry "${phosh_usb_patches[@]}"; do
-    printf '%s-patch-sha256=%s\n' "$patch" \
-        "$(sha256sum -- "$project/patches/$patch.patch" | cut -d ' ' -f 1)" >> "$work/delivery/SOURCES.txt"
-done
-printf 'torch-enable-rollback-patch-sha256=%s\n' \
-    "$(sha256sum -- "$project/patches/salami-torch-enable-rollback.patch" | cut -d ' ' -f 1)" \
-    >> "$work/delivery/SOURCES.txt"
-if [[ $profile == phosh || $rpmh_trial == 1 ]]; then
-    printf 'sm8550-mdss-handoff-patch-sha256=%s\n' \
-        "$(sha256sum -- "$project/patches/sm8550-mdss-smmu-handoff.patch" | cut -d ' ' -f 1)" \
-        >> "$work/delivery/SOURCES.txt"
-    printf 'ipa-gsi-irq-lock-patch-sha256=%s\n' \
-        "$(sha256sum -- "$project/patches/salami-ipa-gsi-irq-lock.patch" | cut -d ' ' -f 1)" \
-        >> "$work/delivery/SOURCES.txt"
-fi
-if [[ $rpmh_trial == 1 ]]; then
-    {
-        printf 'rpmh-trial-patch-sha256=%s\n' \
-            "$(sha256sum -- "$project/patches/salami-rpmh-tcs.patch" | cut -d ' ' -f 1)"
-        printf 'rpmh-irq-drain-patch-sha256=%s\n' \
-            "$(sha256sum -- "$project/patches/salami-rpmh-irq-drain.patch" | cut -d ' ' -f 1)"
+source_digest() {
+    local checksum
+    checksum=$(sha256sum -- "$2")
+    printf '%s-sha256=%s\n' "$1" "${checksum%% *}"
+}
+
+# Some published manifest keys predate the current patch filenames.
+patch_digest() {
+    source_digest "${2:-$1}-patch" "$project/patches/$1.patch"
+}
+
+write_sources() {
+    printf 'profile=%s\nreference=%s\nkernel-base=%s\nmkbootimg=%s\navb=%s\n' \
+        "$profile" "$reference_commit" "$kernel_commit" "$mkbootimg_commit" "$avb_commit"
+    source_digest busybox "$busybox"
+    local patch file adsp_manifest_sha256
+    for patch in usb-root salami-usb-gadget-retry "${phosh_usb_patches[@]}"; do
+        patch_digest "$patch"
+    done
+    patch_digest salami-torch-enable-rollback torch-enable-rollback
+    if [[ $profile == phosh || $rpmh_trial == 1 ]]; then
+        patch_digest sm8550-mdss-smmu-handoff sm8550-mdss-handoff
+        patch_digest salami-ipa-gsi-irq-lock ipa-gsi-irq-lock
+    fi
+    if [[ $rpmh_trial == 1 ]]; then
+        patch_digest salami-rpmh-tcs rpmh-trial
+        patch_digest salami-rpmh-irq-drain rpmh-irq-drain
         for patch in "${rpmh_extra_patches[@]}"; do
-            printf '%s-patch-sha256=%s\n' "$patch" \
-                "$(sha256sum -- "$project/patches/$patch.patch" | cut -d ' ' -f 1)"
+            patch_digest "$patch"
         done
-    } >> "$work/delivery/SOURCES.txt"
-fi
-if [[ -n $adsp_source ]]; then
-    adsp_manifest_sha256=$(sha256sum -- "$work/delivery/ADSP-SHA256SUMS" | cut -d ' ' -f 1)
-    {
+    fi
+    if [[ -n $adsp_source ]]; then
+        adsp_manifest_sha256=$(sha256sum -- "$work/delivery/ADSP-SHA256SUMS" | cut -d ' ' -f 1)
         printf 'stock-adsp-manifest-sha256=%s\n' "$adsp_manifest_sha256"
         case "$adsp_manifest_sha256" in
             97e92fe1bc28926c19419061d0932aa71a5ea264e739b39c0618cbad45ec36ab)
@@ -581,53 +566,42 @@ if [[ -n $adsp_source ]]; then
                 printf 'stock-adsp=PHB110_16.0.5.1301(CN01)\n'
                 ;;
         esac
-    } >> "$work/delivery/SOURCES.txt"
-fi
-if [[ $profile == phosh ]]; then
-    printf 'phosh-torch-name-patch-sha256=%s\n' \
-        "$(sha256sum -- "$project/patches/phosh-torch-name.patch" | cut -d ' ' -f 1)" \
-        >> "$work/delivery/SOURCES.txt"
-    printf 'dsi-flip-retry-sha256=%s\n' \
-        "$(sha256sum -- "$work/rootfs/usr/lib/salami/dsi-flip-retry.so" | cut -d ' ' -f 1)" \
-        >> "$work/delivery/SOURCES.txt"
-    if [[ $voice_audio == 1 ]]; then
-        printf 'voice-firmware-reference=%s\nvoice-audioreach-source=%s\nvoice-audioreach-patch-sha256=%s\nvoice-tx-logging-patch-sha256=%s\nvoice-audio-helper-sha256=%s\n' \
-            "$voice_reference_commit" b212094b5676fc959d087a964b5a6807c01af6ff \
-            "$(sha256sum -- "$project/patches/salami-voice-audioreach.patch" | cut -d ' ' -f 1)" \
-            "$(sha256sum -- "$project/patches/salami-voice-tx-logging.patch" | cut -d ' ' -f 1)" \
-            "$(sha256sum -- "$work/rootfs/usr/lib/salami/voice-audio" | cut -d ' ' -f 1)" \
-            >> "$work/delivery/SOURCES.txt"
-        if [[ $voice_session == 1 ]]; then
-            printf 'voice-session-patch-sha256=%s\n' \
-                "$(sha256sum -- "$project/patches/salami-voice-session.patch" | cut -d ' ' -f 1)" \
-                >> "$work/delivery/SOURCES.txt"
+    fi
+    if [[ $profile == phosh ]]; then
+        patch_digest phosh-torch-name
+        source_digest dsi-flip-retry "$work/rootfs/usr/lib/salami/dsi-flip-retry.so"
+        if [[ $voice_audio == 1 ]]; then
+            printf 'voice-firmware-reference=%s\nvoice-audioreach-source=%s\n' \
+                "$voice_reference_commit" b212094b5676fc959d087a964b5a6807c01af6ff
+            patch_digest salami-voice-audioreach voice-audioreach
+            patch_digest salami-voice-tx-logging voice-tx-logging
+            source_digest voice-audio-helper "$work/rootfs/usr/lib/salami/voice-audio"
+            if [[ $voice_session == 1 ]]; then
+                patch_digest salami-voice-session voice-session
+            fi
+        else
+            printf 'audioreach-topology=%s\n' "$audio_commit"
+            patch_digest salami-q6apm-spf-ready q6apm-spf-ready
         fi
-    else
-        printf 'audioreach-topology=%s\n' "$audio_commit" >> "$work/delivery/SOURCES.txt"
-        printf 'q6apm-spf-ready-patch-sha256=%s\n' \
-            "$(sha256sum -- "$project/patches/salami-q6apm-spf-ready.patch" | cut -d ' ' -f 1)" \
-            >> "$work/delivery/SOURCES.txt"
+        printf 'kernel-package-version=%s\n' "$kernel_package_version"
+        if [[ $SALAMI_SERVER == 1 ]]; then
+            for file in "${fragments[@]}" "$project/config/phosh-server-packages.txt"; do
+                source_digest "${file##*/}" "$file"
+            done
+        fi
     fi
-    printf 'kernel-package-version=%s\n' "$kernel_package_version" >> "$work/delivery/SOURCES.txt"
-    if [[ $SALAMI_SERVER == 1 ]]; then
-        for file in "${fragments[@]}" "$project/config/phosh-server-packages.txt"; do
-            printf '%s-sha256=%s\n' "${file##*/}" "$(sha256sum "$file" | cut -d' ' -f1)"
-        done >> "$work/delivery/SOURCES.txt"
+    if [[ $keep_usb_awake == 1 ]]; then
+        printf 'probe-usb-runtime-pm=keep-awake\n'
     fi
-fi
-if [[ $keep_usb_awake == 1 ]]; then
-    printf 'probe-usb-runtime-pm=keep-awake\n' >> "$work/delivery/SOURCES.txt"
-fi
-if [[ $ucsi_log == 1 ]]; then
-    printf 'probe-ucsi-log-sha256=%s\n' \
-        "$(sha256sum -- "$project/patches/probe-ucsi-log.patch" | cut -d ' ' -f 1)" \
-        >> "$work/delivery/SOURCES.txt"
-fi
-if [[ $otg_vbus_log == 1 ]]; then
-    printf 'probe-otg-vbus-log-sha256=%s\n' \
-        "$(sha256sum -- "$project/patches/probe-otg-vbus-log.patch" | cut -d ' ' -f 1)" \
-        >> "$work/delivery/SOURCES.txt"
-fi
+    if [[ $ucsi_log == 1 ]]; then
+        source_digest probe-ucsi-log "$project/patches/probe-ucsi-log.patch"
+    fi
+    if [[ $otg_vbus_log == 1 ]]; then
+        source_digest probe-otg-vbus-log "$project/patches/probe-otg-vbus-log.patch"
+    fi
+}
+
+write_sources > "$work/delivery/SOURCES.txt"
 (cd "$work/delivery" && sha256sum -- *) > "$work/SHA256SUMS"
 mv "$work/SHA256SUMS" "$work/delivery/"
 mv "$work/delivery" "$output/artifacts"
