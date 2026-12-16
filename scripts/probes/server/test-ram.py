@@ -4,7 +4,6 @@ import io
 import os
 from pathlib import Path
 import shutil
-import struct
 import sys
 import tempfile
 
@@ -92,14 +91,7 @@ def main(trial, build, out):
     vm.run("sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS", cwd=trial)
     vm.run("cmp", trial / "kernel.config", build / "artifacts/kernel.config")
     vm.run("cmp", trial / "salami.dtb", build / "work/kernel-build/arch/arm64/boot/dts/qcom/sm8550-oneplus-salami.dtb")
-    image = trial / "Image-rpmh-ram"
-    with (trial / "boot-rpmh-ram.img").open("rb") as boot:
-        header = boot.read(4096)
-        vm.need(header[:8] == b"ANDROID!" and struct.unpack_from("<I", header, 40)[0] == 4,
-                "expected Android v4 boot image")
-        size, ramdisk = struct.unpack_from("<II", header, 8)
-        vm.need(ramdisk == 0 and boot.read(size) == image.read_bytes() + (trial / "salami.dtb").read_bytes(),
-                "Android boot payload mismatch")
+    image = vm.checked_ram_kernel(trial)
     with tempfile.TemporaryDirectory(dir=out) as temp:
         tmp = Path(temp)
         good, wrong = fixture(tmp, build, trial)

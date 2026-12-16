@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
@@ -46,20 +45,17 @@ def make_root(tmp, source, emergency):
     return fs
 
 
-def reset(trial, out, disks, emergency, *, kernel=None, dtb=None):
+def reset(kernel, out, disks, emergency, *, dtb=None):
     deadline = 360 if dtb else 180
     serial = out / "serial.log"
     qmp = out / "qmp.jsonl"
     cmd = ["qemu-system-aarch64", "-machine", "virt,gic-version=3", "-cpu", "cortex-a72",
            "-smp", "2" if emergency else "4", "-m", "1024" if emergency else "3072",
            "-nodefaults", "-nic", "none", "-display", "none", "-monitor", "none", "-no-reboot",
-           "-qmp", "stdio", "-serial", f"file:{serial}", "-kernel", str(kernel or trial / "Image-rpmh-ram")]
+           "-qmp", "stdio", "-serial", f"file:{serial}", "-kernel", str(kernel)]
     if dtb:
         cmd.extend(["-dtb", str(dtb)])
-    for lun, disk in disks.items():
-        cmd += ["-drive", f"if=none,id=lun{lun},format=qcow2,file={disk}", "-device",
-                f"virtio-blk-device,drive=lun{lun},serial=salami-qemu-lun{lun},"
-                f"logical_block_size={vm.BLOCK},physical_block_size={vm.BLOCK}"]
+    cmd += vm.disk_args(disks)
     (out / "command.json").write_text(json.dumps(cmd, indent=2) + "\n")
     with qmp.open("wb") as events, (out / "stderr.log").open("wb") as errors:
         with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=events, stderr=errors) as guest:
@@ -116,17 +112,12 @@ def main():
     vm.run("sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS", cwd=trial)
     vm.need((trial / "build-id.txt").read_text().startswith("server-rpmh-ram-")
             and (trial / "trial-reset.txt").read_text().strip() == "8min", "not a server trial")
-    with (trial / "boot-rpmh-ram.img").open("rb") as boot:
-        header = boot.read(4096)
-        length, ramdisk = struct.unpack_from("<II", header, 8)
-        vm.need(header[:8] == b"ANDROID!" and struct.unpack_from("<I", header, 40)[0] == 4
-                and ramdisk == 0 and boot.read(length) == (trial / "Image-rpmh-ram").read_bytes()
-                + (trial / "salami.dtb").read_bytes(), "wrong kernel or DTB in Android boot package")
+    kernel = vm.checked_ram_kernel(trial)
     with tempfile.TemporaryDirectory(dir=out) as work:
         tmp = Path(work)
         fs = make_root(tmp, source, emergency)
         normal, _, _ = vm.prepare_disks(tmp, (trial / "ufs-layout").read_bytes(), fs, None, io.StringIO())
-        reset(trial, out, vm.overlays(tmp, "reset", normal), emergency)
+        reset(kernel, out, vm.overlays(tmp, "reset", normal), emergency)
 
 
 if __name__ == "__main__":

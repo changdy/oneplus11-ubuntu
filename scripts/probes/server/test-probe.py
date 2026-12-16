@@ -7,10 +7,12 @@ import os
 from pathlib import Path
 import re
 import socket
-import struct
 import subprocess
 import sys
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import phb110_qemu as vm
 
 
 def need(ok, what):
@@ -53,13 +55,7 @@ def main():
     marker = (root / "build-id.txt").read_text()
     need(re.fullmatch(r"server-probe-\d{8}T\d{6}Z\n", marker), "expected diskless probe")
     need("ufs" not in (root / "modules.txt").read_text().lower(), "unexpected storage module")
-    image = root / "Image-rpmh-ram"
-    with (root / "boot-rpmh-ram.img").open("rb") as boot:
-        header = boot.read(4096)
-        size, ramdisk = struct.unpack_from("<II", header, 8)
-        need(header[:8] == b"ANDROID!" and struct.unpack_from("<I", header, 40)[0] == 4 and
-             ramdisk == 0 and boot.read(size) == image.read_bytes() + (root / "salami.dtb").read_bytes(),
-             "Android boot image mismatch")
+    image = vm.checked_ram_kernel(root)
     with socket.socket() as temp:
         temp.bind(("127.0.0.1", 0))
         port = temp.getsockname()[1]

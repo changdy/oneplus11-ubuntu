@@ -34,6 +34,20 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def checked_ram_kernel(trial):
+    """QEMU boots the bare Image. Check it against the Android v4 RAM package."""
+    image = trial / "Image-rpmh-ram"
+    dtb = trial / "salami.dtb"
+    with (trial / "boot-rpmh-ram.img").open("rb") as boot:
+        header = boot.read(4096)
+        need(len(header) == 4096 and header[:8] == b"ANDROID!" and
+             struct.unpack_from("<I", header, 40)[0] == 4, "expected Android v4 boot image")
+        size, ramdisk = struct.unpack_from("<II", header, 8)
+        need(ramdisk == 0 and size == image.stat().st_size + dtb.stat().st_size and
+             boot.read(size) == image.read_bytes() + dtb.read_bytes(), "Android boot payload mismatch")
+    return image
+
+
 def extract_image(image, scratch, label):
     kernel = scratch / f"{label}.Image"
     cpio = scratch / f"{label}.cpio"
@@ -117,16 +131,22 @@ def overlays(scratch, case, disks):
     return files
 
 
+def disk_args(disks):
+    args = []
+    for lun, disk in disks.items():
+        args += ["-drive", f"if=none,id=lun{lun},format=qcow2,file={disk}", "-device",
+                 f"virtio-blk-device,drive=lun{lun},serial=salami-qemu-lun{lun},"
+                 f"logical_block_size={BLOCK},physical_block_size={BLOCK}"]
+    return args
+
+
 def boot(kernel, disks, out, case, timeout, *, dtb=None, machine="virt", cpus=2):
     command = ["qemu-system-aarch64", "-machine", machine, "-cpu", "cortex-a72", "-smp", str(cpus), "-m", "1024",
                "-nodefaults", "-nic", "none", "-display", "none", "-monitor", "none", "-serial", "stdio",
                "-no-reboot", "-kernel", str(kernel)]
     if dtb is not None:
         command += ["-dtb", str(dtb)]
-    for lun, disk in disks.items():
-        command += ["-drive", f"if=none,id=lun{lun},format=qcow2,file={disk}", "-device",
-                    f"virtio-blk-device,drive=lun{lun},serial=salami-qemu-lun{lun},"
-                    f"logical_block_size={BLOCK},physical_block_size={BLOCK}"]
+    command += disk_args(disks)
     (out / f"{case}.command.json").write_text(json.dumps(command, indent=2) + "\n")
     log = out / f"{case}.log"
     with log.open("wb") as serial:

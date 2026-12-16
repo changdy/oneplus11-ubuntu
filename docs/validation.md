@@ -1,5 +1,23 @@
 # 验证记录
 
+## 12 月 16 日构建脚本与服务器回归
+
+仅在构建机验证。沿用 PHB110 / 22811、COS15 831、Ubuntu 26.04.1 ARM64 与 Linux 7.3.5 的已有产物。本轮没有重编内核、生成新镜像或连接手机。WSL 目录为 `/opt/salami-build/cleanup-20261216-DiZEkJJr/`，保留对照脚本、日志和虚拟机命令。
+
+| 入口与输入 | 本轮结果 |
+| --- | --- |
+| [build.sh](../scripts/build.sh) 与 `10fb7e6` 对照 | `compare.log` 中两种配置、ADSP 有无、三个开关的 256 组组合，返回值、诊断、开关和相关内核选项顺序一致。六组 `SOURCES.txt` 逐字节一致，其中一组也匹配下列外置构建的发布清单。合成 RAM 启动包一个通过、八个异常包被拒绝 |
+| [verify-phosh.sh](../scripts/verify-phosh.sh) · `phosh-adsp-rpmh-trial-server-f0dde104-20261216T025742Z` | `phosh.log` 记录拒绝同名非 USB 盘、无标记及目录型 init，有效 USB 根到达登录提示，非 USB 盘摘要不变 |
+| [test-probe.py](../scripts/probes/server/test-probe.py) · `server-probe-20261216T060540Z` | `probe.log` 记录六项通过，24.81 秒完成，182.27 秒客体重启 |
+| [test-ram.py](../scripts/probes/server/test-ram.py) 和 [test-return.py](../scripts/probes/server/test-return.py) · `server-rpmh-ram-20261216T044705Z` | `ram.log` 和 `normal.log` 记录正常交接、错误根和 GPT 拒绝、180.69 秒正常返回，六盘零写入。此前 ram4 真机失联仍未解释 |
+| [test-split.py](../scripts/probes/server/test-split.py) · [split-server-20261216-01/k1](phb110-split-server-2026-12-16.md#构建与复验) | `split-reject.log` 记录错误 GPT、根及语音配对均拒绝。`split-systemd.log` 中 285.32 秒完成八项，360.88 秒触发正常返回。`split-emergency.log` 中 480.04 秒触发内核兜底。QMP 确认两次客体重启，六盘零写入 |
+
+提交前沿用上表产物，在 WSL 的 `/opt/salami-build/precommit-20261216-f21jozSI/` 复跑开关和清单对照、合成启动包检查、ram4 三项启动测试、k1 三项拒绝测试及 Phosh 外置根回归，全部通过。ram4 与 k1 的六个虚拟盘均无写入，Phosh 从有效 USB 根进入登录提示。定时返回和八项联合测试的耗时取自上表原始日志。
+
+实机结果按下方各次启动分别记录。常驻部署、硬件和长稳验收仍需用交付镜像完成。
+
+## 12 月 16 日实机与前期验证
+
 2026-12-16 15:20 至 15:31，PHB110 22811、COS15 831、Ubuntu 26.04.1、Linux 7.3.5 [split1 服务器联合版 k1](phb110-split-server-2026-12-16.md)在 ARM64 QEMU 通过后，获授权远程临时启动一次。
 八项服务器功能在同一次真机启动中全部通过，六个 UFS 盘只读且写入计数为零。图形登录、GPU、USB、IMS 和 IRQ 分流通过进程或设备检查。蜂窝 HTTPS 在候选版和原系统均未通过。15:29 确认返回原 split1，15:30 恢复临时 Wi-Fi 保活。未刷写、切槽、持久部署或目视确认。
 

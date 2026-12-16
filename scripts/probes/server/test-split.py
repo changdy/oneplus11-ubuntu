@@ -143,7 +143,7 @@ def test(base, trial, source, out, mode):
                 vm.verify_maps(disks, out, case, positive=False)
                 print("PASS", case, marker, "zero writes", flush=True)
             return
-        log = reset(trial, out, vm.overlays(tmp, "reset", normal), emergency, kernel=kernel, dtb=dtb)
+        log = reset(kernel, out, vm.overlays(tmp, "reset", normal), emergency, dtb=dtb)
         for expected in ("Full paired module tree active", "MM pair active", "USB voice pair active"):
             vm.need(expected in log, f"missing {expected}")
         if not emergency:
