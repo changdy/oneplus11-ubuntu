@@ -30,6 +30,8 @@ sudo bash scripts/install-server-tools.sh --with-docker
 
 ## 内置版容器网络
 
+**Docker NAT 已修复。** k2 的常驻服务通过 IPv4 测试，split1 普通重启后默认网桥恢复。12 月 16 日 [split1 上的隔离实例](phb110-server-2026-12-16.md#内置系统临时测试)和 [k1 临时联合版](phb110-split-server-2026-12-16.md#phb110-实机联合验收)还通过了 IPv4、IPv6 实际 HTTP 流量和规则计数检查。原 split1 没有开启宿主全局 IPv6 转发，常驻业务从外部设备访问仍待验。
+
 12 月 16 日更新的[启动入口](../scripts/peripherals/phb110-dockerd.sh)同时支持 [12 月 15 日整合版 k2](full-2026-12-15.md) 和[中断分流版 split1](phb110-irq-2026-12-16.md)。每次启动核对内核 notes、内置设备树和通话运行清单是否属于同一组，同时核对模块清单是否存在及原配置文件摘要。全部匹配才用[默认配置](../config/docker-defaults.json)。回到 link6、进入 watch1 或管理员改动原配置后，按原路径读取 `/etc/docker/daemon.json`。该文件仍保留无桥接配置。核对实际状态可用 `sudo docker network inspect bridge`。
 
 [服务覆盖配置](../config/phb110-docker.conf)保留当前 Ubuntu 软件包的套接字和 containerd 参数。升级软件包时复核发行版的 `ExecStart`。临时启动和首次内置重启后均通过真实 Docker 的 IPv4 出站伪装、入站端口转发和自建网络的容器名解析。测试端点位于隔离的本机网络命名空间。IPv6 验证覆盖规则提交。[此前的 RAM 试验](../build/coordination-20261211/nat-field-live-20261211/netfilter-live.log) · [Docker 的 iptables 规则](https://docs.docker.com/engine/network/firewall-iptables)
