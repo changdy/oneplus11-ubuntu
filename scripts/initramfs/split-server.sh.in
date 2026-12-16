@@ -1,0 +1,17 @@
+# The installed root passed split1's identity checks under ro,noload.
+# Never unprotect userdata, replay its journal, or start its container store.
+trial=/run/salami-server-trial
+mount -o remount,size=1536m /run || diagnostics "REJECT temporary memory budget"
+mkdir -m 0700 "$trial" && mkdir "$trial/lower" "$trial/upper" "$trial/work" ||
+    diagnostics "REJECT volatile directories"
+mm_check /etc/server.tar __SERVER_SHA__ || diagnostics "REJECT server archive"
+mount --move /newroot "$trial/lower" || diagnostics "REJECT read-only root move"
+tar -xf /etc/server.tar -C "$trial/upper" || diagnostics "REJECT server files"
+insmod /bin/overlay.ko || diagnostics "REJECT overlay module"
+mount -t overlay -o "lowerdir=$trial/lower,upperdir=$trial/upper,workdir=$trial/work" overlay /newroot ||
+    diagnostics "REJECT server overlay"
+userdata_ready && [ "$(blockdev --getro "$root")" = 1 ] &&
+    grep -Fq " $trial/lower ext4 ro," /proc/mounts &&
+    grep -Fq " /newroot overlay rw," /proc/mounts || diagnostics "REJECT server root"
+printf '%s\n' 'split1-server-__BUILD__' > "$trial/boot-id"
+report "ACCEPT split1 server on read-only userdata with volatile Ubuntu overlay"

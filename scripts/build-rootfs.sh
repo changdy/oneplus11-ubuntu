@@ -11,7 +11,11 @@ project=$(cd -- "$(dirname -- "$0")/.." && pwd)
 root=$work/rootfs
 base=$work/ubuntu-base
 mirror=https://ports.ubuntu.com/ubuntu-ports
-packages=$(awk '!/^#/ && NF {print $1}' "$project/config/phosh-packages.txt" | paste -sd, -)
+lists=("$project/config/phosh-packages.txt")
+if [[ ${SALAMI_SERVER:-0} == 1 ]]; then
+    lists+=("$project/config/phosh-server-packages.txt")
+fi
+packages=$(awk '!/^#/ && NF && !seen[$1]++ {print $1}' "${lists[@]}" | paste -sd, -)
 
 # Package download and extraction can run while the kernel builds. Publish the
 # base directory only once mmdebstrap succeeds.
@@ -40,6 +44,9 @@ mv -T "$base" "$root"
 chmod 755 "$root"
 SALAMI_BUILD_WORK=$work SALAMI_BUILD_KERNEL=$kernel_deb \
     bash "$project/scripts/customize-phosh.sh" "$root"
+if [[ ${SALAMI_SERVER:-0} == 1 ]]; then
+    bash "$project/scripts/stage-phosh-server.sh" "$work"
+fi
 
 # Only apply the local reconnect backport on the matching Ubuntu base.
 if [[ -n ${SALAMI_MM_RECONNECT_DIR:-} ]]; then

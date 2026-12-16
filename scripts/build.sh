@@ -6,6 +6,11 @@ if [[ $# != 2 || ( $1 != probe && $1 != phosh ) ]]; then
     exit 2
 fi
 profile=$1
+export SALAMI_SERVER=${SALAMI_SERVER:-0}
+if [[ $SALAMI_SERVER != 0 && ( $SALAMI_SERVER != 1 || $profile != phosh ) ]]; then
+    echo 'SALAMI_SERVER=1 requires the phosh profile.' >&2
+    exit 2
+fi
 project=$(cd -- "$(dirname -- "$0")/.." && pwd)
 reference=${SALAMI_REFERENCE:-$project/references/oneplus11-mainline-linux}
 reference=$(realpath -e -- "$reference")
@@ -363,10 +368,14 @@ if [[ $profile == phosh ]]; then
     # After switching root, the GPU firmware importer mounts Android vendor read-only.
     "$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" \
         --module EROFS_FS --enable BT_LE --module SND_SOC_TFA987X
-    docker_config=$project/config/docker-netfilter.config
+    fragments=("$project/config/docker-netfilter.config")
+    if [[ $SALAMI_SERVER == 1 ]]; then
+        variant=$variant-server
+        fragments+=("$project/config/phosh-server.config")
+    fi
     KCONFIG_CONFIG="$stage/kernel/kernel.config" \
         "$work/kernel/scripts/kconfig/merge_config.sh" -m -O "$stage/kernel" \
-        "$stage/kernel/kernel.config" "$docker_config"
+        "$stage/kernel/kernel.config" "${fragments[@]}"
     # The reference build copies the staged DTS into the kernel tree.
     patch --batch --forward -d "$stage" -p1 < "$project/patches/phosh-torch-name.patch"
 fi
@@ -498,13 +507,15 @@ else
     test -s "$kernel_deb"
     [[ $(dpkg-deb -f "$kernel_deb" Version) == "$kernel_package_version" ]]
     python3 "$project/scripts/verify-phosh-torch.py" "$output" "$work/kernel-package/boot.img"
-    while IFS= read -r config; do
-        [[ $config == CONFIG_*=* ]] || continue
-        if ! grep -Fxq "$config" "$work/kernel-package/kernel.config"; then
-            echo "Missing Docker bridge kernel setting: $config" >&2
-            exit 1
-        fi
-    done < "$docker_config"
+    for fragment in "${fragments[@]}"; do
+        while IFS= read -r config; do
+            [[ $config == CONFIG_*=* || $config == '# CONFIG_'*' is not set' ]] || continue
+            if ! grep -Fxq "$config" "$work/kernel-package/kernel.config"; then
+                echo "Missing kernel setting from $fragment: $config" >&2
+                exit 1
+            fi
+        done < "$fragment"
+    done
     if ! grep -Fxq 'CONFIG_BT_LE=y' "$work/kernel-package/kernel.config"; then
         echo 'Missing Bluetooth Low Energy support in the Phosh kernel.' >&2
         exit 1
@@ -598,6 +609,11 @@ if [[ $profile == phosh ]]; then
             >> "$work/delivery/SOURCES.txt"
     fi
     printf 'kernel-package-version=%s\n' "$kernel_package_version" >> "$work/delivery/SOURCES.txt"
+    if [[ $SALAMI_SERVER == 1 ]]; then
+        for file in "${fragments[@]}" "$project/config/phosh-server-packages.txt"; do
+            printf '%s-sha256=%s\n' "${file##*/}" "$(sha256sum "$file" | cut -d' ' -f1)"
+        done >> "$work/delivery/SOURCES.txt"
+    fi
 fi
 if [[ $keep_usb_awake == 1 ]]; then
     printf 'probe-usb-runtime-pm=keep-awake\n' >> "$work/delivery/SOURCES.txt"

@@ -1,0 +1,19 @@
+# SMB client and file server
+cifs-utils
+samba
+# Tunnel and policy routing
+wireguard-tools
+iproute2
+iputils-ping
+# Container runtime, networking and CLI plugins
+docker.io
+docker-compose-v2
+docker-buildx
+iptables
+nftables
+# Monitoring via the local Cockpit web interface
+cockpit-ws
+cockpit-system
+curl
+# Compressed swap at boot
+systemd-zram-generator

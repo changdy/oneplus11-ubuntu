@@ -87,6 +87,23 @@ test "$installed" = "$version"
 printf '%s\t%s\n' "$package" "$installed" | tee "$destination/kernel-package.txt"
 test -s "$root/usr/lib/modules/$release/modules.dep"
 cmp "$root/boot/boot.img-$release" "$output/artifacts/boot-phosh-usb.img"
+if [[ $release == *-server ]]; then
+    list=$output/artifacts/server-packages.tsv
+    test -s "$list"
+    mapfile -t server_packages < <(cut -f1 "$list")
+    chroot "$root" dpkg-query -W -f '${db:Status-Status}\t${Package}\t${Version}\n' "${server_packages[@]}" |
+        awk -F '\t' '$1 != "installed" {exit 1} {print $2 "\t" $3}' | cmp - "$list"
+    for unit in docker.service containerd.service cockpit.socket; do
+        systemctl --root="$root" is-enabled --quiet "$unit"
+    done
+    for unit in smbd.service nmbd.service; do
+        if systemctl --root="$root" is-enabled --quiet "$unit"; then
+            echo "Unexpected auto-start of $unit" >&2
+            exit 1
+        fi
+    done
+    echo 'ARM64 server packages and service defaults verified' | tee -a "$destination/arm64-smoke.txt"
+fi
 if [[ -f $output/artifacts/ADSP-SHA256SUMS ]]; then
     (
         cd "$root/usr/lib/firmware/qcom/sm8550/oneplus/salami"
@@ -94,7 +111,7 @@ if [[ -f $output/artifacts/ADSP-SHA256SUMS ]]; then
     )
     printf 'ADSP firmware matches the build manifest\n' | tee -a "$destination/arm64-smoke.txt"
 fi
-if [[ $release == *-voice ]]; then
+if [[ ${release%-server} == *-voice ]]; then
     (
         cd "$root/usr/lib/firmware/qcom/sm8550"
         sha256sum --check --strict --quiet "$output/artifacts/VOICE-FIRMWARE-SHA256SUMS"

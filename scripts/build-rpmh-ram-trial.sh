@@ -7,7 +7,7 @@ if [[ ${1:-} != --private-mounts ]]; then
 fi
 shift
 if [[ $# -lt 3 || $# -gt 4 || $EUID != 0 ]]; then
-    echo 'Usage (as root): build-rpmh-ram-trial.sh PHOSH_BUILD STOCK_GPT_BACKUP NEW_OUTPUT [GNOME_SESSION_ARTIFACTS]' >&2
+    echo 'Usage (as root): build-rpmh-ram-trial.sh PHOSH_BUILD STOCK_GPT_BACKUP|--server-probe NEW_OUTPUT [GNOME_SESSION_ARTIFACTS]' >&2
     exit 2
 fi
 
@@ -23,7 +23,12 @@ case $trial_reset in
     *) echo 'Set SALAMI_TRIAL_RESET to off or 8min.' >&2; exit 2 ;;
 esac
 base=$(realpath -e -- "$1")
-stock=$(realpath -e -- "$2")
+probe=0
+if [[ $2 == --server-probe ]]; then
+    probe=1
+else
+    stock=$(realpath -e -- "$2")
+fi
 out=$(realpath -m -- "$3")
 [[ ! -e $out && $out != *[!a-zA-Z0-9_./+-]* ]]
 work=$base/work
@@ -31,7 +36,18 @@ obj=$work/kernel-build
 src=$work/kernel
 base_cpio=$work/initramfs/firstboot.cpio
 release=$(<"$obj/include/config/kernel.release")
-[[ $release == 7.3.5-salami-phosh-adsp-rpmh-trial ]]
+server=0
+case $release in
+    7.3.5-salami-phosh-adsp-rpmh-trial) ;;
+    7.3.5-salami-phosh-adsp-rpmh-trial-server)
+        [[ $trial_reset == 8min && $trial_modem == off && $# == 3 ]] || {
+            echo 'Server RAM tests require SALAMI_TRIAL_RESET=8min, SALAMI_TRIAL_MODEM=off and no GNOME overlay.' >&2
+            exit 2
+        }
+        server=1 ;;
+    *) exit 2 ;;
+esac
+[[ $probe == 0 || $server == 1 ]]
 grep -Fxq 'CONFIG_INITRAMFS_FORCE=y' "$obj/.config"
 kernel_package=$work/kernel-package/linux-image-$release.deb
 (cd "$work/kernel-package" && sha256sum --check --strict --quiet SHA256SUMS)
@@ -72,6 +88,9 @@ else
     git -C "$src" apply --reverse --check "$project/patches/salami-rpmh-tcs.patch"
 fi
 mkdir "$scratch/"{lower,upper,work}
+if [[ $probe == 1 ]]; then
+    python3 -B "$project/scripts/probes/server/stage-probe.py" "$base" "$scratch" "$out"
+else
 payload=$scratch/payload
 # The parent scratch directory protects these files on the build host.
 # The archive becomes the runtime overlay and its directories must be traversable.
@@ -103,6 +122,7 @@ if grep -Fxq 'CONFIG_PSTORE_CONSOLE=y' "$obj/.config" &&
 fi
 
 build_id="rpmh-ram-$(date -u +%Y%m%dT%H%M%SZ)"
+if [[ $server == 1 ]]; then build_id=server-$build_id; fi
 printf '%s\n' "$build_id" > "$out/build-id.txt"
 printf '%s\n' "$trial_modem" > "$out/trial-modem.txt"
 printf '%s\n' "$trial_reset" > "$out/trial-reset.txt"
@@ -158,6 +178,9 @@ cat > "$udev_rule" <<'EOF'
 ACTION=="add", SUBSYSTEM=="block", KERNELS=="1d84000.ufshc", ATTR{ro}=="0", RUN+="/usr/sbin/blockdev --setro %N"
 EOF
 chmod 0644 "$units/salami-rpmh-trial-return.service" "$units/salami-rpmh-trial-return.timer" "$udev_rule"
+if [[ $server == 1 ]]; then
+    bash "$project/scripts/stage-server-ram.sh" "$base" "$payload" "$out"
+fi
 tar --numeric-owner --owner=0 --group=0 --sort=name -cpf "$scratch/upper.tar" -C "$payload" .
 (cd "$scratch" && sha256sum upper.tar) > "$out/upper-manifest.txt"
 awk -v init="$project/scripts/initramfs/ufs-trial-init.sh" -v id="$out/build-id.txt" '
@@ -176,6 +199,7 @@ dir /overlay-payload 0700 0 0
 file /overlay-payload/upper.tar $scratch/upper.tar 0400 0 0
 file /overlay-payload/SHA256SUMS $out/upper-manifest.txt 0400 0 0
 EOF
+fi
 if [[ $trial_reset == 8min ]]; then
     # The early recovery path also returns to the installed slot in this mode.
     reset_dir=$scratch/reset-module
@@ -220,10 +244,19 @@ cp "$obj/.config" "$out/kernel.config"
 umount "$base_cpio"
 umount "$obj"
 sha256sum --check --strict --quiet "$scratch/base.sha256"
-sha256sum "$kernel_package" "$project/patches/salami-rpmh-tcs.patch" "${bounded_patches[@]}" "$0" \
-    "$project/scripts/initramfs/"{ufs-trial-init.sh,userdata-overlay-root.sh,reboot-fastboot.c} > "$out/SOURCES.txt"
+sha256sum "$kernel_package" "$project/patches/salami-rpmh-tcs.patch" "${bounded_patches[@]}" "$0" > "$out/SOURCES.txt"
+if [[ $probe == 0 ]]; then
+    sha256sum "$project/scripts/initramfs/"{ufs-trial-init.sh,userdata-overlay-root.sh,reboot-fastboot.c} >> "$out/SOURCES.txt"
+fi
 if [[ $trial_reset == 8min ]]; then
     sha256sum "$project/scripts/initramfs/salami-trial-reset.c" >> "$out/SOURCES.txt"
+fi
+if [[ $probe == 1 ]]; then
+    sha256sum "$project/scripts/probes/server/"{stage-probe.py,probe-init.sh,probe-tests.sh,probe-io.c,kernel-checks.sh} \
+        "$base/artifacts/SHA256SUMS" "$project/config/phosh-server/smb.conf" >> "$out/SOURCES.txt"
+elif [[ $server == 1 ]]; then
+    sha256sum "$project/scripts/stage-server-ram.sh" "$base/artifacts/SHA256SUMS" \
+        "$project"/config/phosh-server/*.conf "$project/config/phosh-server/samba-ram.files" >> "$out/SOURCES.txt"
 fi
 for patch in "$project/patches/"{salami-rpmh-irq-drain,salami-ipa-gsi-irq-lock,sm8550-mdss-smmu-handoff,salami-mm0-keepalive,salami-mdss-runtime-hold,salami-mdss-icc-errors,salami-mdss-probe-resume}.patch; do
     if git -C "$src" apply --reverse --check "$patch" 2>/dev/null; then

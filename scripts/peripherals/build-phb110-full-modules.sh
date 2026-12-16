@@ -2,8 +2,8 @@
 # Build the F display pair and the full netfilter module set at their original paths.
 set -euo pipefail
 umask 077
-if [[ $# != 3 || $EUID != 0 ]]; then
-    echo "Usage as Linux root: $0 BASE GUARD NEW_OUTPUT" >&2
+if [[ $EUID != 0 || ( $# != 3 && ( $# != 4 || $4 != --server ) ) ]]; then
+    echo "Usage as Linux root: $0 BASE GUARD NEW_OUTPUT [--server]" >&2
     exit 2
 fi
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -31,6 +31,10 @@ mkdir "$out"/{view,modules,tmp}
 mkdir "$out"/view/{kernel,kernel-build,initramfs}
 sha256sum scripts/peripherals/build-phb110-full-modules.sh config/docker-netfilter.config \
     patches/{salami-mm-history,salami-mdss-checked-resume,salami-msm-checked-commit}.patch > "$out/inputs.sha256"
+if [[ ${4:-} == --server ]]; then
+    sha256sum config/phosh-server.config >> "$out/inputs.sha256"
+    cp config/phosh-server.config "$out/server.config"
+fi
 unshare --mount --propagation private bash -euo pipefail -s -- "$repo" "$work" "$base" "$guard" "$out" <<'BUILD'
 repo=$1 work=$2 base=$3 guard=$4 out=$5
 mount --bind "$out/view" "$work"
@@ -58,10 +62,12 @@ done
 git -C "$src" add -N -- include/soc/qcom/salami-mm.h
 git -C "$src" diff --binary --abbrev=9 HEAD > "$out/lab-modules.patch"
 (cd "$out"; echo '7b7b8917c5aee577e3f2d86673355e65c52f4c81cd72fc10323f5d56fb7597e5  lab-modules.patch' | sha256sum -c -)
-(cd "$obj"; "$src/scripts/kconfig/merge_config.sh" -m .config "$repo/config/docker-netfilter.config")
+fragments=("$repo/config/docker-netfilter.config")
+if [[ -e $out/server.config ]]; then fragments+=("$out/server.config"); fi
+(cd "$obj"; "$src/scripts/kconfig/merge_config.sh" -m .config "${fragments[@]}")
 kmake() { make -s -C "$src" O="$obj" LOCALVERSION= -j"${JOBS:-8}" "$@"; }
 kmake olddefconfig
-grep '^CONFIG_' "$repo/config/docker-netfilter.config" | sort > "$out/wanted"
+grep -hE '^(CONFIG_|# CONFIG_.* is not set$)' "${fragments[@]}" | sort -u > "$out/wanted"
 grep -Fxf "$out/wanted" "$obj/.config" | sort | cmp - "$out/wanted"
 cp "$obj/.config" "$out/kernel.config"
 kmake vmlinux
@@ -81,4 +87,5 @@ BUILD
 sha256sum -c --strict --quiet "$out/inputs.sha256"
 (cd "$out"
  find root -type f -print0 | sort -z | xargs -0 sha256sum > tree.sha256
- sha256sum inputs.sha256 kernel.config Module.symvers lab-modules.patch modules/*.ko tree.sha256 > SHA256SUMS)
+ sha256sum inputs.sha256 kernel.config Module.symvers lab-modules.patch modules/*.ko tree.sha256 > SHA256SUMS
+ if [[ -f server.config ]]; then sha256sum server.config >> SHA256SUMS; fi)

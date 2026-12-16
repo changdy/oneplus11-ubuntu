@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 usage() {
-    echo "Usage: $0 BASE GUARD USB VOICE_INPUTS INSTALLED_DEBS NEW_OUTPUT [--full MODULE_BUILD [--irq-watch|--irq-split]]" >&2
+    echo "Usage: $0 BASE GUARD USB VOICE_INPUTS INSTALLED_DEBS NEW_OUTPUT [--full MODULE_BUILD [--irq-watch|--irq-split [--server-trial EXTRAS UPPER]]]" >&2
     exit 2
 }
 [[ $EUID == 0 ]] || usage
@@ -11,6 +11,7 @@ case $# in
     6) ;;
     8) [[ $7 == --full ]] || usage ;;
     9) [[ $7 == --full && ( $9 == --irq-watch || $9 == --irq-split ) ]] || usage ;;
+    12) [[ $7 == --full && $9 == --irq-split && ${10} == --server-trial ]] || usage ;;
     *) usage ;;
 esac
 repo=$(cd "$(dirname "$0")/../.." && pwd)
@@ -21,10 +22,24 @@ voice=$(realpath -e "$4")
 archive=$(realpath -e "$5")
 out=$(realpath -m "$6")
 full=
+server=()
 irq_trial=${9:-}
 if [[ $# -ge 8 ]]; then
     full=$(realpath -e "$8")
     [[ $out != "$full"* ]]
+    if [[ $# == 12 ]]; then
+        extras=$(realpath -e "${11}")
+        upper=$(realpath -e "${12}")
+        [[ $out != "$extras"* && $out != "$upper"* ]]
+        cmp "$repo/config/phosh-server.config" "$full/server.config"
+        cmp "$full/SHA256SUMS" "$extras/modules.sha256"
+        for dir in "$extras" "$upper"; do
+            (cd "$dir"; sha256sum --strict --quiet -c SHA256SUMS)
+        done
+        server=("$extras" "$upper")
+    else
+        [[ ! -e $full/server.config ]] || usage
+    fi
 fi
 work=/opt/salami-build/phosh-hardened-mdss-icc-modclk-20261210/work
 for path in "$repo" "$base" "$guard" "$usb" "$voice" "$archive" "$out" "$full"; do
@@ -71,7 +86,15 @@ if [[ -n $full ]]; then
     if [[ -n $irq_trial ]]; then
         sha256sum patches/salami-rpmh-irq-watch.patch scripts/initramfs/phb110-irq.sh >> "$out/inputs.sha256"
     fi
-    python3 scripts/peripherals/prepare-phb110-full.py "$base" "$usb" "$voice" "$archive" "$out" "$full" ${irq_trial:+"$irq_trial"}
+    if (( ${#server[@]} )); then
+        (cat "$extras/inputs.sha256" "$upper/inputs.sha256"
+         sha256sum scripts/initramfs/split-server.sh.in) >> "$out/inputs.sha256"
+        sha256sum --strict --quiet -c "$out/inputs.sha256"
+        cp "$upper/server-packages.tsv" "$out/"
+        cp "$upper/SHA256SUMS" "$out/upper.sha256"
+        cp "$extras/SHA256SUMS" "$out/extras.sha256"
+    fi
+    python3 scripts/peripherals/prepare-phb110-full.py "$base" "$usb" "$voice" "$archive" "$out" "$full" ${irq_trial:+"$irq_trial"} "${server[@]}"
 else
     python3 "$py" stage "$usb" "$voice" "$archive" "$out"
 fi
@@ -125,7 +148,9 @@ if [[ -n $full ]]; then
         git -C "$src" apply "$repo/patches/salami-rpmh-irq-watch.patch"
         printf '%s\n' "$irq_trial" > "$out/irq-trial"
     fi
-    (cd "$obj"; "$src/scripts/kconfig/merge_config.sh" -m .config "$repo/config/docker-netfilter.config")
+    fragments=("$repo/config/docker-netfilter.config")
+    if [[ -f $out/upper.sha256 ]]; then fragments+=("$full/server.config"); fi
+    (cd "$obj"; "$src/scripts/kconfig/merge_config.sh" -m .config "${fragments[@]}")
     make -s -C "$src" O="$obj" LOCALVERSION= olddefconfig
     config() { sed -E '/^CONFIG_(CMDLINE|INITRAMFS_SOURCE)=/d' "$1"; }
     diff -u <(config "$full/kernel.config") <(config "$obj/.config")
@@ -142,8 +167,13 @@ if [[ -n $full ]]; then
 fi
 for table in "$base/work/kernel-build/Module.symvers" "$voice/modules/Module.symvers"; do
     if [[ -n $full ]]; then
-        # Existing voice modules retain their exact imports. Only four new exports.
-        awk '$2 !~ /^(salami_mm_frame_done|fib6_lookup|icmp_ndo_send|icmpv6_ndo_send)$/' \
+        # Only display/netfilter and, in the server trial, routing and UDP tunnel exports.
+        allowed='salami_mm_frame_done|fib6_lookup|icmp_ndo_send|icmpv6_ndo_send'
+        if [[ -f $out/upper.sha256 ]]; then
+            allowed+='|__fib_lookup|fib4_rule_default|fib6_get_table|fib6_new_table|fib6_rule_default'
+            allowed+='|fib_delrule|fib_new_table|fib_newrule|udp_tunnel_update_gro_lookup|udp_tunnel_update_gro_rcv'
+        fi
+        awk -v allowed="^($allowed)$" '$2 !~ allowed' \
             "$obj/vmlinux.symvers" | cmp - <(awk '$3=="vmlinux"' "$table")
     else
         awk '$3=="vmlinux"' "$table" | cmp - "$obj/vmlinux.symvers"
@@ -170,6 +200,9 @@ sha256sum --strict --quiet -c "$out/inputs.sha256"
     cp "$full/tree.sha256" full-modules.sha256
     sha256sum lab-kernel.patch full-modules.sha256 phb110-mdss-idle.py >> SHA256SUMS
      if [[ -n $irq_trial ]]; then sha256sum irq-trial >> SHA256SUMS; fi
+     if [[ -f upper.sha256 ]]; then
+         sha256sum server-packages.tsv upper.sha256 extras.sha256 build-id.txt >> SHA256SUMS
+     fi
  fi
  grep -E '(boot.img|kernel.notes)$' SHA256SUMS)
 echo "Built an isolated USB/voice trial. No device operations."

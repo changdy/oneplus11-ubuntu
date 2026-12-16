@@ -165,7 +165,7 @@ def archive(dest):
     return buf.getvalue()
 
 
-def stage(usb, inputs, archived, dest, *, extra_files=()):
+def stage(usb, inputs, archived, dest, *, extra_files=(), require_voice=False):
     install_inputs(inputs, archived, dest)
     current = runpy.run_path(str(ROOT / "scripts/phb110-initramfs.py"))
     pad = current["pad"]
@@ -173,7 +173,10 @@ def stage(usb, inputs, archived, dest, *, extra_files=()):
     handoff = (usb / "guard-handoff").read_bytes()
     tail = b"for m in dev proc sys run; do"
     need(handoff.count(tail) == 1, "unexpected guard handoff")
-    updated = handoff.replace(tail, HOOK + tail)
+    hook = HOOK
+    if require_voice:
+        hook += b'[ -s /run/salami-usb-voice/active ] || diagnostics "REJECT server voice pair"\n'
+    updated = handoff.replace(tail, hook + tail)
     (dest / "guard-handoff").write_bytes(updated)
     run("sh", "-n", dest / "guard-handoff")
     helper = ROOT / "scripts/initramfs/usb-voice-stage.sh"
