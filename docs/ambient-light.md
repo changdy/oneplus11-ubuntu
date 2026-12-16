@@ -379,6 +379,9 @@ USB IPv6 SSH、内核日志服务和同网段 Wi-Fi SSH 均超时，Fastboot 设
 155.548 秒起可见 CPU 0 软锁死，涉及块设备工作线程，547.369 秒又涉及 USB
 `irq/164-dwc3`。这能解释通信异常，仍无法确定最初的触发原因。
 
+12 月 16 日[内置版反汇编及中断分流试验](phb110-irq-2026-12-16.md)确认
+`rpmh_write_batch+0x290` 对应批次完成等待超时后的告警。分流版已完成[现场安装及普通重启](phb110-irq-2026-12-16.md#现场安装)。本轮未重跑光感服务。
+
 [修订版启用](../build/phb110-als-20261215/early-new.log) ·
 [USB SSH](../build/phb110-als-20261215/early2-result3.log) ·
 [远程连接复核](../build/phb110-als-20261215/early2-observer.log) ·

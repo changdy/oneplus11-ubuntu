@@ -4,7 +4,7 @@
 
 目标设备为 Bootloader 已解锁的国行一加 11 `PHB110`（`salami`）。参考项目基于 ColorOS 16，本机使用 ColorOS 15 `PHB110_15.0.0.831(CN01)`，已实测从外置 U 盘进入 Phosh，正常关机后回到 ColorOS 原 A 槽。系统使用 Linux `7.3.5` 的 Salami 补丁栈、Ubuntu 26.04 LTS ARM64（`resolute` 及其更新仓库）、Phosh 和 Phrog 登录界面。
 
-**PHB110 稳定基线 [`phb110-stable-2026.12.15`](docs/stable-2026-12-15.md)** 对应内置 A 槽的 [USB 与通话整合版 `link6`](docs/usb-voice-2026-12-15.md)。它沿用 12 月 13 日的显示配置。根盘上的 [IMS 开机修复](docs/phb110-ims-boot-2026-12-15.md)和 [80% 限充开关](docs/charge-limit.md)独立安装。只换启动镜像不会更新这两项。实机长稳、双向人声和显示唤醒仍待验收。
+**PHB110 当前 A 槽为 [12 月 16 日中断分流版 `split1`](docs/phb110-irq-2026-12-16.md)**。长期稳定性待验。回退优先使用 [完整模块整合版 `phb110-stable-2026.12.15.1`](docs/full-2026-12-15.md)，另保留 [`link6`](docs/stable-2026-12-15.md)。根盘上的 [IMS 开机修复](docs/phb110-ims-boot-2026-12-15.md)、[80% 限充开关](docs/charge-limit.md)和 [Docker 启动入口](docs/server.md#内置版容器网络)独立安装。只换启动镜像不会更新这三项。
 
 另保留 [F1.1 + USB](docs/phb110-f1-1-2026-12-14.md#主线组合与重建) 和 [F1.1 + NCM](docs/phb110-usb-2026-12-14.md#晚间高速传输重置与内核修复) 两组实验，分别使用 `--f11-usb` 和 `--f11-ncm` 构建。二者的合并镜像均只通过离线验证，勿将对应的拨杆包或显示脚本与内置版混用。
 
@@ -18,7 +18,7 @@ ssh -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=bui
 
 同一局域网内也可通过 Wi-Fi SSH。先从 USB SSH 用 `ip -4 -o addr show dev wlp1s0 scope global` 查看手机当前地址，再把连接地址改为该 Wi-Fi 地址，同时加 `-o HostKeyAlias=192.168.77.2` 校验原主机公钥。当前手机的熄屏策略保留背光超时，关闭自动挂起和 Wi-Fi 省电。内置安装上可用 `sudo bash scripts/keep-wifi-on-screen-off.sh wlp1s0` 复现。
 
-**重建当前手机的 `boot_a`** 请按 [12 月 15 日整合版复验入口](docs/usb-voice-2026-12-15.md#复验入口)操作，最终整分区 SHA-256 前缀为 `4da2647ec4c8`。[12 月 13 日修复版](docs/boot-a-2026-12-13.md)保留作构建基础和回退。下方的通用 `phosh` 构建用于外置系统。
+**重建当前手机的 `boot_a`** 请按[分流版复验入口](docs/phb110-irq-2026-12-16.md#离线复验)使用 `--full` 和 `--irq-split`，对照[配套清单](config/phb110-split1-20261216.sha256)核验，整分区 SHA-256 前缀为 `295225e10b80`。[12 月 13 日修复版](docs/boot-a-2026-12-13.md)保留作构建基础和回退。下方的通用 `phosh` 构建用于外置系统。
 
 恢复 12 月 11 日的旧系统时，请使用[当日配套的启动镜像与加密根归档](docs/reflash-2026-12-11.md)。旧根归档缺少现机启动时校验的 Iris v3 配置。
 

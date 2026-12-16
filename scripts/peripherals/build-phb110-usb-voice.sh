@@ -2,10 +2,17 @@
 # Offline temporary boot. Stock, guard and USB builds are immutable lower layers.
 set -euo pipefail
 umask 077
-[[ ( $# == 6 || ( $# == 8 && $7 == --full ) ) && $EUID == 0 ]] || {
-    echo "Usage: $0 BASE GUARD USB VOICE_INPUTS INSTALLED_DEBS NEW_OUTPUT [--full MODULE_BUILD]" >&2
+usage() {
+    echo "Usage: $0 BASE GUARD USB VOICE_INPUTS INSTALLED_DEBS NEW_OUTPUT [--full MODULE_BUILD [--irq-watch|--irq-split]]" >&2
     exit 2
 }
+[[ $EUID == 0 ]] || usage
+case $# in
+    6) ;;
+    8) [[ $7 == --full ]] || usage ;;
+    9) [[ $7 == --full && ( $9 == --irq-watch || $9 == --irq-split ) ]] || usage ;;
+    *) usage ;;
+esac
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 base=$(realpath -e "$1")
 guard=$(realpath -e "$2")
@@ -14,7 +21,8 @@ voice=$(realpath -e "$4")
 archive=$(realpath -e "$5")
 out=$(realpath -m "$6")
 full=
-if [[ $# == 8 ]]; then
+irq_trial=${9:-}
+if [[ $# -ge 8 ]]; then
     full=$(realpath -e "$8")
     [[ $out != "$full"* ]]
 fi
@@ -60,14 +68,17 @@ if [[ -n $full ]]; then
     (cat "$full/inputs.sha256"
      sha256sum scripts/{peripherals/prepare-phb110-full.py,initramfs/full-modules.sh.in,prepare-phb110-lab.py,phb110-mdss-idle.py} \
         patches/{salami-mm-history-votes,salami-mm0-runtime-min}.patch) >> "$out/inputs.sha256"
-    python3 scripts/peripherals/prepare-phb110-full.py "$base" "$usb" "$voice" "$archive" "$out" "$full"
+    if [[ -n $irq_trial ]]; then
+        sha256sum patches/salami-rpmh-irq-watch.patch scripts/initramfs/phb110-irq.sh >> "$out/inputs.sha256"
+    fi
+    python3 scripts/peripherals/prepare-phb110-full.py "$base" "$usb" "$voice" "$archive" "$out" "$full" ${irq_trial:+"$irq_trial"}
 else
     python3 "$py" stage "$usb" "$voice" "$archive" "$out"
 fi
 python3 "$py" pair "$out" usb "$usb/kernel.notes"
 unshare --mount --propagation private bash -euo pipefail -s -- \
-    "$work" "$base" "$guard" "$usb" "$voice" "$out" "$py" "$full" <<'BUILD'
-work=$1 base=$2 guard=$3 usb=$4 voice=$5 out=$6 py=$7 full=$8
+    "$work" "$base" "$guard" "$usb" "$voice" "$out" "$py" "$full" "$irq_trial" <<'BUILD'
+work=$1 base=$2 guard=$3 usb=$4 voice=$5 out=$6 py=$7 full=$8 irq_trial=$9
 mount --bind "$out/view" "$work"
 mount --bind "$base/work/initramfs" "$work/initramfs"
 mount -o remount,bind,ro "$work/initramfs"
@@ -110,6 +121,10 @@ if [[ -n $full ]]; then
     git -C "$src" diff --binary --abbrev=9 HEAD -- . ':!drivers/phy' ':!drivers/usb' \
         ':!arch/arm64/boot/dts/qcom/sm8550-oneplus-salami.dts' > "$out/lab-kernel.patch"
     (cd "$out"; echo '629297b6682c04ce935b98721fb5e056442b044f318c1c95679e72a7a825ac74  lab-kernel.patch' | sha256sum -c -)
+    if [[ -n $irq_trial ]]; then
+        git -C "$src" apply "$repo/patches/salami-rpmh-irq-watch.patch"
+        printf '%s\n' "$irq_trial" > "$out/irq-trial"
+    fi
     (cd "$obj"; "$src/scripts/kconfig/merge_config.sh" -m .config "$repo/config/docker-netfilter.config")
     make -s -C "$src" O="$obj" LOCALVERSION= olddefconfig
     config() { sed -E '/^CONFIG_(CMDLINE|INITRAMFS_SOURCE)=/d' "$1"; }
@@ -154,6 +169,7 @@ sha256sum --strict --quiet -c "$out/inputs.sha256"
     grep -Fxq "NOTES = \"$notes\"" phb110-mdss-idle.py
     cp "$full/tree.sha256" full-modules.sha256
     sha256sum lab-kernel.patch full-modules.sha256 phb110-mdss-idle.py >> SHA256SUMS
+     if [[ -n $irq_trial ]]; then sha256sum irq-trial >> SHA256SUMS; fi
  fi
  grep -E '(boot.img|kernel.notes)$' SHA256SUMS)
 echo "Built an isolated USB/voice trial. No device operations."

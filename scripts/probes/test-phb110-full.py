@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise Docker through the actual PHB110 initramfs, then boot link6 on the same root."""
+"""Exercise full -> link6 or IRQ trial -> full on the same synthetic PHB110 root."""
 import io
 import os
 from pathlib import Path
@@ -22,13 +22,12 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 test "$(uname -r)" = 7.3.5-salami-phosh-adsp-rpmh-trial
 mods=/usr/lib/modules/$(uname -r)
 expected=$(cat /etc/expected)
-if [ -f /etc/full-pass ]; then expected=link6; fi
+if [ -f /etc/full-pass ]; then expected=$(cat /etc/return); fi
 cmp "/etc/$expected.pair" /run/salami-usb-voice/active
 (cd /usr/lib/salami; sha256sum -c "/etc/$expected.runtime" >/dev/null)
 sha256sum -c "/etc/$expected.lab"
 wrapper=/usr/local/lib/salami/phb110-dockerd
-# Test selection including the first boot back on the old image. Never launch
-# the daemon with the fallback kernel in this test.
+# Exercise bridge networking only on the two pinned full images.
 sed 's|exec /usr/bin/dockerd|exec /bin/echo dockerd|' "$wrapper" > /run/selection
 if [ "$expected" = link6 ]; then
     test "$(sh /run/selection -H fd://)" = "dockerd -H fd://"
@@ -40,14 +39,23 @@ if [ "$expected" = link6 ]; then
     /bin/busybox poweroff -f
     exit
 fi
+grep -Fq " $mods tmpfs ro," /proc/mounts
+test ! -e "$mods/stock-marker"
+(cd /run/salami-full; sha256sum -c module.sha256 >/dev/null)
+if [ "$expected" = trial ]; then
+    test "$(sh /run/selection -H fd://)" = "dockerd -H fd://"
+    echo ok > /etc/full-pass
+    sync
+    echo PHB110_TRIAL_LEGACY_PASS
+    trap - EXIT
+    /bin/busybox poweroff -f
+    exit
+fi
 test "$(sh /run/selection -H fd://)" = "dockerd -H fd:// --config-file /usr/local/lib/salami/docker-defaults.json"
 echo ' ' >> /etc/docker/daemon.json
 test "$(sh /run/selection -H fd://)" = "dockerd -H fd://"
 sed -i '$d' /etc/docker/daemon.json
 export SALAMI_DOCKER_WRAPPER="$wrapper"
-grep -Fq " $mods tmpfs ro," /proc/mounts
-test ! -e "$mods/stock-marker"
-(cd /run/salami-full; sha256sum -c module.sha256 >/dev/null)
 for name in nf_tables nf_nat nft_nat nft_fib_ipv4 nft_fib_ipv6 nft_masq nf_conntrack_netlink bridge veth; do
     modprobe "$name"
     test -d "/sys/module/$name"
@@ -59,7 +67,8 @@ exec /bin/sh /usr/local/sbin/docker-guest
 """
 
 
-def guest(tmp, root, base, arm, pkg, fallback):
+def guest(tmp, root, base, arm, boots):
+    (first, pkg), (second, fallback) = boots
     tree = tmp / "tree"
     v.run("cp", "-a", root, tree)
     for relative in ("etc", "usr/sbin", "usr/lib", "usr/local", "usr/bin"):
@@ -90,7 +99,8 @@ def guest(tmp, root, base, arm, pkg, fallback):
     shutil.copytree(HERE.parents[1] / "config/phb110-iris-v3", tree, dirs_exist_ok=True)
     (tree / "SHA256SUMS").rename(tree / "usr/local/lib/salami-iris-boot/SHA256SUMS")
     (tree / "etc/salami-userdata-build").write_bytes(v.BUILD_ID)
-    (tree / "etc/expected").write_text("full\n")
+    (tree / "etc/expected").write_text(first + "\n")
+    (tree / "etc/return").write_text(second + "\n")
     wants = tree / "etc/systemd/system/sysinit.target.wants"
     wants.mkdir(exist_ok=True)
     (wants / "salami-iris-boot.service").symlink_to("../salami-iris-boot.service")
@@ -112,7 +122,7 @@ def guest(tmp, root, base, arm, pkg, fallback):
             (tree / path).parent.mkdir(parents=True, exist_ok=True)
             v.run("aarch64-linux-gnu-strip", "--strip-debug", "-o", tree / path, source)
             assert v.digest((tree / path).read_bytes()) == digest
-    for name, folder in [("full", pkg), ("link6", fallback)]:
+    for name, folder in boots:
         shutil.copyfile(folder / "combined/pair", tree / f"etc/{name}.pair")
         shutil.copyfile(folder / "combined/runtime.sha256", tree / f"etc/{name}.runtime")
         lines = [f"{v.digest((folder / 'kernel.notes').read_bytes())}  /sys/kernel/notes"]
@@ -126,14 +136,26 @@ def guest(tmp, root, base, arm, pkg, fallback):
     return disk
 
 
-def test(base, pkg, fallback, arm, docker, out):
+def test(base, pkg, fallback, arm, docker, out, *, irq_return=False):
     out.mkdir(mode=0o700)
-    v.run("sha256sum", "--strict", "--quiet", "-c", HERE.parents[1] / "config/phb110-link6.sha256", cwd=fallback)
+    if irq_return:
+        assert (pkg / "irq-trial").read_text().strip() in ("--irq-watch", "--irq-split")
+        v.run("sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS", cwd=pkg)
+        manifest = "phb110-full-20261215.sha256"
+        first = "trial"
+        if v.digest((pkg / "guard-trial/boot.img").read_bytes()) == (
+                "295225e10b806e48ffc9ac9b4d432e9b8a541e752c853c0932104f6d9e233c3e"):
+            first = "split"
+        boots = [(first, pkg), ("full", fallback)]
+    else:
+        manifest = "phb110-link6.sha256"
+        boots = [("full", pkg), ("link6", fallback)]
+    v.run("sha256sum", "--strict", "--quiet", "-c", HERE.parents[1] / "config" / manifest, cwd=fallback)
     tools = base / "work/kernel-build/scripts/dtc"
     with tempfile.TemporaryDirectory(dir=out) as name:
         tmp = Path(name)
-        root = guest(tmp, docker, base, arm, pkg, fallback)
-        for label, folder in [("full", pkg), ("link6", fallback)]:
+        root = guest(tmp, docker, base, arm, boots)
+        for index, (label, folder) in enumerate(boots):
             kernel, cpio = VOICE["checked_payload"](folder, tmp, label)
             virt, tagged = tmp / "virt.dtb", tmp / (label + ".dtb")
             v.run("qemu-system-aarch64", "-machine", f"virt,dumpdtb={virt}", "-cpu", "cortex-a72",
@@ -145,14 +167,18 @@ def test(base, pkg, fallback, arm, docker, out):
             assert pair.encode() in tree
             PAIR["attach"](tools, virt, tagged, pair)
             layout = v.archive_member(cpio, "etc/ufs-layout")
-            if label == "full":
+            if index == 0:
                 disks = v.prepare_disks(tmp, layout, root, root, io.StringIO())[0]
                 views = v.overlays(tmp, "paired", disks)
                 original = layout
-                markers = ["PHB110_MODULES_PASS", "SALAMI_DOCKER_BRIDGE_MASQUERADE_PASS",
-                           "SALAMI_DOCKER_BRIDGE_DNAT_PASS", "SALAMI_DOCKER_NAT_PASS"]
             else:
                 assert original == layout
+            if label in ("full", "split"):
+                markers = ["PHB110_MODULES_PASS", "SALAMI_DOCKER_BRIDGE_MASQUERADE_PASS",
+                           "SALAMI_DOCKER_BRIDGE_DNAT_PASS", "SALAMI_DOCKER_NAT_PASS"]
+            elif label == "trial":
+                markers = ["PHB110_TRIAL_LEGACY_PASS"]
+            else:
                 markers = ["PHB110_LINK6_RETURN_PASS"]
             output = v.boot(kernel, views, out, label, 480, dtb=tagged)
             v.verify_maps(views, out, label, positive=True)
@@ -163,7 +189,8 @@ def test(base, pkg, fallback, arm, docker, out):
 
 
 if __name__ == "__main__":
-    if not __debug__ or len(sys.argv) != 7:
-        sys.exit("Usage: test-phb110-full.py BASE FULL LINK6 ARM64_ROOT DOCKER_ROOT NEW_OUTPUT")
+    irq_return = len(sys.argv) == 8 and sys.argv[-1] == "--irq-return"
+    if not __debug__ or (len(sys.argv) != 7 and not irq_return):
+        sys.exit("Usage: test-phb110-full.py BASE FIRST RETURN ARM64_ROOT DOCKER_ROOT NEW_OUTPUT [--irq-return]")
     os.umask(0o077)
-    test(*[Path(p).resolve() for p in sys.argv[1:]])
+    test(*[Path(p).resolve() for p in sys.argv[1:7]], irq_return=irq_return)

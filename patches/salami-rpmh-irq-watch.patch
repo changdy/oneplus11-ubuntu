@@ -1,0 +1,102 @@
+Subject: soc: qcom: rpmh: snapshot Salami completion routing on prolonged waits
+
+--- a/drivers/soc/qcom/rpmh-rsc.c
++++ b/drivers/soc/qcom/rpmh-rsc.c
+@@ -16,6 +16,7 @@
+ #include <linux/iopoll.h>
+ #include <linux/irq.h>
+ #include <linux/kernel.h>
++#include <linux/kernel_stat.h>
+ #include <linux/ktime.h>
+ #include <linux/list.h>
+ #include <linux/module.h>
+@@ -1114,6 +1115,42 @@
+ 	return 0;
+ }
+ 
++/* Report delivery problems separately from an unacknowledged MM vote. */
++static int salami_irq_state(int irq, enum irqchip_irq_state which)
++{
++	bool value;
++	int ret = irq_get_irqchip_state(irq, which, &value);
++
++	return ret ? ret : value;
++}
++
++/*
++ * IRQ chip state, CPU counters and RSC status are independent samples.
++ * A real IRQ can race all of them. Never retire a request based on them.
++ * Called outside drv->lock, only on the error path.
++ */
++static void salami_irq_snapshot(struct rsc_drv *drv, const char *where,
++				unsigned long owned, u32 addr, u32 status)
++{
++	const struct cpumask *mask = irq_get_effective_affinity_mask(drv->irq);
++	int cpu = mask ? cpumask_first(mask) : nr_cpu_ids;
++	int pending, active, masked;
++	u32 after;
++
++	if (cpu >= nr_cpu_ids || !cpu_possible(cpu))
++		return;
++
++	pending = salami_irq_state(drv->irq, IRQCHIP_STATE_PENDING);
++	active = salami_irq_state(drv->irq, IRQCHIP_STATE_ACTIVE);
++	masked = salami_irq_state(drv->irq, IRQCHIP_STATE_MASKED);
++	after = readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]);
++	dev_warn_ratelimited(drv->dev,
++		"Salami IRQ %s slots=%#lx addr=%#x rsc=%#x/%#x irq=%d cpu=%d pending=%d active=%d masked=%d count=%u cpu0-irqs=%lu cpu0-block=%u\n",
++		where, owned, addr, status, after, drv->irq, cpu, pending, active, masked,
++		kstat_irqs_cpu(drv->irq, cpu), READ_ONCE(kstat_cpu(0).irqs_sum),
++		READ_ONCE(kstat_cpu(0).softirqs[BLOCK_SOFTIRQ]));
++}
++
+ void rpmh_rsc_batch_timeout(struct rsc_drv *drv,
+ 			    struct rpmh_request *const *sent, int count)
+ {
+@@ -1121,6 +1158,8 @@
+ 	const struct tcs_request *msg, *observed;
+ 	bool guard_enabled = salami_mm_guard_enabled(drv);
+ 	struct mm_boot_sample sample;
++	unsigned long owned = 0;
++	u32 first_addr = 0, status = 0;
+ 	u32 addr, stalled_addr = 0;
+ 	int i, slot, stalled_slot = -1;
+ 
+@@ -1139,6 +1178,9 @@
+ 		if (i == count)
+ 			continue;
+ 
++		if (!owned && msg->num_cmds)
++			first_addr = msg->cmds[0].addr;
++		owned |= BIT(slot);
+ 		addr = salami_find_unacked_mm(drv, slot, msg);
+ 		if (addr) {
+ 			set_bit(slot, drv->tcs_stalled);
+@@ -1146,6 +1188,8 @@
+ 			stalled_addr = addr;
+ 		}
+ 	}
++	if (guard_enabled)
++		status = readl_relaxed(drv->tcs_base + drv->regs[RSC_DRV_IRQ_STATUS]);
+ 	observed = mm_boot_capture_timeout(drv, sent, count, stalled_slot, &sample);
+ 	spin_unlock_irq(&drv->lock);
+ 
+@@ -1155,6 +1199,8 @@
+ 			"Salami MM stall: TCS=%d addr=%#x; overlapping active batches fail until IRQ\n",
+ 			stalled_slot, stalled_addr);
+ 	}
++	if (guard_enabled)
++		salami_irq_snapshot(drv, "batch", owned, first_addr, status);
+ 	if (observed)
+ 		mm_boot_print_timeout(drv, observed, &sample, stalled_addr);
+ }
+@@ -1208,6 +1254,9 @@
+ 	bool pending;
+ 	int ret, i, j;
+ 
++	if (salami_mm_guard_enabled(drv))
++		salami_irq_snapshot(drv, "claim", in_use,
++				    msg->num_cmds ? msg->cmds[0].addr : 0, status);
+ 	ret = irq_get_irqchip_state(drv->irq, IRQCHIP_STATE_PENDING, &pending);
+ 	dev_warn(drv->dev,
+ 		 "TCS wait exceeded %u ms: group=%#x in-use=%#lx irq=%d irq-status=%#x irq-enable=%#x gic-pending=%d\n",

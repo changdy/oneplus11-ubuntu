@@ -29,7 +29,7 @@ def bundle(root):
     return stream.getvalue()
 
 
-def prepare(base, usb, inputs, installed, out, mods):
+def prepare(base, usb, inputs, installed, out, mods, *, irq_trial=None):
     root = mods / "root/lib/modules" / RELEASE
     msm, iris = lab["PAIRS"]["F"][0], mm["IRIS"]
     check(root / "kernel/drivers/gpu/drm/msm/msm.ko", msm)
@@ -50,14 +50,29 @@ def prepare(base, usb, inputs, installed, out, mods):
     hook = once(hook, "__INDEX__", sha((root / "modules.dep.bin").read_bytes()))
     script = once(script, "mm_originals && mm_prepare ||", hook + "mm_originals && mm_prepare && full_prepare ||")
     script = once(script, "if mm_originals &&", "if mm_originals && full_bind &&")
+    extra = [(b"etc/full-modules.tar", payload)]
+    if irq_trial:
+        mode = {"--irq-watch": "watch", "--irq-split": "split"}[irq_trial]
+        extra.append((b"bin/phb110-irq", (HERE / "initramfs/phb110-irq.sh").read_bytes()))
+        # GPT, paired modules and the read-only root have all been checked.
+        # This experiment must never gate switching to the installed root.
+        anchor = "umount /newroot\nenable_userdata\n"
+        script = once(script, anchor, f'''if [ "$board" = salami ]; then
+    if /bin/sh /bin/phb110-irq {mode} >> /run/evidence/report.txt 2>&1; then
+        report "IRQ trial {mode} verified"
+    else
+        report "IRQ trial {mode} skipped or failed, check report"
+    fi
+fi
+''' + anchor)
     staging = out / "full-guard"
     staging.mkdir()
     (staging / "guard-handoff").write_bytes(script.encode())
     data = cpio["compose"]((base / "stock.cpio").read_bytes(), out / "modules",
                            script.encode(), gadget=(usb / "usb-gadget").read_bytes())
     (staging / "guard.cpio").write_bytes(data)
-    voice["stage"](staging, inputs, installed, out, extra_files=[(b"etc/full-modules.tar", payload)])
+    voice["stage"](staging, inputs, installed, out, extra_files=extra)
 
 
 if __name__ == "__main__":
-    prepare(*map(Path, sys.argv[1:]))
+    prepare(*map(Path, sys.argv[1:7]), irq_trial=sys.argv[7] if len(sys.argv) == 8 else None)
