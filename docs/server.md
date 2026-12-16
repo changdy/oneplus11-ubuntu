@@ -20,6 +20,23 @@ sudo exportfs -v
 
 在装有 NFS 客户端的 Linux 电脑上，将 `192.168.1.10` 换成手机地址，然后执行 `sudo mount -t nfs -o vers=4,ro 192.168.1.10:/srv/nfs/share /mnt`。用完执行 `sudo umount /mnt`。若手机上没有其他共享，执行 `sudo systemctl disable --now nfs-server.service` 可关闭服务并取消自启。
 
+### 旧内核的 PHB110 离线包
+
+内置 split1 的 `/proc/config.gz` 显示 `# CONFIG_NFSD is not set`。保留该内核时可用用户态 NFS-Ganesha 和 VFS 后端。它使用 `/etc/ganesha/ganesha.conf`，不读取上面的 `salami.exports`。同一台机器只启动一种服务端。
+
+在构建机的 Git 根目录执行下列命令。`rootfs` 指向可联网、带有 Ubuntu Resolute 软件源索引的 ARM64 Phosh 构建副本，`out` 使用新目录。此入口单独生成升级包，不改动 split1 或 k2 启动镜像。
+
+```bash
+sudo bash scripts/package-phb110-nfs.sh "$rootfs" "$out"
+(cd "$out" && sha256sum -c phb110-nfs.tar.gz.sha256)
+```
+
+将 `phb110-nfs.tar.gz` 传到手机并核对构建机提供的摘要。解压后在包目录运行 `sha256sum -c SHA256SUMS`，再用 `apt-get -s --no-install-recommends --no-remove install ./packages/*.deb` 核对安装计划。包内包含为旧系统准备的依赖，若会替换现有库，先检查版本。安装前确认没有正在使用的 RPC 服务。安装后在配置共享前保持 `nfs-ganesha.service`、`rpcbind.service` 和 `rpcbind.socket` 关闭。
+
+**12 月 16 日验证**　PHB110 / 22811 实机只读核对通过，COS15 831 的 modem、dtbo_a、vendor_boot_a 和 split1 的 boot_a 摘要匹配。运行内核提供 `FHANDLE`，未开启 `NFSD`。模拟安装新增七包，无升级或移除。Ubuntu 未导出当前槽位和解锁状态，尚未在手机安装。
+
+构建机 `/opt/salami-build/nfs-20261216-01/ganesha/` 下的 `bundle2` 另含现机已有的 libevent 和 liburcu，合计九包。用 Ubuntu 26.04.1 ARM64 副本离线安装，在未开启 NFSD 的 Linux 7.3.5 服务器版 QEMU 中验证。首次仅有回环接口时显式绑定地址失败。复验添加隔离 veth，使用默认监听地址，导出仅允许回环客户端只读访问。启动 Ganesha、挂载 NFSv4、文件比对、卸载和停服均通过，见 `install2.log` 和 `retry/serial.log` 的 `GANESHA_PASS`。
+
 ## 在线安装
 
 通过 SSH 登录手机后，在手机上的项目目录执行安装脚本。脚本从现有 APT 软件源安装[服务器软件包](../config/server-packages.txt)，先模拟安装，遇到需要升级或移除已装软件的计划会退出。默认命令可给现有 Docker Engine 补齐插件。
