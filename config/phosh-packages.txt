@@ -46,3 +46,4 @@ nautilus
 gnome-console
 gnome-text-editor
 openssh-server
+nfs-kernel-server

@@ -70,6 +70,9 @@ for i in {1..8}; do
     grep -q "^SALAMI_SERVER_PASS $i " "$out/serial.log"
 done
 grep -Fxq SALAMI_SERVER_ALL_PASS "$out/serial.log"
+if grep -q '^nfs-kernel-server[[:space:]]' "$art/packages.tsv"; then
+    grep -Fxq SALAMI_NFS_V4_PASS "$out/serial.log"
+fi
 grep -Fq 'DOCKER_PRIVATE_PASS Buildx Compose DNS IPv4 IPv6 MASQUERADE DNAT' "$out/serial.log"
 grep -Fxq 'temporary ZRAM device removed' "$out/serial.log"
 grep -Fq 'reboot: Power down' "$out/serial.log"

@@ -44,6 +44,11 @@ mv -T "$base" "$root"
 chmod 755 "$root"
 SALAMI_BUILD_WORK=$work SALAMI_BUILD_KERNEL=$kernel_deb \
     bash "$project/scripts/customize-phosh.sh" "$root"
+# Ship the server without listening for NFS or RPC until the owner opts in.
+systemctl --root="$root" disable nfs-server.service rpcbind.service rpcbind.socket
+test -x "$root/usr/sbin/exportfs"
+test -x "$root/usr/sbin/rpc.nfsd"
+modprobe -d "$root" -S "$release" --show-depends nfsd >/dev/null
 if [[ ${SALAMI_SERVER:-0} == 1 ]]; then
     bash "$project/scripts/stage-phosh-server.sh" "$work"
 fi

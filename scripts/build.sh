@@ -354,7 +354,7 @@ if [[ $profile == phosh ]]; then
     # After switching root, the GPU firmware importer mounts Android vendor read-only.
     "$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" \
         --module EROFS_FS --enable BT_LE --module SND_SOC_TFA987X
-    fragments=("$project/config/docker-netfilter.config")
+    fragments=("$project/config/docker-netfilter.config" "$project/config/phosh-nfs.config")
     if [[ $SALAMI_SERVER == 1 ]]; then
         variant=$variant-server
         fragments+=("$project/config/phosh-server.config")
@@ -584,6 +584,9 @@ write_sources() {
             patch_digest salami-q6apm-spf-ready q6apm-spf-ready
         fi
         printf 'kernel-package-version=%s\n' "$kernel_package_version"
+        if [[ $SALAMI_SERVER != 1 ]]; then
+            source_digest phosh-nfs.config "$project/config/phosh-nfs.config"
+        fi
         if [[ $SALAMI_SERVER == 1 ]]; then
             for file in "${fragments[@]}" "$project/config/phosh-server-packages.txt"; do
                 source_digest "${file##*/}" "$file"

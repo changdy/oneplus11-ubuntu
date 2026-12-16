@@ -87,4 +87,27 @@ for check in cpu smb wireguard containers cockpit zram io routing; do
     fi
 done
 [[ $passed == 8 ]]
+# Older archived images predate the NFS package. Only exercise a disposable
+# QEMU snapshot with loopback networking and an empty exports table.
+if [[ -x /usr/sbin/rpc.nfsd ]]; then
+    check=nfs
+    for unit in nfs-server.service rpcbind.service rpcbind.socket; do
+        state=$(systemctl is-enabled "$unit" || true)
+        echo "$unit: $state"
+        [[ $state == disabled ]]
+        [[ $(systemctl is-active "$unit" || true) == inactive ]]
+    done
+    install -d -m 0755 /srv/nfs/share /etc/exports.d
+    echo salami-nfs > /srv/nfs/share/probe
+    chmod 0644 /srv/nfs/share/probe
+    echo '/srv/nfs/share 127.0.0.1(ro,sync,root_squash,no_subtree_check)' > /etc/exports.d/salami-test.exports
+    systemctl start nfs-server.service
+    exportfs -v
+    mkdir nfs-client
+    mount -t nfs -o vers=4,ro,retry=0 127.0.0.1:/srv/nfs/share nfs-client
+    cmp /srv/nfs/share/probe nfs-client/probe
+    umount nfs-client
+    systemctl stop nfs-server.service
+    echo SALAMI_NFS_V4_PASS
+fi
 echo SALAMI_SERVER_ALL_PASS

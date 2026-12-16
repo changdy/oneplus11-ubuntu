@@ -4,6 +4,22 @@
 
 12 月 16 日，[split1 服务器联合版](phb110-split-server-2026-12-16.md)先通过 ARM64 QEMU，再在 PHB110 完整 Ubuntu 上一次启动通过 CPU 与 I/O 限速、SMB、WireGuard、Docker 双栈网络、Cockpit、ZRAM 和策略路由。手机已回到原 split1，新增功能未常驻。前期[独立测试和纯内存探针记录](phb110-server-2026-12-16.md)保留作对照。下方的在线工具安装脚本不会更换内核或开启这些内核选项。
 
+## NFS 文件共享
+
+新打包的 Phosh 镜像均包含 `nfs-kernel-server`、`nfs-common` 和匹配内核的 `nfsd` 模块，支持 NFSv4。无需设置 `SALAMI_SERVER=1`。默认不开机启动 NFS 或 rpcbind，也不导出目录。旧镜像若缺少 `CONFIG_NFSD`，仅安装软件包无法提供内核服务端。
+
+在可信局域网中，将下例的 `192.168.1.20` 换成获准读取的客户端地址。首次配置时在手机上执行，目标文件为新建的 `salami.exports`。
+
+```bash
+sudo install -d -m 0755 /srv/nfs/share /etc/exports.d
+echo '/srv/nfs/share 192.168.1.20(ro,sync,root_squash,no_subtree_check)' | sudo tee /etc/exports.d/salami.exports
+sudo systemctl enable --now nfs-server.service
+sudo exportfs -rav
+sudo exportfs -v
+```
+
+在装有 NFS 客户端的 Linux 电脑上，将 `192.168.1.10` 换成手机地址，然后执行 `sudo mount -t nfs -o vers=4,ro 192.168.1.10:/srv/nfs/share /mnt`。用完执行 `sudo umount /mnt`。若手机上没有其他共享，执行 `sudo systemctl disable --now nfs-server.service` 可关闭服务并取消自启。
+
 ## 在线安装
 
 通过 SSH 登录手机后，在手机上的项目目录执行安装脚本。脚本从现有 APT 软件源安装[服务器软件包](../config/server-packages.txt)，先模拟安装，遇到需要升级或移除已装软件的计划会退出。默认命令可给现有 Docker Engine 补齐插件。

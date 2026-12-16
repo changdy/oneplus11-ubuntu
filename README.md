@@ -27,6 +27,7 @@
 | --- | --- | --- |
 | RAM 诊断 | `bash scripts/build.sh probe "$HOME/salami-probe"` | `artifacts/boot-ramprobe.img` |
 | 外置 Phosh | [账户、固件与构建命令](docs/build.md#构建镜像) | `boot-phosh-usb.img`、匹配内核包及 `rootfs.tar.xz` |
+| NFS 文件共享 | 普通和服务器版 Phosh 均预装，默认关闭 | [配置共享并启动服务](docs/server.md#nfs-文件共享) |
 | 外置服务器 | Phosh 构建时设 `SALAMI_SERVER=1` | [配置与软件包](docs/phb110-server-2026-12-16.md#构建与复验)及[八项回归](scripts/probes/server/run-qemu.sh) |
 | 现机内置版 | [完整模块与中断分流](docs/phb110-irq-2026-12-16.md#离线复验)，使用 `--full` 和 `--irq-split` | [split1 配套清单](config/phb110-split1-20261216.sha256) |
 | 已运行 Ubuntu 上的工具 | [安装服务器工具](docs/server.md#在线安装) | 补齐用户态工具或 Docker 插件，保留运行内核 |

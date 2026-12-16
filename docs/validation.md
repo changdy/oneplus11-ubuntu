@@ -1,5 +1,11 @@
 # 验证记录
 
+## 12 月 16 日 NFS 服务端
+
+目标为 PHB110 / 22811、COS15 831。本轮仅在 WSL 和 ARM64 QEMU 验证。以 `phosh-adsp-rpmh-trial-server-f0dde104-20261216T025742Z` 的内核配置、initramfs 和 Ubuntu 26.04.1 根文件系统副本为基础，合并 [NFS 配置](../config/phosh-nfs.config)，重编 Linux 7.3.5 和模块，安装 `nfs-kernel-server` 与 `nfs-common` 版本 `1:2.8.5-1ubuntu1`。未通过完整打包入口生成发布镜像，未更新手机。
+
+WSL 试验目录为 `/opt/salami-build/nfs-20261216-01/`。首轮 ZRAM 设备等待超时后恢复，八项通过，新增检查因禁用状态的非零返回值提前退出。修正后用 `retry/smoke.sh` 在 USB 磁盘快照运行[虚拟机测试](../scripts/probes/server/guest.sh)。原八项通过，NFS 和 rpcbind 三个单元均禁用且未运行。启动服务后通过回环地址只读挂载 NFSv4、比对文件、卸载并停止服务，得到 `SALAMI_NFS_V4_PASS`。详见 `build.log`、`apt.log`、`retry/inputs.sha256` 和 `retry/serial.log`。普通版完整构建和真机局域网访问待验。
+
 ## 12 月 16 日构建脚本与服务器回归
 
 仅在构建机验证。沿用 PHB110 / 22811、COS15 831、Ubuntu 26.04.1 ARM64 与 Linux 7.3.5 的已有产物。本轮没有重编内核、生成新镜像或连接手机。WSL 目录为 `/opt/salami-build/cleanup-20261216-DiZEkJJr/`，保留对照脚本、日志和虚拟机命令。
