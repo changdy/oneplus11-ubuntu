@@ -33,7 +33,11 @@ sudo bash scripts/package-phb110-nfs.sh "$rootfs" "$out"
 
 将 `phb110-nfs.tar.gz` 传到手机并核对构建机提供的摘要。解压后在包目录运行 `sha256sum -c SHA256SUMS`，再用 `apt-get -s --no-install-recommends --no-remove install ./packages/*.deb` 核对安装计划。包内包含为旧系统准备的依赖，若会替换现有库，先检查版本。安装前确认没有正在使用的 RPC 服务。安装后在配置共享前保持 `nfs-ganesha.service`、`rpcbind.service` 和 `rpcbind.socket` 关闭。
 
-**12 月 16 日验证**　PHB110 / 22811 实机只读核对通过，COS15 831 的 modem、dtbo_a、vendor_boot_a 和 split1 的 boot_a 摘要匹配。运行内核提供 `FHANDLE`，未开启 `NFSD`。模拟安装新增七包，无升级或移除。Ubuntu 未导出当前槽位和解锁状态，尚未在手机安装。
+**12 月 16 日实机验证**　PHB110 / 22811 的 COS15 831 modem、dtbo_a、vendor_boot_a 和 split1 的 boot_a 摘要匹配。20:41 在配对的 Bootloader Fastboot 复读已解锁、当前 A 槽可启动且成功，正常重启回原内置 Ubuntu 26.04.1 ARM64，核验 Linux 7.3.5 split1、设备树、六盘主备 GPT 和 ext4 根。运行内核提供 `FHANDLE`，未开启 `NFSD`。从 `phb110-nfs-20261216-02` 安装 Ganesha 和 VFS 6.5-8、nfs-common 及依赖，共新增七包，无升级或移除。包 SHA-256 为 `106e1c53a7a5bd63730cfb7d4f2cd9df3dd68723c8d9dfb8e3656dd33d1e5b1e`。
+
+用 `sudo bash scripts/probes/server/check-ganesha.sh` 复验。独立网络命名空间内不运行 rpcbind，首次启动因 RQUOTA 注册失败退出。关闭该选项后成功挂载，首次读取因匿名身份与目录权限不匹配失败。显式设置匿名 UID/GID 为 65534，临时目录属主为 nobody。两次 NFSv4.1 回环读写均通过，串行输出 `read-4MiB-pass`、`write-size=4194304 owner=nobody` 和 `NFS_PHONE_PASS`。原始随机文件、挂载点读回与写回文件逐字节一致。测试中的 `soft` 挂载仅用于限制临时探针等待时间。
+
+测试已卸载并清理。服务端和 rpcbind 均禁用且未运行，宿主 111、2049 端口无监听，无持久共享。软件包及依赖检查通过，临时 Wi-Fi 保活已恢复，systemd 失败单元为零。未刷写或切槽。未目视确认重启画面，未验证其他设备经局域网访问或内核版 NFSD 实机运行。
 
 构建机 `/opt/salami-build/nfs-20261216-01/ganesha/` 下的 `bundle2` 另含现机已有的 libevent 和 liburcu，合计九包。用 Ubuntu 26.04.1 ARM64 副本离线安装，在未开启 NFSD 的 Linux 7.3.5 服务器版 QEMU 中验证。首次仅有回环接口时显式绑定地址失败。复验添加隔离 veth，使用默认监听地址，导出仅允许回环客户端只读访问。启动 Ganesha、挂载 NFSv4、文件比对、卸载和停服均通过，见 `install2.log` 和 `retry/serial.log` 的 `GANESHA_PASS`。
 
