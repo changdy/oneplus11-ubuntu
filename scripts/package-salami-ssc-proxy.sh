@@ -48,7 +48,7 @@ install -m 0755 "$proxy_binary" "$pkg/usr/libexec/iio-sensor-proxy"
 install -m 0644 "$accelerometer_rule" "$pkg/usr/lib/udev/rules.d/"
 install -Dm 0644 "$defaults" "$pkg/usr/share/glib-2.0/schemas/${defaults##*/}"
 
-version=3.9-1+salami2
+version=3.9-1+salami3
 size=$(du -sk --exclude=DEBIAN "$pkg" | cut -f1)
 sed -i -e "s/^Version:.*/Version: $version/" -e "s/^Installed-Size:.*/Installed-Size: $size/" \
     "$pkg/DEBIAN/control"

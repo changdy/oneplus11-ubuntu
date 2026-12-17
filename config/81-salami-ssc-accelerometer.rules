@@ -1,2 +1,5 @@
 # The proxy's 80 rule already supplies ssc-light and the systemd trigger.
 ACTION!="remove", SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-accel"
+# SSC reports X/Y rotated 180 degrees from the screen; flip those axes and keep
+# Z so face-up and face-down stay unchanged for Phosh.
+ACTION!="remove", SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp", ENV{ACCEL_MOUNT_MATRIX}="-1, 0, 0; 0, -1, 0; 0, 0, 1"

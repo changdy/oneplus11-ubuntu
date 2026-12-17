@@ -1,6 +1,17 @@
 # PHB110 自动亮度与旋转
 
-**2026-12-15，ARM64 QEMU 桌面通过，尚未部署到手机。** 目标为国行一加 11
+**2026-12-17：转动方向与物理方向相差 180°，已修正传感器安装矩阵，待重新构建和真机复验。**
+
+12 月 15 日的 QEMU 模型直接把 Phosh 期望的读数写入 libssc 模拟器，未覆盖 SSC
+加速度计 X/Y 相对屏幕旋转 180° 的安装方向。机主在实机启用后反馈旋转方向正好相反。
+[udev 规则](../config/81-salami-ssc-accelerometer.rules)增加
+`ACCEL_MOUNT_MATRIX="-1, 0, 0; 0, -1, 0; 0, 0, 1"`，只翻转 X/Y 并保留 Z 的平放方向。
+代理包版本升至 `3.9-1+salami3`，[桌面回归](../scripts/probes/ssc-display/verify.py)
+改为向模拟器写入翻转后的 SSC 原始 X/Y，继续核对四向变换和平放 `face-up`；
+[启动检查](../scripts/probes/ssc-display/check.sh)同时核对安装矩阵属性。重新构建并安装
+本版后仍需目视确认四向旋转、方向锁和触控坐标。
+
+**2026-12-15，ARM64 QEMU 桌面通过。** 目标为国行一加 11
 PHB110（22811）、ColorOS 15 `PHB110_15.0.0.831(CN01)`、Ubuntu 26.04.1
 `phb110-ubuntu-userdata-20261205T050700Z` 和 [完整整合版](full-2026-12-15.md)
 `full-phb110-20261215-01`。沿用 7.3.5 内核和 Ubuntu Phosh 0.54.0。
