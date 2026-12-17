@@ -34,6 +34,12 @@
 
 为在手机上构建，`apt-get build-dep phosh phoc` 新增了 339 个软件包，并随软件源升级了 29 个既有软件包（包括 `dbus`、`libc6`、`dpkg`、`pango`、`libicu78` 等系统包更新）；没有卸载既有包。完整清单见[升级清单](../build/phosh-preview-20261217/upgraded-packages.tsv)和[新增清单](../build/phosh-preview-20261217/added-packages.txt)。临时 `deb-src` 源已移除，代理隧道已停止；编译依赖和 `/home/salami/phosh-fix` 下的源码、构建目录保留在手机中。
 
+## 后续打包接入
+
+标准 Phosh 构建已接入这两份补丁。[build-rootfs.sh](../scripts/build-rootfs.sh) 在 bootstrap 根副本中调用[build-phosh-preview-packages.sh](../scripts/build-phosh-preview-packages.sh)：只从 `resolute` 软件源取 `phosh`/`phoc` 0.54.0-1 源码，校验六个源码文件的 SHA-256，应用两份补丁并设置为 `0.54.0-1+salami.preview1`，使用 `DEB_BUILD_OPTIONS=nocheck nodoc` 和 `DEB_BUILD_PROFILES=nodoc`。编译副本只在构建期间存在，随后删除；交付镜像由[stage-phosh-preview.sh](../scripts/stage-phosh-preview.sh) 校验并安装三个 deb，要求原装的 `phosh`、`phosh-common`、`phoc` 均为 0.54.0-1，版本不符不会静默退回发行版包。[build-rootfs.sh](../scripts/build-rootfs.sh) 最后再次核对候选版本和 Phoc 中的补丁标记。构建时也可设置 `SALAMI_PHOSH_PREVIEW_DIR` 指向已校验的候选包目录，跳过源码编译。
+
+把本机内置系统（含本轮已安装的编译依赖）复制为临时 ARM64 chroot 后，实际运行了新的源码构建脚本和安装脚本。构建产出三个候选包；安装脚本完成 SHA-256、包版本、架构和 Phoc 补丁标记检查，并成功安装。[chroot 构建日志](../build/phosh-preview-20261217/packaging-test/chroot-build.log) · [构建校验和](../build/phosh-preview-20261217/packaging-test/SHA256SUMS) · [安装清单](../build/phosh-preview-20261217/packaging-test/stage.sha256)。当前建档 Windows 环境没有 WSL，完整 `scripts/build.sh phosh`（含从 bootstrap 根安装编译依赖和最终镜像产物）本轮没有重跑；下次在 Linux 构建机出镜像时需确认该入口。
+
 ## 回退
 
 原版 `phosh`、`phosh-common`、`phoc` 三个 `0.54.0-1` 包保存在手机 `/home/salami/phosh-fix/backup/`，本机另存于[备份目录](../build/phosh-preview-20261217/backup/)。模拟降级确认只会降级这三个包：

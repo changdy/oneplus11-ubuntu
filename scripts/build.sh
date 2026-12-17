@@ -587,6 +587,20 @@ if [[ $profile == phosh ]]; then
     printf 'phosh-torch-name-patch-sha256=%s\n' \
         "$(sha256sum -- "$project/patches/phosh-torch-name.patch" | cut -d ' ' -f 1)" \
         >> "$work/delivery/SOURCES.txt"
+    printf 'phosh-keep-window-preview-patch-sha256=%s\nphoc-thumbnail-render-node-patch-sha256=%s\n' \
+        "$(sha256sum -- "$project/patches/phosh-keep-window-preview.patch" | cut -d ' ' -f 1)" \
+        "$(sha256sum -- "$project/patches/phoc-thumbnail-render-node.patch" | cut -d ' ' -f 1)" \
+        >> "$work/delivery/SOURCES.txt"
+    while read -r digest file; do
+        case "$file" in
+            phosh-common_*) key=phosh-common ;;
+            phosh_*) key=phosh ;;
+            phoc_*) key=phoc ;;
+            *) continue ;;
+        esac
+        printf 'phosh-preview-%s-package=%s\nphosh-preview-%s-sha256=%s\n' \
+            "$key" "$file" "$key" "$digest"
+    done < "$work/delivery/phosh-preview.sha256" >> "$work/delivery/SOURCES.txt"
     printf 'dsi-flip-retry-sha256=%s\n' \
         "$(sha256sum -- "$work/rootfs/usr/lib/salami/dsi-flip-retry.so" | cut -d ' ' -f 1)" \
         >> "$work/delivery/SOURCES.txt"
