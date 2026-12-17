@@ -1,15 +1,17 @@
 # PHB110 自动亮度与旋转
 
-**2026-12-17：转动方向与物理方向相差 180°，已修正传感器安装矩阵，待重新构建和真机复验。**
+**2026-12-17：转动方向与物理方向相差 180°，已修正并在真机确认自动旋转跟随屏幕方向。**
 
 12 月 15 日的 QEMU 模型直接把 Phosh 期望的读数写入 libssc 模拟器，未覆盖 SSC
 加速度计 X/Y 相对屏幕旋转 180° 的安装方向。机主在实机启用后反馈旋转方向正好相反。
 [udev 规则](../config/81-salami-ssc-accelerometer.rules)增加
 `ACCEL_MOUNT_MATRIX="-1, 0, 0; 0, -1, 0; 0, 0, 1"`，只翻转 X/Y 并保留 Z 的平放方向。
-代理包版本升至 `3.9-1+salami3`，[桌面回归](../scripts/probes/ssc-display/verify.py)
+为快速验收，直接在手机上更新同一规则并重新加载 udev、重启 `iio-sensor-proxy`；未重启手机。
+机主现场确认自动旋转方向已与屏幕一致。代理包版本升至 `3.9-1+salami3`，下次完整构建
+需重新打包；[桌面回归](../scripts/probes/ssc-display/verify.py)
 改为向模拟器写入翻转后的 SSC 原始 X/Y，继续核对四向变换和平放 `face-up`；
-[启动检查](../scripts/probes/ssc-display/check.sh)同时核对安装矩阵属性。重新构建并安装
-本版后仍需目视确认四向旋转、方向锁和触控坐标。
+[启动检查](../scripts/probes/ssc-display/check.sh)同时核对安装矩阵属性（QEMU 回归尚未重跑）。
+方向锁、触控坐标、重启后的自动恢复和自动亮度回归仍待复验。
 
 **2026-12-15，ARM64 QEMU 桌面通过。** 目标为国行一加 11
 PHB110（22811）、ColorOS 15 `PHB110_15.0.0.831(CN01)`、Ubuntu 26.04.1
