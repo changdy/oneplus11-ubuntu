@@ -41,10 +41,11 @@
 | `phb110-camera-aux.patch` | 副摄 S5K3P9 / IMX581 / IMX709 所需的 CAMSS RDI0 与 skew-cal 调整 |
 | `phb110-camera-perf.patch` | SM8550 `vb2_dma_contig_memops` 分配器选择（约 30 fps 交付） |
 | `phb110-camera-latency.patch` | `qcom-camss` 开流期间自动申请 `cpu_latency_qos`（`salami_latency_us` 默认 `1000`），替代用户态固定 CPU0 sysfs 约束 |
-| `phb110-cci-fix.patch` | 将 CCI `FAST_PLUS` 模式的 `scl_stretch_en` 置为 `1`（对齐一加 `kalama-camera.dtsi`），并在队列超时时打印 `irq/cur/exec/report` 寄存器 |
+| `phb110-camss-unwind.patch` | `video_start_streaming()` 失败时沿已开启子设备逆序调用 `s_stream(0)` 回滚，避免残留流状态与 `call_s_stream` 警告 |
+| `phb110-cci-fix.patch` | 将 CCI `FAST_PLUS` 模式的 `scl_stretch_en` 置为 `1`，串行化 `cci_xfer()`，在 runtime resume 与切换 master（如 `imx581`↔`imx890`）时执行 `cci_reset()`，并在队列超时时打印 `irq/cur/exec/report` 寄存器 |
 | `libcamera-imx890-gain.patch` | **用户态离线候选**（未接入默认构建）：注册 libcamera `CameraSensorHelperImx890`，见 [`tools/camera/README.md`](../tools/camera/README.md) |
 
-后摄对焦马达树外驱动位于 [`drivers/camera/phb110-vcm/`](../drivers/camera/phb110-vcm/README.md)（支持 `ak7377` 主摄 `0x0c` / 超广 `0x74` 及 `dw9800s` 长焦 `0x0c`，延迟至 `open()` 初始化以避免主摄断电时总线超时，已接入 `scripts/build.sh` 与 `--ram-cal/--ram-still/--ram-soak`）。
+后摄对焦马达树外驱动位于 [`drivers/camera/phb110-vcm/`](../drivers/camera/phb110-vcm/README.md)（支持 `ak7377` 主摄 `0x0c` / 超广 `0x74` 及 `dw9800s` 长焦 `0x0c`，首次 `V4L2_CID_FOCUS_ABSOLUTE` 写入时惰性激活，`dw9800s` 采用硬件 SAC3 直写，已接入 `scripts/build.sh`、`build-phb110-camera-trial.sh` 与 `--ram-cal/--ram-still/--ram-soak`）。
 
 ## 3. 通话语音（`scripts/build.sh voice` 与 `SALAMI_VOICE_AUDIO=1`）
 

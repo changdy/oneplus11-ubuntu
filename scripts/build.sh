@@ -535,7 +535,7 @@ if [[ $camera_support == 1 ]]; then
     if [[ $camera_aux == 1 ]]; then
         camera_patches+=(phb110-camera-aux)
     fi
-    camera_patches+=(phb110-camera-latency phb110-cci-fix)
+    camera_patches+=(phb110-camera-latency phb110-camss-unwind phb110-cci-fix)
     for patch in "${camera_patches[@]}"; do
         git -C "$work/kernel" apply "$project/patches/$patch.patch"
     done

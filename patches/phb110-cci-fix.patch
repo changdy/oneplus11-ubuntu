@@ -1,6 +1,23 @@
 --- a/drivers/i2c/busses/i2c-qcom-cci.c
 +++ b/drivers/i2c/busses/i2c-qcom-cci.c
-@@ -301,8 +301,12 @@
+@@ -8,6 +8,7 @@
+ #include <linux/io.h>
+ #include <linux/interrupt.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
+@@ -127,6 +128,8 @@
+ 	const struct cci_data *data;
+ 	struct clk_bulk_data *clocks;
+ 	int nclocks;
++	struct mutex lock;
++	int last_master;
+ 	struct cci_master master[NUM_MASTERS];
+ };
+ 
+@@ -301,8 +304,12 @@
  
  	if (!wait_for_completion_timeout(&cci->master[master].irq_complete,
  					 CCI_TIMEOUT)) {
@@ -15,7 +32,62 @@
  		cci_reset(cci);
  		return -ETIMEDOUT;
  	}
-@@ -749,7 +753,7 @@
+@@ -426,7 +433,16 @@
+ 
+ 	ret = pm_runtime_get_sync(cci->dev);
+ 	if (ret < 0)
+-		goto err;
++		goto err_put;
++
++	mutex_lock(&cci->lock);
++	if (cci->last_master >= 0 && cci->last_master != cci_master->master) {
++		ret = cci_reset(cci);
++		if (ret < 0) {
++			cci->last_master = -1;
++			goto err_unlock;
++		}
++	}
+ 
+ 	for (i = 0; i < num; i++) {
+ 		if (msgs[i].flags & I2C_M_RD)
+@@ -445,7 +461,11 @@
+ 	if (!ret)
+ 		ret = num;
+ 
+-err:
++	cci->last_master = (ret == num) ? cci_master->master : -1;
++
++err_unlock:
++	mutex_unlock(&cci->lock);
++err_put:
+ 	pm_runtime_put_autosuspend(cci->dev);
+ 
+ 	return ret;
+@@ -488,7 +508,13 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	cci_init(cci);
++	ret = cci_reset(cci);
++	if (ret) {
++		cci_disable_clocks(cci);
++		return ret;
++	}
++
++	cci->last_master = -1;
+ 	return 0;
+ }
+ 
+@@ -515,6 +541,8 @@
+ 		return -ENOMEM;
+ 
+ 	cci->dev = dev;
++	mutex_init(&cci->lock);
++	cci->last_master = -1;
+ 	platform_set_drvdata(pdev, cci);
+ 	cci->data = device_get_match_data(dev);
+ 	if (!cci->data)
+@@ -749,7 +777,7 @@
  		.thd_dat = 16,
  		.thd_sta = 15,
  		.tbuf = 24,

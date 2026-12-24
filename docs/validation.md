@@ -1,5 +1,29 @@
 # 验证记录
 
+## 12 月 24 日四摄切换卡死修复与内置常驻集成（split-cam1）
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64（`phb110-ubuntu-userdata-20261205T050700Z`）、Linux 7.3.5。
+
+- **范围**：完成 #2（修复 `imx581`→`imx890` 同总线切换卡死与 `call_s_stream` 内核警告）与 #3（将四摄驱动与 `libcamera` 链路常驻集成到内置 `boot_a` + `userdata`，保留 `split1` IRQ 分流、Docker 网桥、Iris v3、通话及音频修复）。#1（色彩/亮度校准，`uncalibrated.yaml` / `CameraSensorHelper`）按机主选择暂缓。
+- **内核修复**：
+  - [`patches/phb110-cci-fix.patch`](../patches/phb110-cci-fix.patch)（`i2c-qcom-cci.c`）：保留 `FAST_PLUS` 的 `scl_stretch_en=1` 与超时诊断；增加互斥锁与 `last_master` 跟踪，在 `cci_resume_runtime()` 及 `cci_xfer()` 跨 master（如 `imx581` master 1 ↔ `imx890` master 0）切换时执行 `cci_reset()`。
+  - [`patches/phb110-camss-unwind.patch`](../patches/phb110-camss-unwind.patch)（`camss-video.c`）：`video_start_streaming()` 任一子设备 `s_stream(1)` 失败时，逆序调用已启动子设备的 `s_stream(0)`，避免残留 `enabled_streams` 触发 `call_s_stream` 警告并锁死后续开流。
+- **ARM64 QEMU（非实机）**：
+  - `cam-app7`（临时只读覆盖层版）通过六盘只读 QEMU 回归。
+  - `split-cam1`（[`scripts/peripherals/build-phb110-split-camera.sh`](../scripts/peripherals/build-phb110-split-camera.sh) 构建，无计时器、可读写 `userdata`，清单 [`config/phb110-split-cam1-20261224.sha256`](../config/phb110-split-cam1-20261224.sha256)）通过 ARM64 QEMU 回归（`build/split-camera-20261224/split-cam1/qemu.log`）：可读写 `ext4` 根、7 个相机/heap 模块齐备、磁盘 1–5 零覆盖层写入、且同盘回退启动原 `split1` 正常。
+  - 核对 `split-cam1` `vmlinux.symvers` 与 `audio-fix-20261224-01/modules/abi.base`：`0` 个符号移除，4 个新增符号均与音频无关，兼容 `/usr/local/lib/salami-audio-fix/*.ko`。
+- **真机临时 `fastboot boot` 验收（未改写分区）**：
+  1. `cam-app7`（`boot.img` SHA-256 `12a81330dca770a17dc4df86dafedd4b81246c3c6a67387dbf952c72c7e300a3`）：`stress-switch.sh`（`cam` CLI）连切 **12/12 PASS**（含背靠背及 2.2 秒自动挂起后的 `imx581`↔`imx890` 切换），`GST_RC=0`（0.468s），`0` 条 CCI `-110` 超时，`0` 条 `call_s_stream`/内核警告，`0` ECC/CRC/溢出/SMMU 错误。日志：`build/camera-20261224/cam-app7/stress-switch.txt`。
+  2. `split-cam1`（`boot.img` SHA-256 `15a77e4333e4a8c9e8f0fdd7e4dfa0b0d896795bab23a445894d3a75e75463b7`）：刷前临时启动验证 `ALL_VERIFY_TRIAL_PASS`（`build/split-camera-20261224/split-cam1/trial-verify.txt`），PipeWire 冷启动自动枚举 4 路 `[libcamera]`，GStreamer `libcamerasrc` 12/12 切换全通过（`ZERO_NEW_ERRORS`），10 项核心服务、`docker0`、Wi-Fi、蓝牙、USB NCM、音频修复与 IRQ 分流均正常。唯一临时预期失败项为 `salami-ssc-display.service`（当时 `boot_a` 仍为 `split1`）。
+- **用户态部署与兼容性更新（未引入 Qt6 或降级冲突）**：
+  - 仅在已有的 `libcamera0.7`（`0.7.0-1ubuntu2`）上安装官方签名包 `libcamera-ipa`（`0.7.0-1ubuntu2`）与 `libspa-0.2-libcamera`（`1.6.2-1ubuntu1.3`）；未常驻 `libcamera-tools` / `libevent-pthreads-2.1-7t64`（因现机 `resolute-updates` 已有较新 `libevent-core-2.1-7t64=2.1.12-stable-10ubuntu0.3` 且 `qcam` 依赖 Qt6）。`dpkg --audit` 为空，`salami-iris-boot` 9 项校验全通过。
+  - 配置 `/etc/modprobe.d/salami-camera.conf`（冷启动屏蔽 5 个相机模块）、`/etc/udev/rules.d/65-salami-camera-perms.rules`、`/etc/systemd/system/salami-camera-bringup.service`（含 `ConditionPathExists=/sys/bus/platform/devices/acb7000.isp` 及显式 `ln -sf system /dev/dma_heap/linux,cma`，因 udev 会将 `,` 转义为 `_`）和 `/etc/systemd/user/wireplumber.service.d/99-salami-camera.conf`（`LIBCAMERA_SOFTISP_MODE=cpu`，目录 `0755`）。
+  - 同步更新三处板级校验以同时兼容 `split1` 与 `split-cam1`：[`scripts/peripherals/phb110-dockerd.sh`](../scripts/peripherals/phb110-dockerd.sh)（`/usr/local/lib/salami/phb110-dockerd`）、`/usr/local/lib/salami-audio-fix/apply`（原始 SHA-256 记录于 `build/split-camera-20261224/split-cam1/audio-fix-orig.txt`）以及 `/var/lib/salami-ssc-display/bin/boards` 与 `early.sha256`（原始 SHA-256 记录于 `ssc-boards-orig.txt`）。
+- **内置 `boot_a` 刷写与普通重启验收**：
+  - 按 `partition-check.sh` 规范仅写入 `boot_a`（`sde13`，192 MiB，`conv=fsync,notrunc`、`flushbufs`、恢复 `sde`/`sde13` 只读），`O_DIRECT` 全量回读 SHA-256 为 `15a77e4333e4a8c9e8f0fdd7e4dfa0b0d896795bab23a445894d3a75e75463b7`，`boot_b`（`82f66327...`）及六盘主备 GPT 全部匹配未变（`build/split-camera-20261224/split-cam1/flash-log.txt`）。回退基线保留 `split1`（`295225e10b806e48ffc9ac9b4d432e9b8a541e752c853c0932104f6d9e233c3e`）与 `k2`（`8bfc017f64f4f98782a3b004d151fe4f78ef37579fad7cfd2db30d1b321acd46`）。
+  - 普通重启（非 `fastboot boot`）后 `ALL_VERIFY_INSTALLED_PASS`（`build/split-camera-20261224/split-cam1/installed-verify.txt`）：`NOTES=e643efa2...`、`TRIAL=no`、**`SYS_STATE=running`、`FAILED_UNITS=` 为空**、`salami-ssc-display.service` 与全部 10 项核心服务 `active`、`apps_rsc` IRQ14 在 CPU1 / `ufshcd` IRQ163 在 CPU2、`apm_timeout=0`、`gpr_unreg=0`、`severe=0`、`pstore=0`、`docker0` 就绪、Wi-Fi `carrier=1`、USB `high-speed`、`BT_HCI0 Powered: yes`、限充 `75/80`、7 个相机/heap 模块与 `/dev/dma_heap/linux,cma -> system` 就绪、PipeWire 冷启动自动枚举 4 路 `[libcamera]`（`s5k3p9`/`imx709`/`imx581`/`imx890`）、GStreamer `libcamerasrc` 12/12 切换通过（0.25–0.48s，`ZERO_NEW_ERRORS`、`crc_at_1_10_20_30=0/0/0/0`、`read err=0`、`stop=0 rails=0`）。
+- **边界与待验**：本轮刷写后普通重启尚未目视实屏，待机主解锁屏幕打开“相机”应用复核四摄预览与切换画面；#1 色彩与亮度校准仍暂缓。顺带记录：从 `cam-app7` 返回 `split1` 时偶发一次显示 `enc35 frame done timeout`（与摄像头改动无关），一次普通重启后 `DPU_ERRS=0` 恢复正常。
+
 ## 12 月 24 日音频 APM 超时与 GPR 端口未注册报错修复
 
 目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64（`phb110-ubuntu-userdata-20261205T050700Z`）、Linux 7.3.5 `split1`（`/sys/kernel/notes` 为 `1078b6d77b474e42...`）。

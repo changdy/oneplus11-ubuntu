@@ -60,7 +60,7 @@ camera_patches=(
     phb110-camera-perf salami-imx890-power-up phb110-imx890-cphy
     phb110-imx890-salami-tables phb110-imx890-salami-mode phb110-imx890-rx
     phb110-imx890-rdi phb110-imx890-rup phb110-imx890-stream phb110-imx890-stop
-    phb110-camera-aux phb110-camera-latency phb110-cci-fix
+    phb110-camera-aux phb110-camera-latency phb110-camss-unwind phb110-cci-fix
 )
 
 # 1. Build camera kernel modules against m1's exact vmlinux ABI and merge into modroot.
@@ -192,7 +192,11 @@ ExecStart=/usr/bin/sh -c 'for m in system_heap cma_heap i2c-qcom-cci imx890 phb1
 [Install]
 WantedBy=multi-user.target
 UNIT
-mkdir -p "$units/multi-user.target.wants"
+mkdir -p "$units/multi-user.target.wants" "$ov/etc/systemd/user/wireplumber.service.d"
+cat > "$ov/etc/systemd/user/wireplumber.service.d/99-salami-camera.conf" <<'EOF'
+[Service]
+Environment=LIBCAMERA_SOFTISP_MODE=cpu
+EOF
 ln -s ../salami-camera-bringup.service "$units/multi-user.target.wants/"
 cat > "$units/salami-rpmh-trial-return.service" <<'UNIT'
 [Unit]
@@ -322,6 +326,31 @@ else:
     raise ValueError("missing UFS PHY")
 
 (staging / "guard.cpio").write_bytes(cpio_data)
+# Check prebuilt voice input manifests against git HEAD if working tree has unrelated voice edits.
+import subprocess
+vroot = out / "voice-root"
+for part in ("modules", "format", *voice["PACKAGES"]):
+    manifest = voice_dir / part / "inputs.sha256"
+    if not manifest.is_file():
+        continue
+    for line in manifest.read_text().splitlines():
+        want, rel = line.split()
+        dst = vroot / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        src_path = repo / rel
+        if sha(src_path.read_bytes()) == want:
+            if not dst.exists():
+                dst.symlink_to(src_path)
+        else:
+            body = subprocess.check_output(["git", "-C", str(repo), "show", f"bd80720:{rel}"])
+            voice["need"](sha(body) == want, f"voice input mismatch at bd80720: {rel}")
+            dst.write_bytes(body)
+for extra_rel in ("scripts/phb110-initramfs.py", "scripts/initramfs/usb-voice-stage.sh"):
+    dst = vroot / extra_rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if not dst.exists():
+        dst.symlink_to(repo / extra_rel)
+voice["install_inputs"].__globals__["ROOT"] = vroot
 voice["stage"](staging, voice_dir, archive, out, extra_files=extra, require_voice=True)
 PY
 

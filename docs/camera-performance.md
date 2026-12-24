@@ -80,7 +80,7 @@ python3 -B scripts/probes/test-salami-perf-report.py
 python3 -B scripts/probes/report-salami-perf.py build/camera-20261215/cam26
 ```
 
-## 2026 年 12 月 24 日增益、对焦马达与 3000 帧长测（cam6–cam9）
+## 2026 年 12 月 24 日增益、对焦马达与 3000 帧长测（cam6–cam11）
 
 同机 PHB110（22811）、ColorOS 15 `PHB110_15.0.0.831(CN01)` 底包、Linux 7.3.5、解锁 A 槽。全部实机测试仅通过 Bootloader Fastboot 的 `fastboot boot` 临时加载到 RAM，未刷写 `boot_a` 或改动任何内置分区。无人值守运行期间后摄面朝暗处，亮场光学对焦锐度对比与人眼画质验收仍需现场配合。
 
@@ -89,7 +89,8 @@ python3 -B scripts/probes/report-salami-perf.py build/camera-20261215/cam26
 | `cam6` | `--ram-cal` | `919d3d61410680e535a5601b11cda9708af69179b0cb5511b5718ad15e955e99` | 驱动内延迟约束 `driver_qos=1000`、`cpu0_sysfs_qos=0` 四摄全 `over_50ms=0`；实测确认 `imx581` 为 10 位 `1024/(1024-reg)`（16× 上限 `960`）、`imx709` 为 14 位 `16384/(16384-reg)`（16× 上限 `15360`）、`s5k3p9` 上限 `512`（`reg/32`）；`ak7377 3-0074` 与 `dw9800s 4-000c` 首次激活扫焦成功，`2-0074` 返回 `-ENXIO`（后经只读解析原厂 `odm_a` 模组证实主摄马达为 7 位 `0x0c`） |
 | `cam7` | `--ram-still` | `34f653113182bd6f48dc6184ace40cf36d73ae81dc672325e4b888e835ea1113` | `capture_rc=0`；四张 RAW10 实拍图经 USB 校验并本地解码为 PPM；`imx890`（`gain=15360`）、`s5k3p9`（`gain=349`，`mean` 66.45→143.39）、`imx581`（`gain=960`）、`imx709`（`gain=15360`）；三颗后摄马达 `ak7377 2-000c`（`best_pos=160`）、`ak7377 3-0074`（`best_pos=432`）、`dw9800s 4-000c`（`best_pos=432`）全部完成粗→细对比度扫焦并归位 `enabled=0`；`imx709` 偶发 1 次 `133.00 ms` 间隔 |
 | `cam8` | `--ram-soak` | `102a76a70165cdfb4aa23ea3d28d464ad46ffcc65fdcdab6254639d6bd4c8dac` | `capture_rc=0`；合计 3,000 帧、549 次流中 CCI 写入（曝光 + 增益 + 后摄对焦）`errors=0`、ECC/CRC/溢出/SMMU/内核告警全 0；中断拆分实测生效（CSID0..2 全在 CPU1，CCI0/1 全在 CPU2）；`imx890`/`s5k3p9`/`imx581` 全 `over_50ms=0`；定位 `imx709` 49 次 `>50 ms` 精确对应 `dw9800s` 49 次冗余软件步进轮询 |
-| `cam9` | `--ram-soak` | `ff6fa09e608bc390866eefbe14eb974ab09850abbb872fe712104721cfe24986` | 已合入 `dw9800s` 硬件 SAC3 直写修复（[phb110-vcm.c](../drivers/camera/phb110-vcm/phb110-vcm.c)）；离线单测与 ARM64 QEMU 回归通过，**待机主空闲后执行实机长测** |
+| `cam9` | `--ram-soak` | `ff6fa09e608bc390866eefbe14eb974ab09850abbb872fe712104721cfe24986` | 已合入 `dw9800s` 硬件 SAC3 直写修复（[phb110-vcm.c](../drivers/camera/phb110-vcm/phb110-vcm.c)）；离线单测与 ARM64 QEMU 回归通过（后被包含 `libcamera` 适配的最新构建 `cam11` 替代实测） |
+| `cam11` | `--ram-soak` | `6320b1e72f9615fa126029c5374f822c2d996ad46abaa1ffd82409521478863a` | 基于最新 `phb110-aux.c`（`HBLANK`/`VBLANK`/`get_selection`/`fwnode_properties`）与惰性激活 `phb110-vcm.c`（`dw9800s` 硬件 SAC3 直写）；`capture_rc=0`；**四摄 3,000 帧全部 `over_50ms=0`、`gaps=0`、`adjacent_equal_stats=0`，549/549 次流中 CCI 写入 `errors=0`，ECC/CRC/溢出/SMMU/内核告警全 0** |
 
 `cam8` 四摄 3,000 帧实测明细（启用 [phb110-camera-latency.patch](../patches/phb110-camera-latency.patch) `salami_latency_us=1000`、[phb110-cci-fix.patch](../patches/phb110-cci-fix.patch) `scl_stretch_en=1`，`cpu0_sysfs_qos=0`）：
 
@@ -102,4 +103,38 @@ python3 -B scripts/probes/report-salami-perf.py build/camera-20261215/cam26
 
 中断亲和性（`/proc/interrupts` 实测累计，拆分前掩码均为 `ff`）：`ac15000.cci`（IRQ 167）迁至 CPU2（`04`，CPU0=5 / CPU2=2488），`ac16000.cci`（IRQ 168）迁至 CPU2（`04`，CPU0=5 / CPU2=16567）；`csid0..2`（IRQ 182/183/184）迁至 CPU1（`02`，CPU0=0 / CPU1=601, 902, 1506）。超广角 IMX581 在 900 帧 + 177 次 CCI 写入下最大间隔 34.54 ms，历史 62.98 ms / 54.42 ms 抖动未再复现。
 
-`cam8` 中长焦 IMX709 的 `49` 次 `>50 ms` 与每 15 帧触发的 `749 / 15 = 49` 次 `dw9800s` 对焦切换（`256↔768`）一一对应：此前驱动对已启用硬件 SAC3 阻尼的 `dw9800s` 仍做 16 步软件拆分并逐级轮询 `0x05`，阻塞单线程 `VIDIOC_QBUF` 约 130 ms。`cam9` 已改为直接调用 `vcm_set_pos()` 交由硬件 SAC3 完成阻尼移动，离线单测与 QEMU 已通过，待实机复验。
+`cam8` 中长焦 IMX709 的 `49` 次 `>50 ms` 与每 15 帧触发的 `749 / 15 = 49` 次 `dw9800s` 对焦切换（`256↔768`）一一对应：此前驱动对已启用硬件 SAC3 阻尼的 `dw9800s` 仍做 16 步软件拆分并逐级轮询 `0x05`，阻塞单线程 `VIDIOC_QBUF` 约 130 ms。改为直接调用 `vcm_set_pos()` 交由硬件 SAC3 完成阻尼移动后，`cam11` 实机复测结果如下（`capture_rc=0`、`driver_qos=1000`、`cpu0_sysfs_qos=0`）：
+
+| 镜头 | 帧数 | 交付帧/秒 | `gaps` | `over_50ms` | 帧间隔范围，毫秒 | 流中 CCI 写入 / 错误 | ECC / CRC / 溢出 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 主摄 IMX890 | 750 | 30.01 | 0 | 0 | 33.23–33.40 | 147 / 0 | 0 / 0 / 0 |
+| 前摄 S5K3P9 | 600 | 30.28 | 0 | 0 | 32.94–33.10 | 78 / 0 | 0 / 0 / 0 |
+| 超广角 IMX581 | 900 | 30.01 | 0 | 0 | 33.06–33.57 | 177 / 0 | 0 / 0 / 0 |
+| 长焦 IMX709 | 750 | 30.08 | 0 | 0 | 33.15–33.37 | 147 / 0 | 0 / 0 / 0 |
+
+`cam11` 中断亲和性（`/proc/interrupts`）：`ac15000.cci`（IRQ 167）迁至 CPU2（CPU0=5 / CPU2=2488），`ac16000.cci`（IRQ 168）迁至 CPU2（CPU0=5 / CPU2=3579）；`csid0..2`（IRQ 182/183/184）迁至 CPU1（CPU0=0 / CPU1=601、902、1503）。`SMMU fault messages=0`，`Kernel warnings=0`。随后正常返回 Bootloader 并重启回内置 `split1`。
+
+## 2026 年 12 月 24 日 `libcamera 0.7` / PipeWire / `gnome-snapshot` 临时实机验证（cam-app4–cam-app6）
+
+使用 [build-phb110-camera-trial.sh](../scripts/peripherals/build-phb110-camera-trial.sh) 基于 `k1` 内核树构建完整 Ubuntu 临时试启动镜像（**仅通过 `fastboot boot` 临时运行**：六个 UFS 盘全只读 `ro=1`、`userdata` 使用 `ro,noload`、内存 OverlayFS 叠加 `libcamera-ipa 0.7.0`、`libspa-0.2-libcamera 1.6.2`、`cam` 及 7 分钟自动返回定时器与 8 分钟内核兜底，未刷写分区）。所有候选构建均先通过 ARM64 QEMU 六盘只读回归。
+
+- **`cam-app2` / `cam-app3`（失败排查，已自动回退，`pstore` 为空）**：`cam-app2` 因打包脚本 `umask 077` 导致叠加层 `/etc` 权限为 `0700`（已修复并加入 QEMU 非 root 读校验）；`cam-app3` 冷启动并发自动加载相机模块触发 SSH 握手超时（由 480s 兜底返回 `split1`）。
+- **`cam-app4`**（`694136a35bfad6833e1940809e624e05c4779b6c210e3a21a1b714ae9686d89a`）：冷启动阶段屏蔽 5 个相机模块后 63 秒连通 SSH；手动顺序加载 `system_heap`、`cma_heap`、`i2c-qcom-cci`、`imx890`、`phb110-aux`、`phb110-vcm`、`qcom-camss` 全 `RC=0`。定位并修复 `dma_heap` 命名差异（内核导出 `default_cma_region`（128 MiB）+ `reserved` + `system`，`libcamera 0.7` 按序查找 `linux,cma` → `reserved` → `system`）；软链 `/dev/dma_heap/linux,cma -> system` 后：
+  - `s5k3p9`（`-c 1`）：**30.28 fps**（5/5 帧，15,925,248 B）
+  - `imx709`（`-c 2`）：**30.08 fps**（5/5 帧，29,503,488 B）
+  - `imx581`（`-c 3`）：**30.01 fps**（5/5 帧，48,384,000 B）
+  - `LIBCAMERA_SOFTISP_MODE=cpu gst-launch-1.0 libcamerasrc ! video/x-raw,width=640,height=480 ! fakesink num-buffers=5` **0.46 秒 EOS 通过**；未设 `LIBCAMERA_SOFTISP_MODE=cpu` 时自动尝试 Adreno OpenGL ES 3.2 eGL SoftISP 并在 15 秒内未完成。
+  - PipeWire（`_greetd` 活动席位）枚举全部 4 颗 `[libcamera]` 设备与 `Video/Sources`（1 颗内置前摄 + 3 颗内置后摄）。
+- **`cam-app5`**（`deb23d5d13ab3793e39dfa3dd0e245f2c3fc377e31ae84907602d6df23a673da`）：新增开机后服务 `salami-camera-bringup.service` 自动顺序加载并创建 `linux,cma -> system`；单独先测主摄 `imx890`（`-c 4`）**30.03 fps**（5/5 帧，50,331,648 B，`CSID0 done_irqs=14 ecc=0 crc=0 overflow=0`、`frame count=23/25 read err=0`）。
+- **`cam-app6`**（`7d0f88c47dc7f974b9ed3a0996d2d8ef3281552033fefda5306e9af9023a7af0`）：将 `LIBCAMERA_SOFTISP_MODE=cpu` 固化至 `/etc/systemd/user/wireplumber.service.d/99-salami-camera.conf`。**机主实屏打开 `gnome-snapshot` 50.0（“相机”），确认零报错进入实时取景画面**；内核日志记录同一会话内依次切换全部四摄：`s5k3p9`（589 帧）→ `imx890`（284 帧、`read err=0`）→ `imx581`（690 帧）→ `imx709`（264 帧）→ `s5k3p9`（147 帧），以上全部 `ecc=0 crc=0 overflow=0`。
+
+**实机目视确认后待修的两项体验问题：**
+
+1. **色彩与亮度异常（按机主选择暂缓）**：`libcamera 0.7` 目前回退至 `uncalibrated.yaml`，且 `ipa_soft_simple.so` 缺少四颗传感器的 `CameraSensorHelper`（日志提示 `Failed to create camera sensor helper for s5k3p9 / imx709 / imx581 / imx890`）。
+2. **切回主摄时卡死（已修复并通过真机验收）**：使用超广角 `imx581`（`cci0` master 1）后再切回主摄 `imx890`（`cci0` master 0）时，首条寄存器写入 `0x0136` 曾稳定复现 `i2c-qcom-cci ac15000.cci: master 0 queue 0 timeout irq=0x00000000 cur=1 exec=3 report=0x00000000`（`-110`），且异常恢复路径伴随 `call_s_stream+0xec / video_start_streaming+0x124` 内核警告。
+
+## 2026 年 12 月 24 日切换卡死修复（cam-app7）与内置常驻集成（split-cam1）
+
+- **根因与补丁**：[`patches/phb110-cci-fix.patch`](../patches/phb110-cci-fix.patch) 增加 CCI 互斥锁与 `last_master` 跟踪，在 `cci_resume_runtime()` 及跨 master 切换时调用 `cci_reset()`；新增 [`patches/phb110-camss-unwind.patch`](../patches/phb110-camss-unwind.patch) 在 `video_start_streaming()` 失败时逆序调用已开启子设备的 `s_stream(0)`。
+- **临时启动 `cam-app7`（`12a81330dca770a17dc4df86dafedd4b81246c3c6a67387dbf952c72c7e300a3`）**：真机运行 `stress-switch.sh`（`cam` CLI）完成 12 轮四摄切换（含背靠背及 2.2s 自动挂起后的 `imx581`↔`imx890`），**`PASS=12/12 FAIL=0 GST_RC=0`**（0.468s），0 CCI `-110` 超时、0 内核警告、0 ECC/CRC/溢出/SMMU 错误。
+- **内置常驻 `split-cam1`（`15a77e4333e4a8c9e8f0fdd7e4dfa0b0d896795bab23a445894d3a75e75463b7`）**：由 [`scripts/peripherals/build-phb110-split-camera.sh`](../scripts/peripherals/build-phb110-split-camera.sh) 构建，通过 ARM64 QEMU 可读写 + 磁盘 1–5 零写入 + `split1` 回退启动回归；仅安装官方签名 `libcamera-ipa` 与 `libspa-0.2-libcamera`（复用已有 `libcamera0.7`），并同步更新 `phb110-dockerd`、`salami-audio-fix/apply` 与 `salami-ssc-display/bin/boards`。先经临时 `fastboot boot` 演练通过（`ALL_VERIFY_TRIAL_PASS`），再原子写入 `boot_a` 并完成 192 MiB `O_DIRECT` 回读验证；普通重启后 **`ALL_VERIFY_INSTALLED_PASS`**（`SYS_STATE=running`、零失败单元、PipeWire 冷启动自动枚举 4 路 `[libcamera]`、GStreamer `libcamerasrc` 12/12 切换 0.25–0.48s、`ZERO_NEW_ERRORS`）。回退基线保留 `split1`（`295225e1...`）与 `k2`（`8bfc017f...`）。详见 [验证记录](validation.md#12-月-24-日四摄切换卡死修复与内置常驻集成split-cam1)。重启后实屏目视待机主确认。

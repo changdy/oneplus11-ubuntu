@@ -1,6 +1,6 @@
 # PHB110 后置主摄 IMX890
 
-后续 [cam26 帧率复测](camera-performance.md#cam26)保持 4096×3072，主摄逐帧抽样 300 帧，交付 30.01 帧/秒。2026-12-24 [cam7 与 cam8](camera-performance.md#2026-年-12-月-24-日增益对焦马达与-3000-帧长测cam6cam9)进一步打通主摄对焦马达 `ak7377 2-000c`（经只读解析原厂 `odm_a` 模组确认 8 位 `0x18` → 7 位 `0x0c`，延迟至 `open()` 激活消除 `cci0_i2c0` 超时），并在 750 帧、147 次流中 CCI 写入、驱动内延迟约束与中断拆分下跑通 30.01 帧/秒、`over_50ms=0`、`max=33.43 ms`。前摄 S5K3P9、超广角 IMX581 和长焦 IMX709 的独立驱动、切换测试和接收错误计数见[三颗副摄实机记录](camera-aux.md)。
+后续 [cam26 帧率复测](camera-performance.md#cam26)保持 4096×3072，主摄逐帧抽样 300 帧，交付 30.01 帧/秒。2026-12-24 [cam11](camera-performance.md#2026-年-12-月-24-日增益对焦马达与-3000-帧长测cam6cam11) 使用惰性激活 `ak7377 2-000c`、驱动内延迟约束、CCI `scl_stretch_en=1` 与中断拆分完成 750 帧长测（30.01 帧/秒、`over_50ms=0`、`max=33.40 ms`、147/147 次流中 CCI 零错、`SMMU=0`、`Kernel warnings=0`）。同日已修复 `imx581`→`imx890` 同总线（`cci0`）切换超时与 `call_s_stream` 警告（`cam-app7` 12/12 通过），并将四摄与 `libcamera` 链路常驻集成到内置 `boot_a`（`split-cam1`，普通重启 `ALL_VERIFY_INSTALLED_PASS`、零失败单元、PipeWire 自动枚举 4 路 `[libcamera]`、GStreamer 12/12 切换零错，详见[验证记录](validation.md#12-月-24-日四摄切换卡死修复与内置常驻集成split-cam1)）；重启后实屏目视待机主复核，色彩/亮度校准（`uncalibrated.yaml`）暂缓。前摄 S5K3P9、超广角 IMX581 和长焦 IMX709 的独立驱动、切换测试和接收错误计数见[三颗副摄实机记录](camera-aux.md)。
 
 主摄已在 V4L2 连续交付 4096×3072 RAW10。[cam15](#cam15)首次收到连续 30 帧。[cam16](#cam16)从新启动直接开流，停流后重新打开，两轮各收到 30 帧，约 4.9 帧/秒，曝光往返响应可重复。[cam17](#cam17)解决了本次复测的停流警告，第二轮曝光写入出现一次超时。保留 cam16 作为对照。仅用临时 RAM 镜像测试，内置系统未安装试验驱动。实屏预览、对焦、色彩和相机应用均未验收。
 

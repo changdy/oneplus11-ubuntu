@@ -1,0 +1,13 @@
+# PHB110 persistent camera + IRQ split release (split-cam1, 2026-12-24)
+# Rollback baselines: split1 295225e10b806e48ffc9ac9b4d432e9b8a541e752c853c0932104f6d9e233c3e
+#                     k2     8bfc017f64f4f98782a3b004d151fe4f78ef37579fad7cfd2db30d1b321acd46
+# Trial reference:    cam-app7 12a81330dca770a17dc4df86dafedd4b81246c3c6a67387dbf952c72c7e300a3
+15a77e4333e4a8c9e8f0fdd7e4dfa0b0d896795bab23a445894d3a75e75463b7  split-cam1/guard-trial/boot.img
+ef7d7e72e5b81347d507289eb9bcb6d0a1fd58a19b2220a88525bbea793e8989  split-cam1/combined/pair
+f009cb92145944c0e94504254d60b63061ce48e76997f7b3618be3302b9a0670  split-cam1/combined/runtime.sha256
+896d60f09682f02a0b3f7c9f755e4f9b4162ea7af2f83d578d2926dca93e483c  scripts/peripherals/build-phb110-split-camera.sh
+f52902609bf33d5f3c704f9a68dd37da7fa5eeb22e4be003b47d6fc947f9ac24  scripts/peripherals/build-phb110-camera-trial.sh
+092302af0fd12ead4e8037b2e3d1f268e6ee1d185e5d2245906305b1c45e27bf  scripts/peripherals/build-phb110-camera.sh
+f662a6ab1582100a9c74cf23c065f23cefd2b5154b18333a033ae46c12502cb7  scripts/peripherals/phb110-dockerd.sh
+d28a0e6b0c61103ea8a7c67bdb7360b0234e999c33a0d864d60d22af8cab1bc7  patches/phb110-cci-fix.patch
+5996d90181bbe7a31296a8c9e8f0fdd7e4dfa0b0d896795bab23a445894d3a75e75463b7  patches/phb110-camss-unwind.patch

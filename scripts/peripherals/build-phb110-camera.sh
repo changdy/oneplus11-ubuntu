@@ -252,6 +252,7 @@ if grep -Fxq mode=salami "$out/SOURCES.txt"; then
 fi
 if [[ -f $out/ram-root/qos-test ]]; then
     git -C "$src" apply "$repo/patches/phb110-camera-latency.patch"
+    git -C "$src" apply "$repo/patches/phb110-camss-unwind.patch"
     git -C "$src" apply "$repo/patches/phb110-cci-fix.patch"
 fi
 export KBUILD_BUILD_USER=root KBUILD_BUILD_VERSION=4 KBUILD_BUILD_TIMESTAMP='Thu Dec 10 14:33:41 CST 2026'

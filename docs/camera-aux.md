@@ -2,7 +2,7 @@
 
 **三颗均已在实机连续交付 RAW10。** cam19 至 cam23 共五次 RAM 临时启动，每颗完成七段各 30 帧的采集，合计 630 帧。各段序号连续，cam20 和 cam21 还验证了轮换后重开。[cam23](#cam23) 的前摄和超广角通过开流、控件及停流检查，长焦仍有曝光写入超时。cam21 至 cam23 各路接收 CRC 均为零。
 
-后续 [cam26 帧率复测](camera-performance.md#cam26)中三路各收到 300 帧，前摄、超广角、长焦分别交付 30.27、29.90、30.08 帧/秒，控件均成功返回。2026-12-24 [cam6–cam9](camera-performance.md#2026-年-12-月-24-日增益对焦马达与-3000-帧长测cam6cam9)进一步在 RAM 中验证了三颗副摄的 16× 模拟增益曲线（`s5k3p9` `32..512`、`imx581` 10 位 `0..960`、`imx709` 14 位 `0..15360`）、`phb110-vcm` 对焦马达（`ak7377 3-0074`、`dw9800s 4-000c`）粗→细对比度扫焦及 3,000 帧长测（超广角 900 帧 `over_50ms=0`、`max=34.54 ms`；长焦 `dw9800s` 硬件 SAC3 直写修复 `cam9` 已通过 QEMU，待实机复测）。这些结果限于 RAM 测试，内置 Ubuntu 尚未集成驱动。没有验收实屏预览、亮场光学对焦、色彩排列、相机应用、同时开流或持续录像。
+后续 [cam26 帧率复测](camera-performance.md#cam26)中三路各收到 300 帧，前摄、超广角、长焦分别交付 30.27、29.90、30.08 帧/秒，控件均成功返回。2026-12-24 [cam11](camera-performance.md#2026-年-12-月-24-日增益对焦马达与-3000-帧长测cam6cam11) 完成 3,000 帧全零抖动长测（`dw9800s` 硬件 SAC3 直写彻底消除长焦抖动）。同日修复 `imx581`→`imx890` 同总线切换超时并将四摄常驻集成至内置 `boot_a`（`split-cam1`，普通重启后 PipeWire 自动枚举 4 路 `[libcamera]`、GStreamer 12/12 切换零错，详见[验证记录](validation.md#12-月-24-日四摄切换卡死修复与内置常驻集成split-cam1)）；重启后实屏目视与色彩/亮度校准（暂缓）待后续验收。
 
 2026 年 12 月 15 日，国行一加 11 PHB110（22811），`PHB110_15.0.0.831(CN01)`，Salami Linux 7.3.5，解锁的 A 槽。沿用[主摄 cam17](camera.md#cam17) 的临时启动流程。每颗镜头依次开流，依靠 V4L2 缓冲区验证 RAW10 交付。IMX890 在同一设备树中完成识别，副摄试验期间不开主摄。
 
@@ -109,3 +109,7 @@ VIRTUAL_TIMER=1 bash scripts/probes/imx890/run.sh "$dir/$n" "$dir/test-$n"
 在独立输出目录 `/opt/salami-build/camera-20261215/cam23-main-repro` 另用 `--ram-stop` 构建了主摄配置，通过 ARM64 QEMU 回归，未在本轮重新测试实机主摄。日志检查器用 `python3 -B scripts/probes/test-salami-aux-report.py` 验证一组完整模拟记录和十种单独注入的错误。
 
 21:12:11 [自动回到 Bootloader](../build/camera-20261215/cam23/return-vars.log)，复查解锁、A 槽可启动及成功标志，再普通重启。[第 118 秒](../build/camera-20261215/cam23/after.log)确认内置 Ubuntu、启动组摘要和六盘主备 GPT 匹配，USB SSH、登录服务、Wi-Fi、IMS 和语音服务就绪。无失败服务或当次启动的严重内核错误。五次测试均未刷写分区、切槽或保存图像，未目视确认实屏。
+
+## 2026 年 12 月 24 日 `cam11` 长测与 `libcamera` 适配
+
+[phb110-aux.c](../drivers/camera/phb110-aux/phb110-aux.c) 已补齐 `hts`、`enum_mbus_code`、`enum_frame_size`、`get_selection`、只读 `HBLANK`/`VBLANK` 与 `v4l2_ctrl_new_fwnode_properties()`；[phb110-vcm.c](../drivers/camera/phb110-vcm/phb110-vcm.c) 改为在首次写入 `V4L2_CID_FOCUS_ABSOLUTE` 时惰性激活，并将 `dw9800s` 改为硬件 SAC3 直写。实机验证见 [cam11 与 cam-app4–cam-app6 记录](camera-performance.md#2026-年-12-月-24-日增益对焦马达与-3000-帧长测cam6cam11)：三颗副摄在 `cam11` 中全部 `over_50ms=0`（长焦 `imx709` 750 帧 `max=33.37 ms`，超广角 `imx581` 900 帧 `max=33.57 ms`，前摄 `s5k3p9` 600 帧 `max=33.10 ms`），并在 `cam-app6` 临时启动中经 `libcamera 0.7` CPU SoftISP + PipeWire 接入 `gnome-snapshot` 50.0 实时预览。
