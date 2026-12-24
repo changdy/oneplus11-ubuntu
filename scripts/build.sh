@@ -522,8 +522,10 @@ if [[ $voice_audio == 1 ]]; then
             git -C "$work/kernel" apply --index "$project/patches/$patch.patch"
         done
     fi
+    git -C "$work/kernel" apply --index "$project/patches/salami-voice-spf-ready.patch"
 elif [[ $profile == phosh ]]; then
     git -C "$work/kernel" apply "$project/patches/salami-q6apm-spf-ready.patch"
+    git -C "$work/kernel" apply "$project/patches/salami-q6apm-close-order.patch"
 fi
 camera_patches=()
 if [[ $camera_support == 1 ]]; then
@@ -737,9 +739,11 @@ write_sources() {
             for patch in "${voice_recovery_patches[@]}"; do
                 patch_digest "$patch"
             done
+            patch_digest salami-voice-spf-ready voice-spf-ready
         else
             printf 'audioreach-topology=%s\n' "$audio_commit"
             patch_digest salami-q6apm-spf-ready q6apm-spf-ready
+            patch_digest salami-q6apm-close-order q6apm-close-order
         fi
         if [[ $camera_support == 1 ]]; then
             if [[ $camera_aux == 1 ]]; then

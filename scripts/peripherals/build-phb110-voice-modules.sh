@@ -45,6 +45,7 @@ case ${SALAMI_VOICE_RECOVERY_TRIAL:-0} in
         fi ;;
     *) echo 'Set SALAMI_VOICE_RECOVERY_TRIAL to 0 or 1.' >&2; exit 2 ;;
 esac
+patches+=(salami-voice-spf-ready)
 work=/opt/salami-build/phosh-hardened-mdss-icc-modclk-20261210/work
 for path in "$base" "$boot" "$out" "$repo"; do
     [[ $path != "$work"* && $path != *[,:]* ]]

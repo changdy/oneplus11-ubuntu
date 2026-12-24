@@ -22,6 +22,7 @@ sha256sum --strict --quiet -c "$mods/inputs.sha256" "$voice/modules/inputs.sha25
 mkdir "$out"
 mkdir -p "$out"/{view/{kernel,kernel-build,initramfs},src,voice}
 (sha256sum scripts/peripherals/build-phb110-server-extras.sh patches/salami-q6apm-spf-ready.patch \
+    patches/salami-voice-spf-ready.patch \
     scripts/initramfs/salami-trial-reset.c scripts/probes/salami-voice-format.c
  cat "$mods/inputs.sha256" "$voice/modules/inputs.sha256" "$voice/format/inputs.sha256") > "$out/inputs.sha256"
 cp "$mods/SHA256SUMS" "$out/modules.sha256"
@@ -51,7 +52,7 @@ done
 [[ -z $(modinfo -F depends "$out/salami-trial-reset.ko") ]]
 git -C "$src" apply -R "$repo/patches/salami-q6apm-spf-ready.patch"
 git -C "$src" diff --exit-code HEAD -- sound/soc/qcom/qdsp6
-for patch in audioreach tx-logging graph-guard cal-guard graph-close; do
+for patch in audioreach tx-logging graph-guard cal-guard graph-close spf-ready; do
     git -C "$src" apply "$repo/patches/salami-voice-$patch.patch"
 done
 kmake

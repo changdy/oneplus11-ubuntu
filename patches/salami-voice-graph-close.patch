@@ -1,21 +1,90 @@
 --- a/sound/soc/qcom/qdsp6/q6apm.c
 +++ b/sound/soc/qcom/qdsp6/q6apm.c
-@@ -1081,11 +1081,18 @@
+@@ -780,16 +780,23 @@
+ 	switch (hdr->opcode) {
+ 	case APM_EVENT_MODULE_TO_CLIENT:
++		if (!READ_ONCE(graph->ar_graph) || !data->payload ||
++		    data->payload_size < (int)sizeof(*event))
++			break;
+ 		event = data->payload;
++		if (event->event_payload_size > data->payload_size - sizeof(*event))
++			break;
+ 		switch (event->event_id) {
+ 		case EVENT_ID_SH_MEM_PULL_PUSH_MODE_WATERMARK:
+ 			client_event = APM_CLIENT_EVENT_WATERMARK_EVENT;
+-			graph->cb(client_event, hdr->token, data->payload, graph->priv);
++			if (graph->cb)
++				graph->cb(client_event, hdr->token, data->payload, graph->priv);
+ 			break;
+ 		}
+ 
+ 		break;
+ 	case DATA_CMD_RSP_WR_SH_MEM_EP_DATA_BUFFER_DONE_V2:
+-		if (!graph->ar_graph)
++		if (!READ_ONCE(graph->ar_graph) || !data->payload ||
++		    data->payload_size < (int)sizeof(*done))
+ 			break;
+ 		client_event = APM_CLIENT_EVENT_DATA_WRITE_DONE;
+ 		mutex_lock(&graph->lock);
+@@ -798,6 +803,6 @@
+ 
+ 		done = data->payload;
+-		if (!graph->rx_data.buf) {
++		if (!graph->rx_data.buf || token >= graph->rx_data.num_periods) {
+ 			mutex_unlock(&graph->lock);
+ 			break;
+ 		}
+@@ -819,11 +824,13 @@
+ 		break;
+ 	case DATA_CMD_RSP_RD_SH_MEM_EP_DATA_BUFFER_V2:
+-		if (!graph->ar_graph)
++		if (!READ_ONCE(graph->ar_graph) || !data->payload ||
++		    data->payload_size <
++		    (int)offsetofend(typeof(*rd_done), buf_addr_msw))
+ 			break;
+ 		client_event = APM_CLIENT_EVENT_DATA_READ_DONE;
+ 		mutex_lock(&graph->lock);
+ 		rd_done = data->payload;
+-		if (!graph->tx_data.buf) {
++		if (!graph->tx_data.buf || hdr->token >= graph->tx_data.num_periods) {
+ 			mutex_unlock(&graph->lock);
+ 			break;
+ 		}
+@@ -845,9 +852,13 @@
+ 		break;
+ 	case DATA_CMD_WR_SH_MEM_EP_EOS_RENDERED:
++		if (!READ_ONCE(graph->ar_graph))
++			break;
+ 		client_event = APM_CLIENT_EVENT_CMD_EOS_DONE;
+ 		if (graph->cb)
+ 			graph->cb(client_event, hdr->token, data->payload, graph->priv);
+ 		break;
+ 	case GPR_BASIC_RSP_RESULT:
++		if (!data->payload || data->payload_size < (int)sizeof(*result))
++			break;
+ 		switch (result->opcode) {
+ 		case APM_CMD_SHARED_MEM_MAP_REGIONS:
+@@ -1109,12 +1120,22 @@
+ int q6apm_graph_close(struct q6apm_graph *graph)
  {
  	struct audioreach_graph *ar_graph = graph->ar_graph;
 -
+-	graph->ar_graph = NULL;
 +	struct q6apm *apm = graph->apm;
 +
-+	/* As in the paired kernel, drain GPR before freeing the client
-+	 * or its descriptors. Do not wait on the RX worker under graph_lock.
++	/*
++	 * Stop forwarding data/event callbacks before closing the graph,
++	 * while keeping graph->port registered until APM_CMD_GRAPH_CLOSE
++	 * finishes so buffers flushed by the DSP on close do not hit an
++	 * unregistered GPR port. Drain the RX worker outside graph_lock.
 +	 */
-+	gpr_free_port_sync(graph->port);
-+	audioreach_graph_free_buf(graph);
- 	graph->ar_graph = NULL;
++	WRITE_ONCE(graph->ar_graph, NULL);
 +	mutex_lock(&apm->graph_lock);
  	kref_put(&ar_graph->refcount, q6apm_put_audioreach_graph);
 -	gpr_free_port(graph->port);
 +	mutex_unlock(&apm->graph_lock);
++	gpr_free_port_sync(graph->port);
++	audioreach_graph_free_buf(graph);
  	kfree(graph);
  
 -	return 0;
@@ -24,6 +93,13 @@
  EXPORT_SYMBOL_GPL(q6apm_graph_close);
 --- a/sound/soc/qcom/qdsp6/q6apm-dai.c
 +++ b/sound/soc/qcom/qdsp6/q6apm-dai.c
+@@ -177,5 +177,5 @@
+ 	case APM_CLIENT_EVENT_DATA_READ_DONE:
+ 		snd_pcm_period_elapsed(substream);
+-		if (prtd->state == Q6APM_STREAM_RUNNING)
++		if (READ_ONCE(prtd->state) == Q6APM_STREAM_RUNNING)
+ 			q6apm_read(prtd->graph);
+ 
 @@ -500,6 +500,12 @@
  		 * halves are open.
  		 */
@@ -39,9 +115,10 @@
 +		}
  		return 0;
  	}
-@@ -568,13 +574,10 @@
+@@ -573,13 +579,12 @@
  	struct snd_pcm_runtime *runtime = substream->runtime;
  	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	int state = prtd->state;
 +	int ret = 0, closed;
  
  	q6apm_graph_slot_close(prtd->graph, substream->stream);
@@ -52,11 +129,12 @@
 -		if (!prtd->voice)
 -			q6apm_free_fragments(prtd->graph, substream->stream);
 -	}
-+	if (prtd->state)
++	WRITE_ONCE(prtd->state, Q6APM_STREAM_IDLE);
++	if (state)
 +		ret = q6apm_graph_stop(prtd->graph);
  
  	if (prtd->voice) {
-@@ -585,10 +588,10 @@
+@@ -591,9 +596,9 @@
  	}
  
 -	q6apm_graph_close(prtd->graph);
@@ -68,4 +146,3 @@
 -	return 0;
 +	return ret ?: closed;
  }
- 

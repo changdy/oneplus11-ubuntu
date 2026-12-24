@@ -12,7 +12,7 @@ here = Path(__file__).resolve().parent
 def functions(src, names):
     result = []
     for name in names:
-        match = re.search(r'^(?:static )?(?:struct \w+ \*|int |void )' + name + r'\([^;{]*?\n\{.*?^\}',
+        match = re.search(r'^(?:static )?(?:struct \w+ \*|int |void |bool )' + name + r'\([^;{]*?\n\{.*?^\}',
                           src, re.MULTILINE | re.DOTALL)
         if not match:
             raise ValueError(name)
@@ -25,10 +25,12 @@ def test(build):
     src = build / 'kernel-upper/sound/soc/qcom/qdsp6'
     graph = functions((src/'audioreach.c').read_text(), ['audioreach_graph_free_buf'])
     graph += functions((src/'q6apm.c').read_text(), [
-        'q6apm_alloc_fragments', 'q6apm_free_fragments', 'q6apm_get_audioreach_graph',
-        'q6apm_put_audioreach_graph', 'q6apm_graph_open', 'q6apm_graph_close', 'q6apm_graph_prepare',
+        'q6apm_spf_ready_callback', 'q6apm_wait_for_spf', 'q6apm_is_adsp_ready',
+        'q6apm_alloc_fragments', 'q6apm_free_fragments', 'graph_callback',
+        'q6apm_get_audioreach_graph', 'q6apm_put_audioreach_graph',
+        'q6apm_graph_open', 'q6apm_graph_close', 'q6apm_graph_prepare',
         'q6apm_graph_start', 'q6apm_graph_stop'])
-    graph += functions((src/'q6apm-dai.c').read_text(), ['q6apm_dai_prepare', 'q6apm_dai_close'])
+    graph += functions((src/'q6apm-dai.c').read_text(), ['event_handler', 'q6apm_dai_prepare', 'q6apm_dai_close'])
     backend = functions((src/'q6apm-lpass-dais.c').read_text(), [
         'q6apm_lpass_dai_prepare', 'q6apm_lpass_dai_shutdown'])
     cal = functions((src/'q6apm-vcpm-cal.c').read_text(), [

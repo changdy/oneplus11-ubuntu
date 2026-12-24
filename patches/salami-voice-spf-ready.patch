@@ -1,0 +1,144 @@
+Subject: ASoC: qcom: send a header-only SPF readiness query on Salami voice builds
+
+Apply the same header-only APM_CMD_GET_SPF_STATE readiness query used by
+patches/salami-q6apm-spf-ready.patch to the voice AudioReach q6apm.c.
+Voice module builds revert salami-q6apm-spf-ready.patch before applying
+salami-voice-audioreach.patch, which otherwise restores the framed
+command packet that times out for 5 seconds on PHB110.
+
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -2,6 +2,8 @@
+ // Copyright (c) 2020, Linaro Limited
+ 
+ #include <dt-bindings/soc/qcom,gpr.h>
++#include <linux/cleanup.h>
++#include <linux/completion.h>
+ #include <linux/delay.h>
+ #include <linux/jiffies.h>
+ #include <linux/kernel.h>
+@@ -11,6 +13,7 @@
+ #include <linux/sched.h>
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/apr.h>
++#include <linux/unaligned.h>
+ #include <linux/wait.h>
+ #include <sound/soc.h>
+ #include <sound/soc-card.h>
+@@ -267,24 +270,65 @@ static void q6apm_put_audioreach_graph(struct kref *ref)
+ }
+ 
+ 
+-static int q6apm_get_apm_state(struct q6apm *apm)
+-{
+-	struct gpr_pkt *pkt __free(kfree) = audioreach_alloc_apm_cmd_pkt(0,
+-								APM_CMD_GET_SPF_STATE, 0);
++#define APM_SPF_QUERY_TOKEN 0x53504652
++
++static int q6apm_spf_ready_callback(const struct gpr_resp_pkt *data,
++				   void *priv, int op)
++{
++	struct completion *ready = priv;
++
++	if (data->hdr.opcode == APM_CMD_RSP_GET_SPF_STATE &&
++	    data->hdr.token == APM_SPF_QUERY_TOKEN && data->payload &&
++	    data->payload_size >= sizeof(u32) &&
++	    get_unaligned_le32(data->payload))
++		complete(ready);
++
++	return 0;
++}
++
++static bool q6apm_wait_for_spf(struct q6apm *apm)
++{
++	DECLARE_COMPLETION_ONSTACK(ready);
++	struct gpr_pkt *pkt __free(kfree) = NULL;
++	const unsigned long interval = msecs_to_jiffies(100);
++	unsigned long deadline;
++	gpr_port_t *port;
++	bool answered = false;
++
++	port = gpr_alloc_port(apm->gdev, apm->dev, q6apm_spf_ready_callback, &ready);
++	if (IS_ERR(port))
++		return false;
++
++	/* GET_SPF_STATE carries only a GPR header. A separate reply port keeps
++	 * late replies from interfering with playback commands.
++	 */
++	pkt = audioreach_alloc_apm_pkt(0, APM_CMD_GET_SPF_STATE,
++				      APM_SPF_QUERY_TOKEN, port->id);
+ 	if (IS_ERR(pkt))
+-		return PTR_ERR(pkt);
+-
+-	q6apm_send_cmd_sync(apm, pkt, APM_CMD_RSP_GET_SPF_STATE);
+-
+-	return apm->state;
++		goto out;
++
++	deadline = jiffies + msecs_to_jiffies(5000);
++	do {
++		if (gpr_send_port_pkt(port, pkt) < 0) {
++			msleep(100);
++			continue;
++		}
++		if (wait_for_completion_timeout(&ready, interval)) {
++			WRITE_ONCE(apm->state, 1);
++			answered = true;
++			break;
++		}
++	} while (time_before(jiffies, deadline));
++out:
++	gpr_free_port_sync(port);
++	return answered;
+ }
+ 
+ bool q6apm_is_adsp_ready(void)
+ {
+-	if (g_apm)
+-		return q6apm_get_apm_state(g_apm);
+-
+-	return false;
++	struct q6apm *apm = READ_ONCE(g_apm);
++
++	return apm && (READ_ONCE(apm->state) || q6apm_wait_for_spf(apm));
+ }
+ EXPORT_SYMBOL_GPL(q6apm_is_adsp_ready);
+ 
+@@ -1498,19 +1542,24 @@ static int apm_probe(gpr_device_t *gdev)
+ 
+ 	idr_init(&apm->modules_idr);
+ 
+-	g_apm = apm;
+-
+-	q6apm_get_apm_state(apm);
++	if (q6apm_wait_for_spf(apm))
++		dev_info(dev, "SPF ready before APM registration\n");
++	else
++		dev_warn(dev, "SPF did not acknowledge readiness within 5 seconds\n");
++	WRITE_ONCE(g_apm, apm);
+ 
+ 	ret = snd_soc_register_component(dev, &q6apm_audio_component, NULL, 0);
+ 	if (ret < 0) {
++		WRITE_ONCE(g_apm, NULL);
+ 		dev_err(dev, "failed to register q6apm: %d\n", ret);
+ 		return ret;
+ 	}
+ 
+ 	ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
+-	if (ret)
++	if (ret) {
++		WRITE_ONCE(g_apm, NULL);
+ 		snd_soc_unregister_component(dev);
++	}
+ 
+ 	return ret;
+ }
+@@ -1518,6 +1567,7 @@ static int apm_probe(gpr_device_t *gdev)
+ static void apm_remove(gpr_device_t *gdev)
+ {
+ 	of_platform_depopulate(&gdev->dev);
++	WRITE_ONCE(g_apm, NULL);
+ 	snd_soc_unregister_component(&gdev->dev);
+ }
+ 

@@ -1,0 +1,94 @@
+Subject: ASoC: qcom: keep GPR port registered until GRAPH_CLOSE completes
+
+Stop forwarding data/event callbacks before closing an AudioReach graph,
+but keep graph->port registered until APM_CMD_GRAPH_CLOSE finishes so
+buffers flushed by the DSP on close do not hit an unregistered GPR port.
+Also clear prtd->state before stopping the graph in q6apm_dai_close().
+
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -657,7 +657,8 @@ static int graph_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+ 
+ 	switch (hdr->opcode) {
+ 	case APM_EVENT_MODULE_TO_CLIENT:
+-		if (!data->payload || data->payload_size < (int)sizeof(*event))
++		if (!READ_ONCE(graph->ar_graph) || !data->payload ||
++		    data->payload_size < (int)sizeof(*event))
+ 			break;
+ 		event = data->payload;
+ 		if (event->event_payload_size > data->payload_size - sizeof(*event))
+@@ -672,7 +673,7 @@ static int graph_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+ 
+ 		break;
+ 	case DATA_CMD_RSP_WR_SH_MEM_EP_DATA_BUFFER_DONE_V2:
+-		if (!graph->ar_graph || !data->payload ||
++		if (!READ_ONCE(graph->ar_graph) || !data->payload ||
+ 		    data->payload_size < (int)sizeof(*done))
+ 			break;
+ 		client_event = APM_CLIENT_EVENT_DATA_WRITE_DONE;
+@@ -705,7 +706,7 @@ static int graph_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+ 		 * Only the status and buffer address are read. Kaanapali's DSP
+ 		 * sends 56 bytes, short of the metadata fields at the end.
+ 		 */
+-		if (!graph->ar_graph || !data->payload ||
++		if (!READ_ONCE(graph->ar_graph) || !data->payload ||
+ 		    data->payload_size <
+ 		    (int)offsetofend(typeof(*rd_done), buf_addr_msw))
+ 			break;
+@@ -733,6 +734,8 @@ static int graph_callback(const struct gpr_resp_pkt *data, void *priv, int op)
+ 		}
+ 		break;
+ 	case DATA_CMD_WR_SH_MEM_EP_EOS_RENDERED:
++		if (!READ_ONCE(graph->ar_graph))
++			break;
+ 		client_event = APM_CLIENT_EVENT_CMD_EOS_DONE;
+ 		if (graph->cb)
+ 			graph->cb(client_event, hdr->token, data->payload, graph->priv);
+@@ -888,11 +891,16 @@ int q6apm_graph_close(struct q6apm_graph *graph)
+ 	struct audioreach_graph *ar_graph = graph->ar_graph;
+ 	struct q6apm *apm = graph->apm;
+ 
+-	/* A queued data/event callback may still use graph and its client context. */
++	/*
++	 * Stop forwarding data/event callbacks before closing the graph,
++	 * while keeping graph->port registered until APM_CMD_GRAPH_CLOSE
++	 * finishes so buffers flushed by the DSP on close do not hit an
++	 * unregistered GPR port. Drain the RX worker outside graph_lock.
++	 */
++	WRITE_ONCE(graph->ar_graph, NULL);
++	kref_put(&ar_graph->refcount, q6apm_put_audioreach_graph);
+ 	gpr_free_port_sync(graph->port);
+ 	audioreach_graph_free_buf(graph);
+-	graph->ar_graph = NULL;
+-	kref_put(&ar_graph->refcount, q6apm_put_audioreach_graph);
+ 	kfree(graph);
+ 
+ 	return READ_ONCE(apm->topology_uncertain) ? -EUCLEAN : 0;
+diff --git a/sound/soc/qcom/qdsp6/q6apm-dai-driver.c b/sound/soc/qcom/qdsp6/q6apm-dai-driver.c
+--- a/sound/soc/qcom/qdsp6/q6apm-dai-driver.c
++++ b/sound/soc/qcom/qdsp6/q6apm-dai-driver.c
+@@ -200,7 +200,7 @@ static void event_handler(uint32_t opcode, uint32_t token, void *payload, void *
+ 		break;
+ 	case APM_CLIENT_EVENT_DATA_READ_DONE:
+ 		snd_pcm_period_elapsed(substream);
+-		if (prtd->state == Q6APM_STREAM_RUNNING)
++		if (READ_ONCE(prtd->state) == Q6APM_STREAM_RUNNING)
+ 			q6apm_read(prtd->graph);
+ 
+ 		break;
+@@ -533,11 +533,13 @@ static int q6apm_dai_close(struct snd_soc_component *component,
+ {
+ 	struct snd_pcm_runtime *runtime = substream->runtime;
+ 	struct q6apm_dai_rtd *prtd = runtime->private_data;
++	int state = prtd->state;
+ 
+ 	if (q6apm_dai_voice(substream))
+ 		return 0;
+ 
+-	if (prtd->state) {
++	WRITE_ONCE(prtd->state, Q6APM_STREAM_IDLE);
++	if (state) {
+ 		/* only stop graph that is started */
+ 		q6apm_graph_stop(prtd->graph);
+ 	}

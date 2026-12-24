@@ -1,5 +1,27 @@
 # 验证记录
 
+## 12 月 24 日音频 APM 超时与 GPR 端口未注册报错修复
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64（`phb110-ubuntu-userdata-20261205T050700Z`）、Linux 7.3.5 `split1`（`/sys/kernel/notes` 为 `1078b6d77b474e42...`）。
+
+- **根因与复现**：
+  1. **开机 APM 超时**（`qcom-apm gprsvc:service:2:1: CMD timeout for [1001021] opcode`）：`split1` 实际加载的通话版 `snd-q6apm.ko` 在构建时回退了常规非通话修复 `patches/salami-q6apm-spf-ready.patch`，仍用带 12 字节命令头的格式发送 `APM_CMD_GET_SPF_STATE`（`0x01001021`），导致每次开机卡等 5 秒并报超时。
+  2. **GPR 端口未注册报错**（`GPR: Port(...) is not registered`）：`q6apm_graph_close()` 先注销动态 GPR 端口（`gpr_free_port_sync()`）再向 ADSP 发送 `APM_CMD_GRAPH_CLOSE`，DSP 关闭音频图时冲刷返回的读写缓冲落入已注销端口。修前实机开机 `dmesg` 有 12 条该报错，且通过 `libasound` 打开/准备/关闭 `hw:0,2`（`MultiMedia3 Capture`）可立即复现每次 4 条新增报错。
+- **代码改动**：
+  - 新增 [`patches/salami-voice-spf-ready.patch`](../patches/salami-voice-spf-ready.patch)，在通话音频 `q6apm.c` 上使用仅含 GPR 头的 `APM_CMD_GET_SPF_STATE` 就绪查询和独立回复端口，并在注册前等待最多 5 秒、缓存结果。
+  - 更新 [`patches/salami-voice-graph-close.patch`](../patches/salami-voice-graph-close.patch) 与 [`patches/salami-voice-graph-close-tx.patch`](../patches/salami-voice-graph-close-tx.patch)，新增非通话构建补丁 [`patches/salami-q6apm-close-order.patch`](../patches/salami-q6apm-close-order.patch)：先置 `graph->ar_graph = NULL` 停止转发回调，待 `APM_CMD_GRAPH_CLOSE` 完成后再在 `graph_lock` 外执行 `gpr_free_port_sync()` 并释放缓冲；同时为 `graph_callback()` 补齐空指针/长度/边界/`ar_graph` 保护，并在 `q6apm_dai_close()` 调用 `q6apm_graph_stop()` 前先将 `prtd->state` 置为 `Q6APM_STREAM_IDLE`。
+  - 已接入 `scripts/peripherals/build-phb110-voice-modules.sh`、`scripts/peripherals/build-phb110-server-extras.sh`、`scripts/build.sh` 与 [`patches/README.md`](../patches/README.md)。全部四种构建模式组合均通过 `git apply --check`。
+- **离线构建与回归**：
+  - WSL 目录 `/opt/salami-build/audio-fix-20261224-01/modules` 重编成套音频模块（`SALAMI_VOICE_RECOVERY_TRIAL=1`），无编译错误或警告。`Module.symvers` 与 `stable-phb110-20261215-01` ABI 完全一致；`q6apm-lpass-dais.ko`、`q6prm.ko` 与原件逐字节一致，`snd-q6apm.ko` 为 `f76afd19618f28af...`，`q6apm-dai.ko` 为 `5dc184e4b5e2309b...`。
+  - 扩展 [`scripts/probes/test-phb110-voice-recovery.py`](../scripts/probes/test-phb110-voice-recovery.py) 与 [`test-phb110-voice-recovery.c`](../scripts/probes/test-phb110-voice-recovery.c)，在 x86_64 与 `qemu-aarch64-static` 全部通过（覆盖关闭时端口保活、冲刷回复静默吸收、锁外排空、停流前清状态及仅头 SPF 查询缓存与超时释放端口）。
+- **实机部署与验证（未改动启动分区）**：
+  - 未刷写 `boot_a`、未切槽、未改动原 25 个通话校验文件。将四个模块装入 `/usr/local/lib/salami-audio-fix/`，通过 `salami-audio-fix.service`（在 `salami-voice-prepare.service` 之后、`udev`/`modules-load` 之前只读绑定覆盖）与 `salami-audio-fix-confirm.service`（确认声卡和 5 路 PCM 在位后清除防崩溃 `pending` 标记）启用。随时可通过 `sudo touch /etc/salami-audio-fix-disabled` 或禁用两个服务后重启立即回退至原 `split1` 模块。
+  - 普通重启后复核（日志归档于本机 `build/audio-fix-20261224/verify-live.log`）：`boot_a` 全量 SHA-256 仍为 `295225e10b806e48ffc9ac9b4d432e9b8a541e752c853c0932104f6d9e233c3e`，四个绑定 `.ko` 校验通过，失败单元 `0` 个，`pending` 标记已自动清除，`salami-voice-router.service` 为 `active (running)`。
+  - `dmesg` 出现 `qcom-apm gprsvc:service:2:1: SPF ready before APM registration`（1 条），`CMD timeout for [1001021]` 由 1 条降为 **0 条**，`GPR: Port(...) is not registered` 由 12 条降为 **0 条**。`salamisnd` 声卡、5 路 PCM（`MultiMedia1/2/3/5/6`）、两颗 `tfa987x` 与 `wcd938x` 均正常绑定。
+  - 重启 `_greetd` 会话的 `pipewire` / `wireplumber` / `pipewire-pulse` 后，`wpctl status` 仍见 `内置音频 Speakers` 与 `内置音频 Main Microphone`，`dmesg` 中 `GPR` 端口未注册仍为 **0 条**。
+  - 经 `libasound` 完成 33 轮高频开关与读写压测（`hw:0,0` 无写入 ×5、写 4 周期 ×5；`hw:0,2` 2/4/8 周期 ×5、重复 `prepare` ×5、读取 1 周期 ×3），全部成功且新增 `GPR` 端口未注册报错均为 **0 条**。
+- **边界与待验**：本轮未目视实屏、未人工实听扬声器外放与双麦录音效果；原始 `hw:0,2` 未启用 UCM `Mic1` 通道时 `peak=0` 属预期。原有的 `soundwire sdw-master-2-0: clock stop deprepare wait failed:-110` 与 `MultiMedia2 Playback: ASoC: no backend DAIs enabled` 告警仍存在，不影响本次修复项。
+
 ## 12 月 24 日蓝牙冷启动修复
 
 目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64（`phb110-ubuntu-userdata-20261205T050700Z`）、Linux 7.3.5 `split1`。

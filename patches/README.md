@@ -21,6 +21,7 @@
 | `salami-mdss-runtime-hold.patch` / `salami-mdss-icc-errors.patch` / `salami-mdss-probe-resume.patch` / `salami-mdss-dsi-boot-fix.patch` / `salami-mdss-checked-resume.patch` / `salami-mdss-reg-first.patch` / `salami-msm-checked-commit.patch` / `salami-iris-icc-confirmed-vote.patch` | `build.sh` / `rebuild-phb110-boot.sh` / `build-phb110-full-modules.sh` | 显示唤醒、ICC 投票与提交检查 |
 | `salami-panel-power-readback.patch` / `salami-panel-model-id.patch` / `salami-panel-fhd-trial.patch` | `build.sh`（`SALAMI_RPMH_TRIAL=mdss-panel*`） | 面板读回、型号识别与 FHD 试验 |
 | `salami-q6apm-spf-ready.patch` | `build.sh`（`phosh` 且未启用 `SALAMI_VOICE_AUDIO`） | 常规音频 SPF 就绪等待 |
+| `salami-q6apm-close-order.patch` | `build.sh`（`phosh` 且未启用 `SALAMI_VOICE_AUDIO`） | 常规音频关闭时先关图再注销 GPR 端口并保护回调 |
 | `gnome-session-subscribe-shutdown.patch` | `build-rpmh-ram-trial.sh` | 诊断镜像下 gnome-session 关机订阅 |
 
 ## 2. 四颗摄像头（`scripts/build.sh camera` 与 `SALAMI_CAMERA=1`）
@@ -51,7 +52,8 @@
 | --- | --- | --- |
 | `salami-voice-audioreach.patch` / `salami-voice-tx-logging.patch` | `build.sh`（`SALAMI_VOICE_AUDIO=1`） | 通话 AudioReach 驱动与上行日志 |
 | `salami-voice-session.patch` | `build.sh`（`SALAMI_VOICE_SESSION_TRIAL=1`） | VCPM 会话配对试验 |
-| `salami-voice-graph-guard.patch` / `salami-voice-cal-guard.patch` / `salami-voice-graph-close.patch` | `build.sh`（`SALAMI_VOICE_RECOVERY=1`） / `voice` / `build-phb110-server-extras.sh` | 通话图与校准生命周期保护及关闭清理 |
+| `salami-voice-graph-guard.patch` / `salami-voice-cal-guard.patch` / `salami-voice-graph-close.patch` | `build.sh`（`SALAMI_VOICE_RECOVERY=1`） / `voice` / `build-phb110-server-extras.sh` | 通话图与校准生命周期保护、先关图再注销 GPR 端口与回调保护 |
+| `salami-voice-spf-ready.patch` | `build.sh`（`SALAMI_VOICE_AUDIO=1`） / `voice` / `build-phb110-server-extras.sh` | 通话音频 SPF 仅头就绪查询（消除开机 5 秒 APM 超时） |
 | `salami-voice-graph-close-tx.patch` / `salami-voice-uplink-test.patch` / `salami-voice-drift.patch` | `build.sh voice`（环境变量控制） | 上行测试音、TX 漂移对照与对应关闭补丁（仅按需试验） |
 
 ## 4. 外设、传感器与 NFC
