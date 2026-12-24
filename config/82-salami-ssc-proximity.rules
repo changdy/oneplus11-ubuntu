@@ -1,0 +1,2 @@
+# Expose the PHB110 SSC proximity sensor through iio-sensor-proxy.
+ACTION!="remove", SUBSYSTEM=="misc", KERNEL=="fastrpc-adsp", ENV{IIO_SENSOR_PROXY_TYPE}+="ssc-proximity"

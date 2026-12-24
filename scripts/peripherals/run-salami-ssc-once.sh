@@ -36,7 +36,14 @@ running() {
 check_boot() {
     # Verify kernel label, device number, size in sectors and both edges.
     local part key value dev numbers major minor sectors digest actual
-    read -r sectors digest <boot-a.check || return 1
+    local block= page= profile
+    if [[ $mode == display && -f bin/boards ]]; then
+        profile=$(/bin/bash -p bin/match-phb110-board.sh --display) || return 1
+        read -r sectors digest block page <<<"$profile" || return 1
+        [[ $block =~ ^[0-9]+$ && $page =~ ^[0-9a-f]{64}$ ]] || return 1
+    else
+        read -r sectors digest <boot-a.check || return 1
+    fi
     [[ $sectors =~ ^[0-9]+$ && $digest =~ ^[0-9a-f]{64}$ ]] && (( sectors >= 256 )) || return 1
     for part in /sys/class/block/sd*; do
         [[ -f $part/uevent ]] || continue
@@ -52,6 +59,10 @@ check_boot() {
                 dd if="$dev" bs=65536 iflag=skip_bytes skip="$(((sectors - 128) * 512))" count=1 status=none
             } | sha256sum) || return 1
             [[ ${actual%% *} == "$digest" ]] || return 1
+            if [[ -n $page ]]; then
+                actual=$(dd if="$dev" bs=4096 count=1 skip="$block" status=none | sha256sum) || return 1
+                [[ ${actual%% *} == "$page" ]] || return 1
+            fi
             return 0
         done <"$part/uevent"
     done

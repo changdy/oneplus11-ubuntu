@@ -27,9 +27,12 @@
 | --- | --- | --- |
 | RAM 诊断 | `bash scripts/build.sh probe "$HOME/salami-probe"` | `artifacts/boot-ramprobe.img` |
 | 外置 Phosh | [账户、固件与构建命令](docs/build.md#构建镜像) | `boot-phosh-usb.img`、匹配内核包及 `rootfs.tar.xz` |
-| NFS 文件共享 | 普通和服务器版 Phosh 均预装，默认关闭 | [配置共享并启动服务](docs/server.md#nfs-文件共享) |
 | 外置服务器 | Phosh 构建时设 `SALAMI_SERVER=1` | [配置与软件包](docs/phb110-server-2026-12-16.md#构建与复验)及[八项回归](scripts/probes/server/run-qemu.sh) |
-| 现机内置版 | [完整模块与中断分流](docs/phb110-irq-2026-12-16.md#离线复验)，使用 `--full` 和 `--irq-split` | [split1 配套清单](config/phb110-split1-20261216.sha256) |
+| 外置可选硬件 | Phosh 构建时设 `SALAMI_CAMERA=1`（+ `SALAMI_CAMERA_ODM_DIR` 含副摄）、`SALAMI_NFC=1`、`SALAMI_VOICE_AUDIO=1` + `SALAMI_VOICE_RECOVERY=1` | 见[构建文档](docs/build.md#可选硬件开关与子命令) |
+| 现机内置版及升级 | [统一构建](docs/phb110-mobile.md)用 `bash scripts/build.sh phb110 --rebuild …`，已有配套内核可复用 | split1、回退 k2、拨杆与 SSC、自动亮度和旋转升级包。发布前验证四项，部署后检查运行状态 |
+| 四摄 RAM 验证与拍照 | `bash scripts/build.sh camera … [--ram-fast\|--ram-still]` | [四摄文档](docs/camera-aux.md)、[帧率](docs/camera-performance.md)及 [`tools/camera/`](tools/camera/README.md) |
+| 独立外设/组件 | `scripts/build.sh {modemmanager\|voice\|peripherals} …` | 分别构建 ModemManager、通话模块和 Hall/NFC 外设模块 |
+| NFS 文件共享 | 普通和服务器版 Phosh 均预装，默认关闭 | [配置共享并启动服务](docs/server.md#nfs-文件共享) |
 | 已运行 Ubuntu 上的工具 | [安装服务器工具](docs/server.md#在线安装) | 补齐用户态工具或 Docker 插件，保留运行内核 |
 
 保留每组内核、DTB、initramfs、模块、构建编号、源版本和 SHA-256。先跑 [QEMU 回归](docs/build.md#qemu-回归)，外置根使用 [`scripts/verify-phosh.sh`](scripts/verify-phosh.sh)。
@@ -56,7 +59,11 @@
 | `references/salami-mainline` | 对照 v7.3 的面板、触控和无线补丁。其启动配置使用固定的内置 Btrfs 根分区。 |
 | `references/ubuntu-oneplus-salami` | 对照 Ubuntu ARM64 软件源和 ALSA 包。其 Android 15 镜像使用不同的设备树和分区布局。 |
 | `references/oneplus-negroni-arch-linux` | 参考离线校验、USB 诊断、保留 `super` 等原厂分区的做法。其板级配置面向一加 10 Pro。 |
+| [`references/salami-bootchain`](references/salami-bootchain) | 启动实验档案。记录 CPH2449 的启动镜像布局、DTBO 匹配、USB 日志、Wi-Fi 和音频调试。[基带与 CDSP 记录](https://github.com/fpestudios48/salami-bootchain/blob/439677df472778d5ac07a5b32b496a81a49eb048/docs/modem-remoteproc.md)区分了 CDSP 固件加载失败和基带反复重启。 |
+| [`references/salami-shell`](references/salami-shell) | Alpine 上基于 Sway 和 Qt 6/QML 的手机桌面。可对照手势、通知、[电源键与亮度恢复](https://github.com/fpestudios48/salami-shell/blob/fd29a7b67496e4ab3c1d646ceda78dc8510048f9/scripts/salami-power)、三段开关和相机界面。拍照依赖下方的相机项目。 |
 | [`references/salami-camera-cphy`](references/salami-camera-cphy) | 高通 CAMSS C-PHY 补丁、IMX890 主摄驱动、S5K3P9 前摄配置，以及 RAW10 采集、对焦和 HDR 工具。移植前先核对[主摄 I²C 地址和六路供电](https://github.com/fpestudios48/salami-camera-cphy/blob/37cf951f1d4771248b9f2a88a5d264e7b994468b/docs/imx890-power-rails.md)。 |
+
+[fpestudios48](https://github.com/fpestudios48) 的以上三个项目仅供对照。作者的 Linux 7.3-rc5 实测结果仍需在本机 PHB110、ColorOS 15 831 和 Linux 7.3.5 上复验。本项目继续使用 Phosh/Phoc。
 
 构建时用 `git archive` 在输出目录中展开固定提交，再应用本项目的启动与设备补丁。固件服务在手机上临时建立只读 `vendor_a` 映射，将匹配的 GPU 固件复制到 Ubuntu。Phosh 构建包含 GPU IOMMU 重试、渲染节点选择、音频 UCM、拓扑和 TFA9873 功放驱动。蜂窝 NV 原件保存在原厂分区，Ubuntu 使用两级副本。
 

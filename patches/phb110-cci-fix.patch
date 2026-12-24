@@ -1,0 +1,26 @@
+--- a/drivers/i2c/busses/i2c-qcom-cci.c
++++ b/drivers/i2c/busses/i2c-qcom-cci.c
+@@ -301,8 +301,12 @@
+ 
+ 	if (!wait_for_completion_timeout(&cci->master[master].irq_complete,
+ 					 CCI_TIMEOUT)) {
+-		dev_err(cci->dev, "master %d queue %d timeout\n",
+-			master, queue);
++		dev_err(cci->dev, "master %d queue %d timeout irq=0x%08x cur=%u exec=%u report=0x%08x\n",
++			master, queue,
++			readl(cci->base + CCI_IRQ_STATUS_0),
++			readl(cci->base + CCI_I2C_Mm_Qn_CUR_WORD_CNT(master, queue)),
++			readl(cci->base + CCI_I2C_Mm_Qn_EXEC_WORD_CNT(master, queue)),
++			readl(cci->base + CCI_I2C_Mm_Qn_REPORT_STATUS(master, queue)));
+ 		cci_reset(cci);
+ 		return -ETIMEDOUT;
+ 	}
+@@ -749,7 +753,7 @@
+ 		.thd_dat = 16,
+ 		.thd_sta = 15,
+ 		.tbuf = 24,
+-		.scl_stretch_en = 0,
++		.scl_stretch_en = 1,
+ 		.trdhld = 3,
+ 		.tsp = 3
+ 	},

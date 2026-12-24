@@ -1,0 +1,104 @@
+--- a/scripts/peripherals/build-phb110-full-modules.sh
++++ b/scripts/peripherals/build-phb110-full-modules.sh
+@@ -35,6 +35,7 @@
+     sha256sum config/phosh-server.config >> "$out/inputs.sha256"
+     cp config/phosh-server.config "$out/server.config"
+ fi
++sha256sum config/phosh-apparmor.config >> "$out/inputs.sha256"
+ unshare --mount --propagation private bash -euo pipefail -s -- "$repo" "$work" "$base" "$guard" "$out" <<'BUILD'
+ repo=$1 work=$2 base=$3 guard=$4 out=$5
+ mount --bind "$out/view" "$work"
+@@ -63,6 +64,7 @@
+ git -C "$src" diff --binary --abbrev=9 HEAD > "$out/lab-modules.patch"
+ (cd "$out"; echo '7b7b8917c5aee577e3f2d86673355e65c52f4c81cd72fc10323f5d56fb7597e5  lab-modules.patch' | sha256sum -c -)
+ fragments=("$repo/config/docker-netfilter.config")
++fragments+=("$repo/config/phosh-apparmor.config")
+ if [[ -e $out/server.config ]]; then fragments+=("$out/server.config"); fi
+ (cd "$obj"; "$src/scripts/kconfig/merge_config.sh" -m .config "${fragments[@]}")
+ kmake() { make -s -C "$src" O="$obj" LOCALVERSION= -j"${JOBS:-8}" "$@"; }
+--- a/scripts/peripherals/build-phb110-server-extras.sh
++++ b/scripts/peripherals/build-phb110-server-extras.sh
+@@ -16,7 +16,7 @@
+ cd "$repo"
+ export LC_ALL=C TZ=Asia/Shanghai ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+ (cd "$mods"; sha256sum --strict --quiet -c SHA256SUMS tree.sha256)
+-cmp config/phosh-server.config "$mods/server.config"
++grep -Fxq CONFIG_SECURITY_APPARMOR=y "$mods/kernel.config"
+ (cd "$voice"; sha256sum --strict --quiet -c SHA256SUMS)
+ sha256sum --strict --quiet -c "$mods/inputs.sha256" "$voice/modules/inputs.sha256" "$voice/format/inputs.sha256"
+ mkdir "$out"
+--- a/scripts/peripherals/build-phb110-usb-voice.sh
++++ b/scripts/peripherals/build-phb110-usb-voice.sh
+@@ -149,6 +149,7 @@
+         printf '%s\n' "$irq_trial" > "$out/irq-trial"
+     fi
+     fragments=("$repo/config/docker-netfilter.config")
++    fragments+=("$repo/config/phosh-apparmor.config")
+     if [[ -f $out/upper.sha256 ]]; then fragments+=("$full/server.config"); fi
+     (cd "$obj"; "$src/scripts/kconfig/merge_config.sh" -m .config "${fragments[@]}")
+     make -s -C "$src" O="$obj" LOCALVERSION= olddefconfig
+@@ -169,6 +170,7 @@
+     if [[ -n $full ]]; then
+         # Only display/netfilter and, in the server trial, routing and UDP tunnel exports.
+         allowed='salami_mm_frame_done|fib6_lookup|icmp_ndo_send|icmpv6_ndo_send'
++        allowed+='|security_path_mknod|security_path_mkdir|security_path_unlink|security_path_rename|security_unix_stream_connect|security_unix_may_send|security_socket_socketpair|security_sock_rcv_skb|security_socket_getpeersec_dgram|security_sk_clone|security_sk_classify_flow|security_req_classify_flow|security_sock_graft|security_inet_conn_request|security_inet_conn_established|security_secmark_relabel_packet|security_secmark_refcount_inc|security_secmark_refcount_dec|security_tun_dev_alloc_security|security_tun_dev_free_security|security_tun_dev_create|security_tun_dev_attach_queue|security_tun_dev_attach|security_tun_dev_open|security_sctp_assoc_request|security_sctp_bind_connect|security_sctp_sk_clone|security_sctp_assoc_established|security_unix_find|zstd_min_clevel|zstd_max_clevel|zstd_default_clevel|zstd_compress_bound|zstd_get_params|zstd_get_cparams|zstd_cctx_set_param|zstd_cctx_workspace_bound|zstd_cctx_workspace_bound_with_ext_seq_prod|zstd_cstream_workspace_bound_with_ext_seq_prod|zstd_init_cctx|zstd_create_cctx_advanced|zstd_free_cctx|zstd_create_cdict_byreference|zstd_free_cdict|zstd_compress_cctx|zstd_compress_using_cdict|zstd_cstream_workspace_bound|zstd_init_cstream|zstd_reset_cstream|zstd_compress_stream|zstd_flush_stream|zstd_end_stream|zstd_register_sequence_producer|zstd_compress_sequences_and_literals'
+         if [[ -f $out/upper.sha256 ]]; then
+             allowed+='|__fib_lookup|fib4_rule_default|fib6_get_table|fib6_new_table|fib6_rule_default'
+             allowed+='|fib_delrule|fib_new_table|fib_newrule|udp_tunnel_update_gro_lookup|udp_tunnel_update_gro_rcv'
+--- a/scripts/peripherals/phb110-dockerd.sh
++++ b/scripts/peripherals/phb110-dockerd.sh
+@@ -3,6 +3,7 @@
+ set -eu
+ full="4c3546952b7600e4aa5916a49f773c1f0d777fe22097da469f132b8b4bb78a44 72d1dc9a052787a73ab272818f5d4bd08ec84e8ea037f718a1080a969ce370d8"
+ split="1078b6d77b474e42af1656c9d1be6f5d9b841438dfb16d2800e66869a785765d d07497977b42e69bd62e5f65676c980362ae57c383eca7ced43e66f852e66734"
++apparmor="ca6d48116c4a6f6fcb766f25d50478d0cce9aababc7d6d5061fc67e310945374 47942d6ff46b4dfe7053c70b467a7d99124c59b40013bd90d9775835a4148fd8"
+ legacy=c560676a4430f82fb21f095c8f30a2ddcd8d7b7f96e42ce604c9770c7cdb6442
+ config=/etc/docker/daemon.json
+ defaults=/usr/local/lib/salami/docker-defaults.json
+@@ -16,7 +17,7 @@
+ if [ -f /run/salami-full/module.sha256 ] && [ -f "$defaults" ] &&
+     [ -f "$config" ] && [ ! -L "$config" ] &&
+     printf '%s  %s\n' "$legacy" "$config" | sha256sum -c --status - &&
+-    { paired "$full" || paired "$split"; }; then
++    { paired "$full" || paired "$split" || paired "$apparmor"; }; then
+     exec /usr/bin/dockerd "$@" --config-file "$defaults"
+ fi
+ exec /usr/bin/dockerd "$@"
+--- a/scripts/probes/test-phb110-full.py
++++ b/scripts/probes/test-phb110-full.py
+@@ -131,7 +131,7 @@
+         (tree / f"etc/{name}.lab").write_text("\n".join(lines) + "\n")
+     disk = tmp / "root.ext4"
+     with disk.open("xb") as fd:
+-        fd.truncate(1536 * 1024**2)
++        fd.truncate(6144 * 1024**2)
+     v.run("mke2fs", "-q", "-F", "-t", "ext4", "-b", "4096", "-d", tree, disk)
+     return disk
+ 
+@@ -141,11 +141,8 @@
+     if irq_return:
+         assert (pkg / "irq-trial").read_text().strip() in ("--irq-watch", "--irq-split")
+         v.run("sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS", cwd=pkg)
+-        manifest = "phb110-full-20261215.sha256"
+-        first = "trial"
+-        if v.digest((pkg / "guard-trial/boot.img").read_bytes()) == (
+-                "295225e10b806e48ffc9ac9b4d432e9b8a541e752c853c0932104f6d9e233c3e"):
+-            first = "split"
++        manifest = "phb110-split1-20261216.sha256"
++        first = "split"
+         boots = [(first, pkg), ("full", fallback)]
+     else:
+         manifest = "phb110-link6.sha256"
+--- a/scripts/probes/docker-nat/qemu-guest.sh
++++ b/scripts/probes/docker-nat/qemu-guest.sh
+@@ -25,6 +25,10 @@
+ fi
+ mount -t cgroup2 cgroup2 /sys/fs/cgroup
+ mount -t securityfs securityfs /sys/kernel/security
++if grep -qw apparmor /sys/kernel/security/lsm; then
++    apparmor_parser -K -j2 /etc/apparmor.d
++    /usr/lib/salami/verify-apparmor
++fi
+ ip link set lo up
+ 
+ uname -r

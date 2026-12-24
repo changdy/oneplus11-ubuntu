@@ -108,13 +108,15 @@ static int run_stream(struct v4l2_subdev *sd)
 	if (aux) {
 		u16 w = aux == 0x3109 ? 2304 : aux == 0x0581 ? 4000 : 3136;
 		u16 h = aux == 0x3109 ? 1728 : aux == 0x0581 ? 3000 : 2352;
+		int high_gain = (aux == 0x3109) ? 512 : 960;
 
 		if (registers[0x0100] != 1 || get_unaligned_be16(registers + 0x034c) != w ||
 		    get_unaligned_be16(registers + 0x034e) != h ||
 		    registers[0x0114] != (aux == 0x0581 ? 2 : 3) ||
 		    v4l2_ctrl_s_ctrl(exposure, 2200) || get_unaligned_be16(registers + 0x0202) != 2200 ||
 		    v4l2_ctrl_s_ctrl(exposure, 100) || get_unaligned_be16(registers + 0x0202) != 100 ||
-		    v4l2_ctrl_s_ctrl(gain, 128) || get_unaligned_be16(registers + 0x0204) != 128)
+		    v4l2_ctrl_s_ctrl(gain, 128) || get_unaligned_be16(registers + 0x0204) != 128 ||
+		    v4l2_ctrl_s_ctrl(gain, high_gain) || get_unaligned_be16(registers + 0x0204) != high_gain)
 			goto stop;
 		timeout_after_write = 0x0202;
 		if (v4l2_ctrl_s_ctrl(exposure, 2200) != -ETIMEDOUT ||

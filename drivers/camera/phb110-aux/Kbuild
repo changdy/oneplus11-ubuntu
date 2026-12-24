@@ -1,0 +1,2 @@
+obj-m += phb110-aux.o
+ccflags-y += -I$(src)

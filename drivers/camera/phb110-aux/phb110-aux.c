@@ -18,7 +18,8 @@ struct step { u8 type, value, delay_ms; };
 
 struct profile {
 	const char *name;
-	u16 addr, chip, width, height, vts;
+	u16 addr, chip, width, height, hts, vts;
+	int gain_min, gain_max;
 	u32 code, rate;
 	s64 freq;
 	bool samsung, cphy;
@@ -32,17 +33,22 @@ struct profile {
 	.up = s##_up, .down = s##_down, .nup = ARRAY_SIZE(s##_up), .ndown = ARRAY_SIZE(s##_down)
 static const struct profile front = {
 	TABLES(s5k3p9), .addr = 0x10, .chip = 0x3109, .samsung = true,
-	.width = 2304, .height = 1728, .vts = 3008,
+	.width = 2304, .height = 1728, .hts = 6144, .vts = 3008,
+	.gain_min = 32, .gain_max = 512,
 	.code = MEDIA_BUS_FMT_SGRBG10_1X10, .freq = 563200000, .rate = 559542857,
 };
 static const struct profile wide = {
 	TABLES(imx581), .addr = 0x1a, .chip = 0x0581, .cphy = true,
-	.width = 4000, .height = 3000, .vts = 3706,
+	.width = 4000, .height = 3000, .hts = 7872, .vts = 3706,
+	/* Verified 10-bit 1024/(1024-reg) curve: 16x ceiling is 960. */
+	.gain_min = 0, .gain_max = 960,
 	.code = MEDIA_BUS_FMT_SRGGB10_1X10, .freq = 421200000, .rate = 875520000,
 };
 static const struct profile tele = {
 	TABLES(imx709), .addr = 0x1a, .chip = 0x0709,
-	.width = 3136, .height = 2352, .vts = 2432,
+	.width = 3136, .height = 2352, .hts = 11760, .vts = 2432,
+	/* Verified 14-bit 16384/(16384-reg) curve: 16x ceiling is 15360. */
+	.gain_min = 0, .gain_max = 15360,
 	.code = MEDIA_BUS_FMT_SRGGB10_1X10, .freq = 379800000, .rate = 860160000,
 };
 
@@ -218,10 +224,57 @@ static int aux_init_state(struct v4l2_subdev *sd, struct v4l2_subdev_state *stat
 	return 0;
 }
 
+static int aux_enum_mbus_code(struct v4l2_subdev *sd,
+			      struct v4l2_subdev_state *state,
+			      struct v4l2_subdev_mbus_code_enum *code)
+{
+	if (code->index)
+		return -EINVAL;
+	code->code = camera(sd)->p->code;
+	return 0;
+}
+
+static int aux_enum_frame_size(struct v4l2_subdev *sd,
+			       struct v4l2_subdev_state *state,
+			       struct v4l2_subdev_frame_size_enum *fse)
+{
+	const struct profile *p = camera(sd)->p;
+
+	if (fse->index || fse->code != p->code)
+		return -EINVAL;
+	fse->min_width = fse->max_width = p->width;
+	fse->min_height = fse->max_height = p->height;
+	return 0;
+}
+
+static int aux_get_selection(struct v4l2_subdev *sd,
+			     struct v4l2_subdev_state *state,
+			     struct v4l2_subdev_selection *sel)
+{
+	const struct profile *p = camera(sd)->p;
+
+	switch (sel->target) {
+	case V4L2_SEL_TGT_CROP:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+		sel->r.left = 0;
+		sel->r.top = 0;
+		sel->r.width = p->width;
+		sel->r.height = p->height;
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
 static const struct v4l2_subdev_internal_ops internal_ops = { .init_state = aux_init_state };
 static const struct v4l2_subdev_pad_ops pad_ops = {
 	.get_fmt = v4l2_subdev_get_fmt,
 	.set_fmt = v4l2_subdev_get_fmt,
+	.enum_mbus_code = aux_enum_mbus_code,
+	.enum_frame_size = aux_enum_frame_size,
+	.get_selection = aux_get_selection,
 	.enable_streams = aux_start,
 	.disable_streams = aux_stop,
 };
@@ -255,7 +308,8 @@ static int aux_probe(struct i2c_client *client)
 	struct device *dev = &client->dev;
 	const struct profile *p = device_get_match_data(dev);
 	struct aux_camera *c;
-	struct v4l2_ctrl *freq, *exposure, *gain;
+	struct v4l2_ctrl *freq, *exposure, *gain, *hblank, *vblank;
+	struct v4l2_fwnode_device_properties props;
 	int ret;
 
 	if (!p || p->addr != client->addr)
@@ -303,15 +357,29 @@ static int aux_probe(struct i2c_client *client)
 
 	v4l2_i2c_subdev_init(&c->sd, client, &ops);
 	snprintf(c->sd.name, sizeof(c->sd.name), "%s %s", p->name, dev_name(dev));
-	v4l2_ctrl_handler_init(&c->ctrls, 4);
+	v4l2_ctrl_handler_init(&c->ctrls, 8);
 	v4l2_ctrl_new_std(&c->ctrls, NULL, V4L2_CID_PIXEL_RATE, p->rate, p->rate, 1, p->rate);
 	freq = v4l2_ctrl_new_int_menu(&c->ctrls, NULL, V4L2_CID_LINK_FREQ, 0, 0, &p->freq);
 	if (freq)
 		freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	hblank = v4l2_ctrl_new_std(&c->ctrls, NULL, V4L2_CID_HBLANK,
+				   p->hts - p->width, p->hts - p->width, 1, p->hts - p->width);
+	if (hblank)
+		hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	vblank = v4l2_ctrl_new_std(&c->ctrls, NULL, V4L2_CID_VBLANK,
+				   p->vts - p->height, p->vts - p->height, 1, p->vts - p->height);
+	if (vblank)
+		vblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 	exposure = v4l2_ctrl_new_std(&c->ctrls, &ctrl_ops, V4L2_CID_EXPOSURE,
 				     100, p->vts - 64, 2, 100);
 	gain = v4l2_ctrl_new_std(&c->ctrls, &ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
-				 p->samsung ? 32 : 0, 128, 1, p->samsung ? 32 : 0);
+				 p->gain_min, p->gain_max, 1, p->gain_min);
+	ret = v4l2_fwnode_device_parse(dev, &props);
+	if (ret)
+		goto free;
+	ret = v4l2_ctrl_new_fwnode_properties(&c->ctrls, &ctrl_ops, &props);
+	if (ret)
+		goto free;
 	ret = c->ctrls.error;
 	if (ret)
 		goto free;

@@ -25,7 +25,14 @@ POWER = {
 
 def decode(root, kernel, sensor, name):
     vendor, digest, addr, chip, init, ni, mode, nm, w, h, hts, vts, lanes = FILES[name]
-    data = (root / f"com.qti.sensormodule.{vendor}_{name}.bin").read_bytes()
+    bin_path = root / f"com.qti.sensormodule.{vendor}_{name}.bin"
+    if not bin_path.is_file():
+        raise FileNotFoundError(
+            f"Missing stock sensor module {bin_path}. "
+            "Set SALAMI_CAMERA_ODM_DIR to the local directory containing the three verified "
+            "COS15 PHB110_15.0.0.831(CN01) com.qti.sensormodule.*.bin files."
+        )
+    data = bin_path.read_bytes()
     assert hashlib.sha256(data).hexdigest() == digest
     obj = sensor(data)
     hdr = obj.words(obj.by_id[1])

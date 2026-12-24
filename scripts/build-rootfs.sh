@@ -65,6 +65,7 @@ if [[ -s $work/dpkg-audit.txt ]]; then
     exit 1
 fi
 chroot "$root" apt-get check
+bash "$project/scripts/stage-phosh-apparmor.sh" "$work"
 chroot "$root" dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\n' > "$work/delivery/packages.tsv"
 grep -Fxq 'VERSION_CODENAME=resolute' "$root/etc/os-release"
 [[ $(chroot "$root" dpkg --print-architecture) == arm64 ]]

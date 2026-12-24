@@ -1,10 +1,65 @@
 # 验证记录
 
+## 12 月 24 日蓝牙冷启动修复
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64（`phb110-ubuntu-userdata-20261205T050700Z`）、Linux 7.3.5 `split1`。
+
+- **根因与改动**：2026-12-17 安装构建依赖时 `dbus-daemon` 升至 `1.16.2-2ubuntu4.1`，而 `dbus-user-session` 留在 `1.16.2-2ubuntu4`，依赖分支拉入了 `dbus-broker 37-5` 并创建 `/etc/systemd/{system,user}/dbus.service` 软链接替换原总线。此后冷启动屡次在蓝牙 `hci0` 枚举并拉起 `bluetooth.target` 时出现 `systemd[1]` API bus 断连，本次开机进一步落入 unit load 阶段导致 `bluetooth.service` 停在 `LoadState=error`（`ENOTCONN`）、`hci0` 保持 `DOWN`。经 USB NCM SSH 升级 `dbus-user-session` 至 `1.16.2-2ubuntu4.1` 并卸载、`dpkg --purge dbus-broker`，清理上述两处软链接回退到 `/usr/lib/systemd/{system,user}/dbus.service`（`dbus-daemon`）；`dpkg --audit` 与 `apt-get check` 均通过，保留 `/var/cache/apt/archives/dbus-broker_37-5_arm64.deb` 供离线回退。未刷写分区、未切槽、未改内核。
+- **冷启动验证**：21:27 普通重启后复核系统与用户总线均运行 `dbus-daemon`（无 `dbus-broker`），`journalctl -b _PID=1` 中 `Got disconnect on API bus` / `NameOwnerChanged` / `Transport endpoint is not connected` 为 0 条。`bluetooth.service` 自动变为 `loaded` / `active (running)`，`salami-bluetooth-address@hci0.service` 成功，`hci0` 为 `UP RUNNING`、`Powered: yes`、`errors: 0`，PipeWire/BlueZ A2DP 端点（LDAC、aptX HD、aptX、Opus、SBC、FastStream 等）已注册。10 秒扫描正常发现附近设备（首轮 16 台，复扫输出 21 台 / 列表 18 台）。
+- **边界与待验**：当前 `split1` 内核已开 `BT_HIDP` 与 `BT_LE`，未启用 `CONFIG_BT_RFCOMM`（HFP 免提）与 `CONFIG_UHID`（BLE HID 键鼠）；日志仍提示 `bnep` 与 `RFCOMM` 不支持。实体蓝牙配对、音频播放、断线重连及本次重启的实屏画面未验证。同次重启观察到 `systemctl is-system-running` 为 `degraded`，唯一失败单元为 `salami-hall-slider.service`（驱动已绑定并创建 `/dev/input/event3`，但 `udevadm wait --timeout=5 /dev/input/salami-alert-slider` 超时），待另行排查。
+
 ## 12 月 16 日 NFS 服务端
 
 目标为 PHB110 / 22811、COS15 831。本轮仅在 WSL 和 ARM64 QEMU 验证。以 `phosh-adsp-rpmh-trial-server-f0dde104-20261216T025742Z` 的内核配置、initramfs 和 Ubuntu 26.04.1 根文件系统副本为基础，合并 [NFS 配置](../config/phosh-nfs.config)，重编 Linux 7.3.5 和模块，安装 `nfs-kernel-server` 与 `nfs-common` 版本 `1:2.8.5-1ubuntu1`。未通过完整打包入口生成发布镜像，未更新手机。
 
 WSL 试验目录为 `/opt/salami-build/nfs-20261216-01/`。首轮 ZRAM 设备等待超时后恢复，八项通过，新增检查因禁用状态的非零返回值提前退出。修正后用 `retry/smoke.sh` 在 USB 磁盘快照运行[虚拟机测试](../scripts/probes/server/guest.sh)。原八项通过，NFS 和 rpcbind 三个单元均禁用且未运行。启动服务后通过回环地址只读挂载 NFSv4、比对文件、卸载并停止服务，得到 `SALAMI_NFS_V4_PASS`。详见 `build.log`、`apt.log`、`retry/inputs.sha256` 和 `retry/serial.log`。普通版完整构建和真机局域网访问待验。
+
+## 12 月 16 日 PHB110 外设统一升级
+
+目标是 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64 和 Linux 7.3.5。12 月 14 日的三档拨杆和振动已有机主确认。旧包 `1+20261214004438` 仅匹配 12 月 13 日内核，后续更换内核后被 systemd 跳过。12 月 15 日六路传感器来自 k2 的一次性试验。12 月 16 日在 split1 上完成[统一升级](phb110-mobile.md)和一次普通重启，六路均读到数据。
+
+### 现场部署与重启
+
+20:53 至 21:01，经机主授权在 `phb110-ubuntu-userdata-20261205T050700Z` 安装下方 `r7` 升级包。USB NCM SSH 复核型号、项目、831 固件、内置根、A/B 启动分区和内核配对。Ubuntu 未导出当前槽位与解锁字段，复核[15:21 的 Fastboot 记录](../build/split-server-20261216-01/field/launch.log)为已解锁、A 槽成功。升级前后 `boot_a` 完整摘要均匹配 [split1 清单](../config/phb110-split1-20261216.sha256)，没有刷写或切槽。
+
+- `upgrade.py preflight` 与 `install` 通过。旧服务结果为 `exec-condition`，升级后两个开机服务已启用。只读核对 105 份传感器注册表路径和时间戳，私有快照目录权限 0700。无残留临时挂载或新增映射。
+- 20:55:28 执行一次普通重启。`journalctl -b -u salami-ssc-display` 显示开机第 18.22 秒启动，第 25.47 秒发起初始化，第 48.16 秒成功结束，第 54.50 秒请求启动代理。约 98 秒后重新连入 SSH。`upgrade.py check` 通过，早期单元正常退出，QRTR 节点 5 服务 400 在线，拨杆和代理均为 active。
+- `read-hall-slider` 读到初始 `ABS_SND_PROFILE=1`（中档，振动模式）。`monitor-sensor` 报告 `normal`、`vertical`，照度 6–7 lux。Phosh 自动亮度有效值为 true、旋转锁为 false，两个选项均无用户覆盖。
+- 每路 10 秒的 `check-salami-light.py --survey` 收到前置光感 52 条、加速度 500 条、陀螺仪 503 条、磁力计 100 条、接近事件 1 条。桌面代理未公开接近传感器。`ssccli` 不提供后置光感，另用[双路只读工具](ambient-light.md#双路只读采样)采样 10 秒，前置 50 条（6–7 lux），后置 10 条（13–14 lux）。没有操作屏幕或手电。
+- 21:01 复核 ssh、greetd、图形目标、拨杆和代理均为 active，系统 running、失败单元 0，已清理本轮 RAM 临时目录。本轮未目视确认开机恢复、三档切换与振动、背光随光照变化和实际旋转。
+
+### 离线构建与回归
+
+- WSL 目录 `/opt/salami-build/mobile-20261216/`。复用已验证的完整模块和两套内核，`r7` 生成 `phb110-mobile-20261216T104835Z-b815fbf94a7c`。记录源码基线与工作树输入摘要。拨杆包 `1+20261216104738`、`libssc2 0.4.4-2.1` 和 `iio-sensor-proxy 3.9-1+salami2`。Windows 留档在 [本机升级包](../build/phb110-mobile-20261216-104835Z/mobile.tar.gz)和[校验值](../build/phb110-mobile-20261216-104835Z/mobile.tar.gz.sha256)。
+- `r7.log` 中 ARM64 光感采样及早期服务各 20 项测试通过。用[镜像配对复验](../scripts/probes/test-phb110-mobile.py)读取两套真实启动镜像，模拟内核 notes、设备树和硬件条件。两套镜像的首尾摘要相同，第 7767 个 4 KiB 块（从 0 计）可以识别错配。两组完整摘要匹配，交叉配对与未知内核均被拒绝。
+- `upgrade3.log` 中 ARM64 Phosh 根副本从旧拨杆包升级，模拟校准资料和 systemd 总线，实际安装软件包并检查依赖、文件和服务启用状态。拒绝缺件、错误版本清单、重算摘要后混入的旧包、未结束的一次性试验、未知快照和手工服务。用实际内核 notes 和设备树属性验证 split1 → k2 → split1，错配拒绝，Phosh 自动亮度默认开启，旋转锁默认关闭。
+- 同一份 `upgrade3.log` 中，`scripts/verify-phosh.sh` 拒绝同名内置盘、缺标记的 USB 根和 `sbin/init` 为目录的 USB 根，有效的外置根成功切换并到达 `salami-phosh login:`，模拟内置盘摘要未变。早期服务器根副本启动超时，最终回归使用普通 Phosh 根，未覆盖服务器版启动。
+- `new1.log` 记录 `--rebuild` 从完整模块到外设的重新构建，编号 `phb110-mobile-20261216T105352Z-b815fbf94a7c`。模块树与原 m1 逐文件相同，split1 的 22 项[发布摘要](../config/phb110-split1-20261216.sha256)全部匹配。与 `r7` 对比，SSC 工具、代理和安装程序一致，另编的四个 Hall 模块各仅 ELF GNU build ID 的 20 字节不同，两个包各自保留对应版本和校验值。
+- `desktop4/phosh-display.log` 使用 `r7` 代理、模拟 SSC 及普通 Phosh 根，按原脚本的超时设置通过。就绪前阻止代理启动，四个方向的画面变换依次为 0 → 1 → 2 → 3 → 0，平放时保留横屏。8 → 240 → 8 lux 对应虚拟背光 26 → 55 → 26。手动锁定、关闭自动亮度及重新开启都通过。早先并行构建期间的两轮显示查询超时，单独延长等待时间复测和最终原参数复测均通过。
+
+待真机复验多次冷启动、三档及反馈、屏幕随光照变化、方向与锁定、待机功耗和唤醒恢复。现场操作前按[实机要求](../AGENTS.md)重新确认设备、授权与回退路径。
+
+## 12 月 16 日 AppArmor
+
+### PHB110 内置候选
+
+通过 USB NCM 只读复核 PHB110 / 22811、COS15 831、六个 UFS LUN 的主备 GPT、A/B 启动镜像和 split1 内核身份。Ubuntu 26.04.1 ARM64 正在运行，图形登录会话正常，无失败单元。原系统只有 `libapparmor1`，内核配置关闭了 AppArmor。Ubuntu 没有导出解锁与槽位字段，需在 Bootloader Fastboot 复读。
+
+以 `b815fbf` 工作树及 [AppArmor 内核配置](../config/phosh-apparmor.config) 为输入，在 WSL `/opt/salami-build/aa-phone-20261216-01/` 独立构建，保留原 split1。仅在构建副本应用 [PHB110 专用差异](../patches/phb110-apparmor-20261216.patch)，保留普通构建及旧版复现入口。沿用 [split1 的构建流程](phb110-irq-2026-12-16.md#离线复验)，先构建完整模块，再用 `--full` 和 `--irq-split` 打包。额外重编的五个语音模块与原件一致。Docker 启动脚本增加候选配对值，保留 split1 和 k2。
+
+- 候选 `k1` 为 Linux 7.3.5，内含 1,452 个配套模块。启动镜像 SHA-256 为 `2d501b9463ddf67db3caab01ad6830342bdd02480a110666eb8434fdb92580ba`。AVB、内置和追加 DTB、[29 项发布摘要](../config/phb110-apparmor-20261216.sha256)校验通过。Windows 副本位于 `build/aa-phone-20261216-01/k1/`。回退使用 [split1](../config/phb110-split1-20261216.sha256)，启动镜像 SHA-256 为 `295225e10b806e48ffc9ac9b4d432e9b8a541e752c853c0932104f6d9e233c3e`。
+- ARM64 QEMU 在候选内核加载 Ubuntu 策略，读权限检查通过并加载 `docker-default`。同一组模拟盘退回 split1 前后均通过模块、Docker 出站伪装、端口转发和 DNS 测试。初次使用的测试根有同名模块目录、磁盘空间不足，随后发现提取的 Docker 文件没有对应包记录。最终使用带完整软件包数据库的服务器版根副本和 6 GiB 测试文件系统，见 `return4.log` 和 `return4/split.log`。
+- 中断路由与恢复、18 项 USB 和语音回归、六盘模拟写入均通过。模拟在 8 MiB 中断后恢复原镜像，成功路径回读 192 MiB，未模拟断电。见 `gic1.log`、`voice1.log` 和 `write2.log`。以上不代表真机启动、实屏和持久安装验收。
+
+### 精简环境与外置打包
+
+目标为 PHB110 / 22811、COS15 831、Ubuntu 26.04.1 ARM64。仅在 WSL 的 `/opt/salami-build/aa-20261216.TaMW/` 验证，未连接手机。以 `server-phb110-20261216-01/phosh1` 的 Linux 7.3.5 配置合并 [AppArmor 配置](../config/phosh-apparmor.config)，经 `olddefconfig` 核对全部六项，结果见 `prod/.config`。
+
+单独编译同源精简 ARM64 内核，在 QEMU virt 中用 Ubuntu ARM64 的 `apparmor 5.0.2-0ubuntu1~26.04.1` 加载随包策略，再运行 [强制模式检查](../scripts/verify-apparmor.sh)。未受限时可读测试环境的 `/etc/passwd`。临时 enforce 策略下可读 `/etc/hostname`，读取 `/etc/passwd` 返回权限拒绝。串口日志 `serial` 记录了内核拒绝事件、策略移除及退出码 0。精简环境不支持 SysRq 关机，测试后由宿主超时终止虚拟机。产物校验见 `SHA256SUMS`。
+
+在上述目录的 `pack.2OSh/` 中用 OverlayFS 隔离原 Phosh 根文件系统，安装 ARM64 AppArmor 包后执行 [打包检查](../scripts/stage-phosh-apparmor.sh)。服务已启用，两个软件包的版本与架构匹配，338 项文件摘要通过。包内验收脚本与精简 QEMU 测试版本逐字节一致。改动脚本后文件校验失败，移除 `CONFIG_LSM` 后打包检查失败，符合预期。
+
+新 Phosh 构建默认启用 Ubuntu 的 `apparmor.service`。待重新构建完整镜像并运行 `scripts/verify-phosh.sh`，确认服务启动、策略加载和读权限检查通过。检查单元仅写入 QEMU 临时盘。真机还需验证 Phrog、Phosh、网络和容器默认策略，尚未更新内置系统。
 
 ## 12 月 16 日构建脚本与服务器回归
 

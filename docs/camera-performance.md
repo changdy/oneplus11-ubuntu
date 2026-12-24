@@ -64,7 +64,9 @@ Linux 驱动解绑会尝试恢复已挂起的设备。该模块中上述位置�
 
 ## 离线复核
 
-[构建脚本](../scripts/peripherals/build-phb110-camera.sh)使用固定的 [salami-camera-cphy 源码](../references/salami-camera-cphy) 和 [同底包副摄参数](camera-aux.md#数据来源和驱动)。[版本清单](../build/camera-20261215/cam26/SOURCES.txt)、[输入摘要](../build/camera-20261215/cam26/inputs.sha256)和[产物摘要](../build/camera-20261215/cam26/SHA256SUMS)随构建保留。各轮先校验镜像、设备树、供电故障回滚和 ARM64 QEMU。模拟环境覆盖 SG / DC / SG 切换、DMA 地址、RAW10 统计、总线恢复、卸载和定时重启，帧率数据均来自实机。
+[构建脚本](../scripts/peripherals/build-phb110-camera.sh)（或 `scripts/build.sh camera`）使用已固化的 [IMX890 寄存器表补丁](../patches/phb110-imx890-salami-tables.patch)（源自 [salami-camera-cphy 源码](../references/salami-camera-cphy)）和 [同底包副摄驱动](../drivers/camera/phb110-aux/README.md)。[版本清单](../build/camera-20261215/cam26/SOURCES.txt)、[输入摘要](../build/camera-20261215/cam26/inputs.sha256)和[产物摘要](../build/camera-20261215/cam26/SHA256SUMS)随构建保留。各轮先校验镜像、设备树、供电故障回滚和 ARM64 QEMU。模拟环境覆盖 SG / DC / SG 切换、DMA 地址、RAW10 统计、总线恢复、卸载和定时重启，帧率数据均来自实机。
+
+2026-12-16 `cam28` 实拍流程的可复用核心已整理入 [`tools/camera/`](../tools/camera/README.md)，可通过 `--ram-still` 复建单帧 RAW10 采集镜像，并用 `tools/camera/raw` 与 `encode-rgb.py` / `encode.ps1` 在本地完成离线解包、去马赛克和转图（仓库不包含任何原始照片或单次场测脚本）。
 
 从仓库根目录执行，`OUT` 和 `TEST` 取 Linux 文件系统中两个新的输出目录。下列命令不连接手机。最后一行读取本机已取回的 cam26 日志。
 
@@ -77,3 +79,27 @@ VIRTUAL_TIMER=1 bash scripts/probes/imx890/run.sh "$OUT" "$TEST"
 python3 -B scripts/probes/test-salami-perf-report.py
 python3 -B scripts/probes/report-salami-perf.py build/camera-20261215/cam26
 ```
+
+## 2026 年 12 月 24 日增益、对焦马达与 3000 帧长测（cam6–cam9）
+
+同机 PHB110（22811）、ColorOS 15 `PHB110_15.0.0.831(CN01)` 底包、Linux 7.3.5、解锁 A 槽。全部实机测试仅通过 Bootloader Fastboot 的 `fastboot boot` 临时加载到 RAM，未刷写 `boot_a` 或改动任何内置分区。无人值守运行期间后摄面朝暗处，亮场光学对焦锐度对比与人眼画质验收仍需现场配合。
+
+| RAM 构建 | 模式 | `boot.img` SHA-256 | 关键结论 |
+| --- | --- | --- | --- |
+| `cam6` | `--ram-cal` | `919d3d61410680e535a5601b11cda9708af69179b0cb5511b5718ad15e955e99` | 驱动内延迟约束 `driver_qos=1000`、`cpu0_sysfs_qos=0` 四摄全 `over_50ms=0`；实测确认 `imx581` 为 10 位 `1024/(1024-reg)`（16× 上限 `960`）、`imx709` 为 14 位 `16384/(16384-reg)`（16× 上限 `15360`）、`s5k3p9` 上限 `512`（`reg/32`）；`ak7377 3-0074` 与 `dw9800s 4-000c` 首次激活扫焦成功，`2-0074` 返回 `-ENXIO`（后经只读解析原厂 `odm_a` 模组证实主摄马达为 7 位 `0x0c`） |
+| `cam7` | `--ram-still` | `34f653113182bd6f48dc6184ace40cf36d73ae81dc672325e4b888e835ea1113` | `capture_rc=0`；四张 RAW10 实拍图经 USB 校验并本地解码为 PPM；`imx890`（`gain=15360`）、`s5k3p9`（`gain=349`，`mean` 66.45→143.39）、`imx581`（`gain=960`）、`imx709`（`gain=15360`）；三颗后摄马达 `ak7377 2-000c`（`best_pos=160`）、`ak7377 3-0074`（`best_pos=432`）、`dw9800s 4-000c`（`best_pos=432`）全部完成粗→细对比度扫焦并归位 `enabled=0`；`imx709` 偶发 1 次 `133.00 ms` 间隔 |
+| `cam8` | `--ram-soak` | `102a76a70165cdfb4aa23ea3d28d464ad46ffcc65fdcdab6254639d6bd4c8dac` | `capture_rc=0`；合计 3,000 帧、549 次流中 CCI 写入（曝光 + 增益 + 后摄对焦）`errors=0`、ECC/CRC/溢出/SMMU/内核告警全 0；中断拆分实测生效（CSID0..2 全在 CPU1，CCI0/1 全在 CPU2）；`imx890`/`s5k3p9`/`imx581` 全 `over_50ms=0`；定位 `imx709` 49 次 `>50 ms` 精确对应 `dw9800s` 49 次冗余软件步进轮询 |
+| `cam9` | `--ram-soak` | `ff6fa09e608bc390866eefbe14eb974ab09850abbb872fe712104721cfe24986` | 已合入 `dw9800s` 硬件 SAC3 直写修复（[phb110-vcm.c](../drivers/camera/phb110-vcm/phb110-vcm.c)）；离线单测与 ARM64 QEMU 回归通过，**待机主空闲后执行实机长测** |
+
+`cam8` 四摄 3,000 帧实测明细（启用 [phb110-camera-latency.patch](../patches/phb110-camera-latency.patch) `salami_latency_us=1000`、[phb110-cci-fix.patch](../patches/phb110-cci-fix.patch) `scl_stretch_en=1`，`cpu0_sysfs_qos=0`）：
+
+| 镜头 | 帧数 | 交付帧/秒 | `gaps` | `over_50ms` | 帧间隔范围，毫秒 | 流中 CCI 写入 / 错误 | ECC / CRC / 溢出 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 主摄 IMX890 | 750 | 30.01 | 0 | 0 | 33.17–33.43 | 147 / 0 | 0 / 0 / 0 |
+| 前摄 S5K3P9 | 600 | 30.28 | 0 | 0 | 32.90–33.16 | 78 / 0 | 0 / 0 / 0 |
+| 超广角 IMX581 | 900 | 30.01 | 0 | 0 | 32.10–34.54 | 177 / 0 | 0 / 0 / 0 |
+| 长焦 IMX709 | 750 | 26.53 | 0 | 49 | 33.15–166.26 | 147 / 0 | 0 / 0 / 0 |
+
+中断亲和性（`/proc/interrupts` 实测累计，拆分前掩码均为 `ff`）：`ac15000.cci`（IRQ 167）迁至 CPU2（`04`，CPU0=5 / CPU2=2488），`ac16000.cci`（IRQ 168）迁至 CPU2（`04`，CPU0=5 / CPU2=16567）；`csid0..2`（IRQ 182/183/184）迁至 CPU1（`02`，CPU0=0 / CPU1=601, 902, 1506）。超广角 IMX581 在 900 帧 + 177 次 CCI 写入下最大间隔 34.54 ms，历史 62.98 ms / 54.42 ms 抖动未再复现。
+
+`cam8` 中长焦 IMX709 的 `49` 次 `>50 ms` 与每 15 帧触发的 `749 / 15 = 49` 次 `dw9800s` 对焦切换（`256↔768`）一一对应：此前驱动对已启用硬件 SAC3 阻尼的 `dw9800s` 仍做 16 步软件拆分并逐级轮询 `0x05`，阻塞单线程 `VIDIOC_QBUF` 约 130 ms。`cam9` 已改为直接调用 `vcm_set_pos()` 交由硬件 SAC3 完成阻尼移动，离线单测与 QEMU 已通过，待实机复验。

@@ -45,16 +45,9 @@ if [[ $5 == --hall-runtime ]]; then
     mkdir "$scratch/overlay"
     cp "$repo/scripts/probes/"{salami-hall-runtime-overlay.c,salami-runtime-overlay.h} "$scratch/overlay/"
     "$obj/scripts/dtc/dtc" -q -I dts -O dtb "$repo/config/salami-hall-live-overlay.dts" -o "$modules/salami-hall-live.dtbo"
-    cat > "$scratch/overlay/blob.S" <<ASM
-.section .rodata, "a"
-.balign 8
-.global salami_hall_dtbo_start
-.global salami_hall_dtbo_end
-salami_hall_dtbo_start:
-.incbin "$modules/salami-hall-live.dtbo"
-salami_hall_dtbo_end:
-ASM
-    printf '%s\n' 'obj-m := salami_hall_runtime_overlay.o' 'salami_hall_runtime_overlay-y := salami-hall-runtime-overlay.o blob.o' > "$scratch/overlay/Makefile"
+    install -m 644 "$modules/salami-hall-live.dtbo" "$scratch/overlay/salami-hall-live.dtbo"
+    install -m 644 "$repo/drivers/hall/salami-hall-blob.S" "$scratch/overlay/blob.S"
+    printf '%s\n' 'obj-m := salami_hall_runtime_overlay.o' 'salami_hall_runtime_overlay-y := salami-hall-runtime-overlay.o blob.o' 'asflags-y := -I$(src)' > "$scratch/overlay/Makefile"
     extra=(overlay)
     files=("$scratch/overlay/salami_hall_runtime_overlay.ko")
 else
@@ -81,6 +74,9 @@ for module in "$modules/"*.ko; do
     vermagic=$(modinfo -F vermagic "$module")
     [[ ${vermagic%% *} == "$release" ]]
 done
+if [[ $5 == --hall-runtime ]]; then
+    (cd "$obj"; sha256sum Module.symvers) > "$modules/abi.sha256"
+fi
 (cd "$modules"; sha256sum -- * > SHA256SUMS; sha256sum -c --strict SHA256SUMS)
 mv -nT -- "$modules" "$output"
 [[ ! -e $modules ]] || { echo "Output was created concurrently: $output" >&2; exit 1; }

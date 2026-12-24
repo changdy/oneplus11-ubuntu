@@ -108,6 +108,9 @@
 #endif
 		orientation = <1>;
 		rotation = <90>;
+#ifdef PHB110_VCM
+		lens-focus = <&main_lens>;
+#endif
 		status = "okay";
 
 		port {
@@ -123,6 +126,16 @@
 			};
 		};
 	};
+#ifdef PHB110_VCM
+	main_lens: lens@c {
+		compatible = "asahi-kasei,ak7377";
+		reg = <0x0c>;
+		cam_vio-supply = <&camera_vio>;
+		cam_vaf-supply = <&camera_vaf>;
+		cam_vaux-supply = <&camera_vaux2>;
+		status = "okay";
+	};
+#endif
 };
 
 &camss {

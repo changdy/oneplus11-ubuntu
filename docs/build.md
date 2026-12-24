@@ -52,9 +52,30 @@ sudo bash -c 'cd "$1/artifacts" && sha256sum --strict -c SHA256SUMS' bash "$phos
 
 如需外置服务器版，先执行 `export SALAMI_SERVER=1` 再运行上面的 Phosh 命令，下一次构建普通版前 `unset SALAMI_SERVER`。该选项仅可用于 `phosh`。要复现实测的服务器构建及编译器环境，按[服务器构建记录](phb110-server-2026-12-16.md#构建与复验)操作。
 
+### 可选硬件开关与子命令
+
+以下环境变量仅作用于 `phosh` 构建，默认均为 `0`，不改变既有 `probe` / `phosh` 默认产物和 `split1` / `k2` 基线：
+
+- `SALAMI_CAMERA=1`：向内核与设备树集成 PHB110 主摄 IMX890 及 30 fps 交付补丁（`CONFIG_VIDEO_IMX890=m`、`CONFIG_VIDEOBUF2_DMA_CONTIG=m`）。若同时设置 `SALAMI_CAMERA_ODM_DIR` 指向含三份已校验 COS15 `.831` `com.qti.sensormodule.*.bin` 的本机目录，会在独立工作目录提取生成私有 `phb110-modes.h`、树外编译 `phb110-aux.ko` 并重封进内核 `.deb`（不会把原厂二进制或私有寄存器表写入内核源码或 Git）。
+- `SALAMI_VOICE_RECOVERY=1`（需同时 `SALAMI_VOICE_AUDIO=1`）：在通话驱动基础上合入 `salami-voice-{graph-guard,cal-guard,graph-close}.patch`。
+- `SALAMI_NFC=1`：向内核与设备树集成 NXP SN110T NFC（`config/salami-nfc-trial.dtsi` 及 `salami-sn110-*.patch`）。
+
+`scripts/build.sh` 同时提供统一子命令入口（直接透传参数至对应脚本）：
+
+```sh
+bash scripts/build.sh camera BASE1 STABLE_DIR NEW_OUTPUT [--ram-fast|--ram-still|...]
+bash scripts/build.sh modemmanager UBUNTU_SOURCE_DIR STOCK_ARM64_DEB MESON_CROSS NEW_OUTPUT
+bash scripts/build.sh voice BASE REPAIRED_BUILD NEW_OUTPUT
+bash scripts/build.sh peripherals PHOSH_BUILD_DIR NEW_MODULE_DIR [--hall-runtime]
+```
+
+全部内核及用户态补丁状态见 [patches/README.md](../patches/README.md)。外置驱动位于 `drivers/`，独立用户态工具（如四摄拍照/解码）位于 `tools/`。
+
 构建通过检查后，`artifacts/` 会包含启动镜像、`SHA256SUMS`、源版本和构建编号。Phosh 构建还会输出 `rootfs.tar.xz`、软件包清单和匹配的内核 `.deb`。`SALAMI_REFERENCE` 可指向另一处包含固定提交的本地参考仓库。
 
 Phosh 的内核包使用 UTC 构建时间区分版本。更新或回退时，先在外置 Ubuntu 安装对应的内核包，再用同一构建的 `boot-phosh-usb.img` 临时启动。保留上一套内核包和启动镜像，方便恢复。
+
+普通版和服务器版均自动执行 [AppArmor 打包检查](../scripts/stage-phosh-apparmor.sh)。封装根文件系统前核对内核配置、ARM64 软件包、策略和服务启用状态。`artifacts/` 中的 `apparmor-packages.tsv` 和 `apparmor-files.sha256` 分别记录包版本和文件摘要，均纳入总校验清单。通用 QEMU 回归先校验解包内容，再运行镜像自带的 `/usr/lib/salami/verify-apparmor`。该检查仅在回归或手动调用时运行。
 
 ## QEMU 回归
 
@@ -116,6 +137,8 @@ Salami 的 WCN7850 需要本机原厂蓝牙地址完成控制器注册。可在 
 以上 180 / 480 秒适用于这一组试验。[联合试验 k1](phb110-split-server-2026-12-16.md#候选镜像与边界)交接后的 systemd 返回为 360 秒、内核兜底为 480 秒。常规完整 Ubuntu 在 `switch_root` 后自行处理关机和重启，早期卡死可能需要按键恢复。
 
 ## 外置救援与内置安装
+
+**内置升级** 使用 [PHB110 统一构建和升级](phb110-mobile.md)。下列单独重建启动镜像的流程用于核对内核。发布时还要配齐拨杆模块、SSC 启动程序、代理和 Phosh 设置，并检查上一版能否加载同一组外设。
 
 **临时启动失败时**，完整 Ubuntu 优先正常关机，断电后拔 OTG，再启动当前槽中的系统。早期卡死时可按一加 11 手册同时长按电源键和音量上键约 10 秒强制关机。从当前 A 槽正常重启后，核对内置 Ubuntu 已启动。从此状态恢复 ColorOS 需用原厂备份恢复 `boot_a`，并经原厂 Recovery 格式化 `userdata`，届时 Ubuntu 数据会被清除。[现机恢复路径](validation.md#这台-phb110-的回退路径) · [一加 11 官方手册，第 6 页](https://service.oneplus.com/content/dam/support/user-manuals/common/OnePlus_11_5G_User_Manual_EN.pdf#page=6)
 

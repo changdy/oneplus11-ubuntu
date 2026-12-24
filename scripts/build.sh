@@ -1,8 +1,42 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+case ${1:-} in
+    phb110)
+        shift
+        cd "$(dirname "$0")/.."
+        exec bash scripts/peripherals/build-phb110-mobile.sh "$@"
+        ;;
+    camera)
+        shift
+        cd "$(dirname "$0")/.."
+        exec bash scripts/peripherals/build-phb110-camera.sh "$@"
+        ;;
+    modemmanager)
+        shift
+        cd "$(dirname "$0")/.."
+        exec bash scripts/build-salami-modemmanager-reconnect.sh "$@"
+        ;;
+    voice)
+        shift
+        cd "$(dirname "$0")/.."
+        exec bash scripts/peripherals/build-phb110-voice-modules.sh "$@"
+        ;;
+    peripherals)
+        shift
+        cd "$(dirname "$0")/.."
+        exec bash scripts/peripherals/build-peripheral-modules.sh "$@"
+        ;;
+esac
+
 if [[ $# != 2 || ( $1 != probe && $1 != phosh ) ]]; then
     echo 'Usage: bash scripts/build.sh {probe|phosh} NEW_OUTPUT_DIRECTORY' >&2
+    echo '       bash scripts/build.sh phb110 BASE GUARD MODULES SPLIT1 K2 PHOSH_WORK HEXAGONRPC DEPS GLIB NEW_OUTPUT' >&2
+    echo '       bash scripts/build.sh phb110 --rebuild BASE GUARD USB VOICE INSTALLED K2 PHOSH_WORK HEXAGONRPC DEPS GLIB NEW_OUTPUT' >&2
+    echo '       bash scripts/build.sh camera BASE1 STABLE_DIR NEW_LINUX_OUTPUT [--ram|--ram-salami|--ram-rx|--ram-rdi|--ram-lite|--ram-rup|--ram-refill|--ram-stream|--ram-stop|--ram-aux|--ram-perf|--ram-latency|--ram-fast|--ram-still]' >&2
+    echo '       bash scripts/build.sh modemmanager UBUNTU_SOURCE_DIR STOCK_ARM64_DEB MESON_ARM64_CROSS_FILE NEW_OUTPUT' >&2
+    echo '       bash scripts/build.sh voice BASE REPAIRED_BUILD NEW_OUTPUT' >&2
+    echo '       bash scripts/build.sh peripherals PHOSH_BUILD_DIRECTORY NEW_MODULE_DIRECTORY [--hall-runtime]' >&2
     exit 2
 fi
 profile=$1
@@ -24,6 +58,41 @@ voice_audio=${SALAMI_VOICE_AUDIO:-0}
 voice_session=${SALAMI_VOICE_SESSION_TRIAL:-0}
 if [[ $voice_session != 0 && ( $voice_session != 1 || $voice_audio != 1 ) ]]; then
     echo 'SALAMI_VOICE_SESSION_TRIAL=1 requires SALAMI_VOICE_AUDIO=1.' >&2
+    exit 2
+fi
+voice_recovery=${SALAMI_VOICE_RECOVERY:-0}
+if [[ $voice_recovery != 0 && ( $voice_recovery != 1 || $voice_audio != 1 ) ]]; then
+    echo 'SALAMI_VOICE_RECOVERY=1 requires SALAMI_VOICE_AUDIO=1.' >&2
+    exit 2
+fi
+camera_support=${SALAMI_CAMERA:-0}
+camera_odm=${SALAMI_CAMERA_ODM_DIR:-}
+camera_aux=0
+case $camera_support in
+    0) ;;
+    1)
+        if [[ $profile != phosh ]]; then
+            echo 'SALAMI_CAMERA=1 requires the phosh profile.' >&2
+            exit 2
+        fi
+        if [[ -n $camera_odm ]]; then
+            camera_odm=$(realpath -e -- "$camera_odm")
+            for sensor_bin in sunny_s5k3p9 qtech_imx581 qtech_imx709; do
+                if [[ ! -s $camera_odm/com.qti.sensormodule.$sensor_bin.bin ]]; then
+                    echo "Missing stock sensor module in SALAMI_CAMERA_ODM_DIR: com.qti.sensormodule.$sensor_bin.bin" >&2
+                    exit 2
+                fi
+            done
+            camera_aux=1
+        else
+            echo 'Notice: SALAMI_CAMERA_ODM_DIR is unset; building main camera (IMX890) only.' >&2
+        fi
+        ;;
+    *) echo 'Set SALAMI_CAMERA to 0 or 1.' >&2; exit 2 ;;
+esac
+nfc_support=${SALAMI_NFC:-0}
+if [[ $nfc_support != 0 && ( $nfc_support != 1 || $profile != phosh ) ]]; then
+    echo 'SALAMI_NFC=1 requires the phosh profile (set SALAMI_NFC to 0 or 1).' >&2
     exit 2
 fi
 rpmh_trial=${SALAMI_RPMH_TRIAL:-0}
@@ -272,6 +341,12 @@ if [[ $voice_audio == 1 ]]; then
     (cd "$voice_firmware" && sha256sum --check --strict "$project/config/salami-voice-firmware.sha256")
     cp "$project/config/salami-voice-firmware.sha256" "$work/delivery/VOICE-FIRMWARE-SHA256SUMS"
 fi
+if [[ $camera_support == 1 ]]; then
+    variant=$variant-camera
+fi
+if [[ $nfc_support == 1 ]]; then
+    variant=$variant-nfc
+fi
 if [[ -n $radio_source ]]; then
     variant=$variant-radio
     wifi=ath12k/WCN7850/hw2.0
@@ -355,6 +430,7 @@ if [[ $profile == phosh ]]; then
     "$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" \
         --module EROFS_FS --enable BT_LE --module SND_SOC_TFA987X
     fragments=("$project/config/docker-netfilter.config" "$project/config/phosh-nfs.config")
+    fragments+=("$project/config/phosh-apparmor.config")
     if [[ $SALAMI_SERVER == 1 ]]; then
         variant=$variant-server
         fragments+=("$project/config/phosh-server.config")
@@ -364,6 +440,26 @@ if [[ $profile == phosh ]]; then
         "$stage/kernel/kernel.config" "${fragments[@]}"
     # The reference build copies the staged DTS into the kernel tree.
     patch --batch --forward -d "$stage" -p1 < "$project/patches/phosh-torch-name.patch"
+    if [[ $camera_support == 1 ]]; then
+        "$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" \
+            --module VIDEO_IMX890 --module VIDEOBUF2_DMA_CONTIG
+        {
+            printf '\n#define PHB110_IMX890_CPHY\n#define PHB110_SALAMI_MODE\n#define PHB110_VCM\n'
+            cat "$project/config/salami-camera-trial.dtsi"
+            if [[ $camera_aux == 1 ]]; then
+                printf '\n#define PHB110_S5K3P9\n#define PHB110_IMX581\n#define PHB110_IMX709\n'
+                cat "$project/config/salami-camera-aux.dtsi"
+            fi
+        } >> "$stage/kernel/sm8550-oneplus-salami.dts"
+    fi
+    if [[ $nfc_support == 1 ]]; then
+        "$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" \
+            --module NFC --module NFC_NCI --module NFC_NXP_NCI --module NFC_NXP_NCI_I2C
+        {
+            printf '\n'
+            cat "$project/config/salami-nfc-trial.dtsi"
+        } >> "$stage/kernel/sm8550-oneplus-salami.dts"
+    fi
 fi
 if [[ $rpmh_mm_stall_ufs == 1 ]]; then
     rpmh_cmdline=$("$work/kernel/scripts/config" --file "$stage/kernel/kernel.config" --state CMDLINE)
@@ -413,14 +509,41 @@ if [[ $rpmh_trial == 1 ]]; then
         fi
     done
 fi
+voice_recovery_patches=()
 if [[ $voice_audio == 1 ]]; then
     git -C "$work/kernel" apply --index "$project/patches/salami-voice-audioreach.patch"
     git -C "$work/kernel" apply --index "$project/patches/salami-voice-tx-logging.patch"
     if [[ $voice_session == 1 ]]; then
         git -C "$work/kernel" apply --index "$project/patches/salami-voice-session.patch"
     fi
+    if [[ $voice_recovery == 1 ]]; then
+        voice_recovery_patches=(salami-voice-graph-guard salami-voice-cal-guard salami-voice-graph-close)
+        for patch in "${voice_recovery_patches[@]}"; do
+            git -C "$work/kernel" apply --index "$project/patches/$patch.patch"
+        done
+    fi
 elif [[ $profile == phosh ]]; then
     git -C "$work/kernel" apply "$project/patches/salami-q6apm-spf-ready.patch"
+fi
+camera_patches=()
+if [[ $camera_support == 1 ]]; then
+    camera_patches=(phb110-camera-perf salami-imx890-power-up phb110-imx890-cphy
+        phb110-imx890-salami-tables phb110-imx890-salami-mode phb110-imx890-rx
+        phb110-imx890-rdi phb110-imx890-rup phb110-imx890-stream phb110-imx890-stop)
+    if [[ $camera_aux == 1 ]]; then
+        camera_patches+=(phb110-camera-aux)
+    fi
+    camera_patches+=(phb110-camera-latency phb110-cci-fix)
+    for patch in "${camera_patches[@]}"; do
+        git -C "$work/kernel" apply "$project/patches/$patch.patch"
+    done
+fi
+nfc_patches=()
+if [[ $nfc_support == 1 ]]; then
+    nfc_patches=(salami-sn110-transport salami-sn110-cmd-error)
+    for patch in "${nfc_patches[@]}"; do
+        git -C "$work/kernel" apply "$project/patches/$patch.patch"
+    done
 fi
 if [[ -n $adsp_source ]]; then
     # PMIC GLINK selects the AUX HPD bridge, which calls KMS atomic helpers.
@@ -515,6 +638,38 @@ else
         echo 'Missing EROFS support for the GPU firmware importer.' >&2
         exit 1
     fi
+    if [[ $camera_support == 1 ]]; then
+        grep -Fxq 'CONFIG_VIDEO_IMX890=m' "$work/kernel-package/kernel.config"
+        grep -Fxq 'CONFIG_VIDEOBUF2_DMA_CONTIG=m' "$work/kernel-package/kernel.config"
+        repack=$work/kernel-deb-repack
+        rm -rf "$repack"
+        dpkg-deb -R "$kernel_deb" "$repack"
+        install -d "$repack/lib/modules/$release/extra"
+        if [[ $camera_aux == 1 ]]; then
+            aux_build=$work/phb110-aux-build
+            mkdir -p "$aux_build"
+            cp "$project/drivers/camera/phb110-aux/"{Kbuild,phb110-aux.c} "$aux_build/"
+            python3 "$project/drivers/camera/phb110-aux/modes.py" \
+                "$camera_odm" "$work/kernel" "$aux_build/phb110-modes.h"
+            make -s -C "$work/kernel" O="$work/kernel-build" ARCH=arm64 \
+                CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION= M="$aux_build" modules
+            aarch64-linux-gnu-strip --strip-debug \
+                -o "$repack/lib/modules/$release/extra/phb110-aux.ko" \
+                "$aux_build/phb110-aux.ko"
+        fi
+        vcm_build=$work/phb110-vcm-build
+        mkdir -p "$vcm_build"
+        cp "$project/drivers/camera/phb110-vcm/"{Kbuild,phb110-vcm.c} "$vcm_build/"
+        make -s -C "$work/kernel" O="$work/kernel-build" ARCH=arm64 \
+            CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION= M="$vcm_build" modules
+        aarch64-linux-gnu-strip --strip-debug \
+            -o "$repack/lib/modules/$release/extra/phb110-vcm.ko" \
+            "$vcm_build/phb110-vcm.ko"
+        dpkg-deb --root-owner-group -Zzstd --build "$repack" "$kernel_deb"
+    fi
+    if [[ $nfc_support == 1 ]]; then
+        grep -Fxq 'CONFIG_NFC_NXP_NCI_I2C=m' "$work/kernel-package/kernel.config"
+    fi
     if [[ $voice_audio == 0 ]]; then
         fetch_commit "$work/audioreach-topology" https://github.com/linux-msm/audioreach-topology.git "$audio_commit"
     fi
@@ -579,13 +734,41 @@ write_sources() {
             if [[ $voice_session == 1 ]]; then
                 patch_digest salami-voice-session voice-session
             fi
+            for patch in "${voice_recovery_patches[@]}"; do
+                patch_digest "$patch"
+            done
         else
             printf 'audioreach-topology=%s\n' "$audio_commit"
             patch_digest salami-q6apm-spf-ready q6apm-spf-ready
         fi
+        if [[ $camera_support == 1 ]]; then
+            if [[ $camera_aux == 1 ]]; then
+                printf 'camera=imx890+s5k3p9+imx581+imx709\n'
+                source_digest salami-camera-aux.dtsi "$project/config/salami-camera-aux.dtsi"
+                source_digest phb110-aux.c "$project/drivers/camera/phb110-aux/phb110-aux.c"
+                source_digest phb110-aux-modes.py "$project/drivers/camera/phb110-aux/modes.py"
+            else
+                printf 'camera=imx890\n'
+            fi
+            source_digest salami-camera-trial.dtsi "$project/config/salami-camera-trial.dtsi"
+            source_digest phb110-vcm.c "$project/drivers/camera/phb110-vcm/phb110-vcm.c"
+            for patch in "${camera_patches[@]}"; do
+                patch_digest "$patch"
+            done
+        fi
+        if [[ $nfc_support == 1 ]]; then
+            printf 'nfc=sn110\n'
+            source_digest salami-nfc-trial.dtsi "$project/config/salami-nfc-trial.dtsi"
+            for patch in "${nfc_patches[@]}"; do
+                patch_digest "$patch"
+            done
+        fi
         printf 'kernel-package-version=%s\n' "$kernel_package_version"
+        source_digest stage-phosh-apparmor "$project/scripts/stage-phosh-apparmor.sh"
+        source_digest verify-apparmor "$project/scripts/verify-apparmor.sh"
         if [[ $SALAMI_SERVER != 1 ]]; then
             source_digest phosh-nfs.config "$project/config/phosh-nfs.config"
+            source_digest phosh-apparmor.config "$project/config/phosh-apparmor.config"
         fi
         if [[ $SALAMI_SERVER == 1 ]]; then
             for file in "${fragments[@]}" "$project/config/phosh-server-packages.txt"; do

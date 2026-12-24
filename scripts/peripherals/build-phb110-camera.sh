@@ -4,7 +4,22 @@
 set -euo pipefail
 umask 077
 perf=
-if [[ ${4:-} =~ ^--ram-(perf|latency|fast)$ && $# == 4 ]]; then
+still=0
+cal=0
+soak=0
+if [[ ${4:-} == --ram-cal && $# == 4 ]]; then
+    cal=1
+    perf=fast
+    set -- "$1" "$2" "$3" --ram-aux
+elif [[ ${4:-} == --ram-still && $# == 4 ]]; then
+    still=1
+    perf=fast
+    set -- "$1" "$2" "$3" --ram-aux
+elif [[ ${4:-} == --ram-soak && $# == 4 ]]; then
+    soak=1
+    perf=fast
+    set -- "$1" "$2" "$3" --ram-aux
+elif [[ ${4:-} =~ ^--ram-(perf|latency|fast)$ && $# == 4 ]]; then
     perf=${4#--ram-}
     set -- "$1" "$2" "$3" --ram-aux
 fi
@@ -17,7 +32,7 @@ else
     aux=
 fi
 [[ ( $# == 3 || ( $# == 4 && $4 =~ ^--ram(-(salami|rx|rdi|lite|rup|refill|stream|stop))?$ ) ) && $EUID == 0 ]] || {
-    echo "Usage: $0 BASE1 STABLE_DIR NEW_LINUX_OUTPUT [--ram|--ram-salami|--ram-rx|--ram-rdi|--ram-lite|--ram-rup|--ram-refill|--ram-stream|--ram-stop|--ram-aux|--ram-perf|--ram-latency|--ram-fast]" >&2
+    echo "Usage: $0 BASE1 STABLE_DIR NEW_LINUX_OUTPUT [--ram|--ram-salami|--ram-rx|--ram-rdi|--ram-lite|--ram-rup|--ram-refill|--ram-stream|--ram-stop|--ram-aux|--ram-perf|--ram-latency|--ram-fast|--ram-still|--ram-cal|--ram-soak]" >&2
     exit 2
 }
 cd "$(dirname "$0")/../.."
@@ -40,14 +55,23 @@ mkdir "$out"/{view,tmp,root,modules,fixture}
 mkdir "$out"/view/{kernel,kernel-build}
 sha256sum "$lab"/*.{sh,c,py} scripts/peripherals/{build-phb110-camera.sh,phb110-voice-pair.py} \
     scripts/initramfs/reboot-fastboot.c \
-    patches/{salami-imx890-power-up,phb110-imx890-cphy,phb110-imx890-salami-mode,phb110-imx890-rx,phb110-imx890-rdi,phb110-imx890-rup,phb110-imx890-refill,phb110-imx890-stream,phb110-imx890-stop}.patch \
+    patches/{salami-imx890-power-up,phb110-imx890-cphy,phb110-imx890-salami-tables,phb110-imx890-salami-mode,phb110-imx890-rx,phb110-imx890-rdi,phb110-imx890-rup,phb110-imx890-refill,phb110-imx890-stream,phb110-imx890-stop}.patch \
     config/salami-camera-trial.dtsi > "$out/inputs.sha256"
 if [[ -n $aux ]]; then
-    sha256sum scripts/probes/salami-aux/*.{py,c} patches/phb110-camera-aux.patch \
+    sha256sum drivers/camera/phb110-aux/*.{py,c} patches/phb110-camera-aux.patch \
         config/salami-camera-aux.dtsi references/oneplus-negroni-arch-linux/scripts/inspect-camera-sensormodule.py >> "$out/inputs.sha256"
 fi
 if [[ -n $perf ]]; then
     sha256sum patches/phb110-camera-perf.patch >> "$out/inputs.sha256"
+fi
+if [[ $cal == 1 || $still == 1 || $soak == 1 ]]; then
+    sha256sum drivers/camera/phb110-vcm/phb110-vcm.c drivers/camera/phb110-vcm/Kbuild patches/phb110-camera-latency.patch patches/phb110-cci-fix.patch >> "$out/inputs.sha256"
+fi
+if [[ $cal == 1 ]]; then
+    sha256sum "$lab/cal-vcm.c" >> "$out/inputs.sha256"
+fi
+if [[ $still == 1 ]]; then
+    sha256sum tools/camera/still.c >> "$out/inputs.sha256"
 fi
 (cd "$stable"
  sha256sum --strict -c - <<'SUM'
@@ -81,8 +105,6 @@ printf 'build=%s\nsalami-camera-cphy=%s\nproject=%s\n' "$(basename "$out")" "$re
 if [[ $# == 4 ]]; then
     flags=()
     if [[ $4 != --ram ]]; then
-        git -c safe.directory="$repo/references/salami-camera-cphy" -C references/salami-camera-cphy \
-            show "$ref:imx890.c" > "$out/salami-mode.c"
         flags=(-DPHB110_SALAMI_MODE)
         echo 'mode=salami' >> "$out/SOURCES.txt"
         if [[ $4 != --ram-salami ]]; then echo 'rx=compare' >> "$out/SOURCES.txt"; fi
@@ -120,11 +142,37 @@ SUM
         fi
         if [[ $perf == fast ]]; then
             touch "$root/fast-test"
-            echo 'fast=300' >> "$out/SOURCES.txt"
+            if [[ $cal == 1 ]]; then
+                touch "$root/cal-test"
+                touch "$root/vcm-test"
+                touch "$root/qos-test"
+                echo 'vcm=ak7377+dw9800s' >> "$out/SOURCES.txt"
+                echo 'qos=driver' >> "$out/SOURCES.txt"
+                echo 'cal=gain-vcm' >> "$out/SOURCES.txt"
+            elif [[ $still == 1 ]]; then
+                touch "$root/still-test"
+                touch "$root/vcm-test"
+                touch "$root/qos-test"
+                echo 'vcm=ak7377+dw9800s' >> "$out/SOURCES.txt"
+                echo 'qos=driver' >> "$out/SOURCES.txt"
+                echo 'photo=single-raw10' >> "$out/SOURCES.txt"
+            elif [[ $soak == 1 ]]; then
+                touch "$root/soak-test"
+                touch "$root/vcm-test"
+                touch "$root/qos-test"
+                echo 'vcm=ak7377+dw9800s' >> "$out/SOURCES.txt"
+                echo 'qos=driver' >> "$out/SOURCES.txt"
+                echo 'soak=3000-cci-vcm-irq' >> "$out/SOURCES.txt"
+            else
+                echo 'fast=300' >> "$out/SOURCES.txt"
+            fi
         fi
     fi
     if [[ $4 =~ ^--ram-(stream|stop)$ ]]; then touch "$root/stream-test"; fi
-    aarch64-linux-gnu-gcc -Wall -Wextra -Werror -static -O2 -s "${flags[@]}" "$lab/capture.c" -o "$root/bin/capture"
+    capture_src=$lab/capture.c
+    if [[ $cal == 1 ]]; then capture_src=$lab/cal-vcm.c; fi
+    if [[ $still == 1 ]]; then capture_src=tools/camera/still.c; fi
+    aarch64-linux-gnu-gcc -Wall -Wextra -Werror -static -O2 -s "${flags[@]}" "$capture_src" -o "$root/bin/capture"
     if [[ -n $aux ]]; then
         echo "aux=$aux" >> "$out/SOURCES.txt"
         for name in $aux; do
@@ -135,7 +183,7 @@ SUM
             esac
             echo "$name $route" >> "$root/aux-test"
             aarch64-linux-gnu-gcc -Wall -Wextra -Werror -static -O2 -s "${flags[@]}" \
-                "-DPHB110_AUX_$type" "$lab/capture.c" -o "$root/bin/capture-$name"
+                "-DPHB110_AUX_$type" "$capture_src" -o "$root/bin/capture-$name"
         done
     fi
     aarch64-linux-gnu-gcc -static -O2 -s scripts/initramfs/reboot-fastboot.c -o "$root/bin/reboot-fastboot"
@@ -165,7 +213,8 @@ git -C "$src" diff --binary --abbrev=9 HEAD -- . ':!drivers/phy' ':!drivers/usb'
     ':!arch/arm64/boot/dts/qcom/sm8550-oneplus-salami.dts' | cmp - "$stable/guard/kernel.patch"
 sed -i '/oneplus,salami-voice-pair/d' "$dts"
 echo '#define PHB110_IMX890_CPHY' >> "$dts"
-if [[ -f $out/salami-mode.c ]]; then echo '#define PHB110_SALAMI_MODE' >> "$dts"; fi
+if grep -Fxq mode=salami "$out/SOURCES.txt"; then echo '#define PHB110_SALAMI_MODE' >> "$dts"; fi
+if [[ -f $out/ram-root/vcm-test ]]; then echo '#define PHB110_VCM' >> "$dts"; fi
 cat config/salami-camera-trial.dtsi >> "$dts"
 if [[ -f $out/ram-root/aux-test ]]; then
     while read -r name _; do echo "#define PHB110_${name^^}" >> "$dts"; done < "$out/ram-root/aux-test"
@@ -177,8 +226,8 @@ if [[ -f $out/ram-root/perf-test ]]; then
 fi
 git -C "$src" apply "$repo/patches/salami-imx890-power-up.patch"
 git -C "$src" apply "$repo/patches/phb110-imx890-cphy.patch"
-if [[ -f $out/salami-mode.c ]]; then
-    python3 "$lab/salami-mode.py" "$out/salami-mode.c" "$src/drivers/media/i2c/imx890.c"
+if grep -Fxq mode=salami "$out/SOURCES.txt"; then
+    git -C "$src" apply "$repo/patches/phb110-imx890-salami-tables.patch"
     git -C "$src" apply "$repo/patches/phb110-imx890-salami-mode.patch"
     if grep -Fxq rx=compare "$out/SOURCES.txt"; then
         git -C "$src" apply "$repo/patches/phb110-imx890-rx.patch"
@@ -200,6 +249,10 @@ if [[ -f $out/salami-mode.c ]]; then
             fi
         fi
     fi
+fi
+if [[ -f $out/ram-root/qos-test ]]; then
+    git -C "$src" apply "$repo/patches/phb110-camera-latency.patch"
+    git -C "$src" apply "$repo/patches/phb110-cci-fix.patch"
 fi
 export KBUILD_BUILD_USER=root KBUILD_BUILD_VERSION=4 KBUILD_BUILD_TIMESTAMP='Thu Dec 10 14:33:41 CST 2026'
 KBUILD_BUILD_HOST=$(cat "$base/build-host")
@@ -281,17 +334,21 @@ if [[ -f $out/ram-root/perf-test ]]; then
         "$src/$camss/camss-video.c" > "$out/fixture/allocator.inc"
     echo 'ccflags-y += -DPHB110_TEST_PERF' >> "$out/fixture/Makefile"
 fi
-if [[ -f $out/salami-mode.c ]]; then echo 'ccflags-y += -DPHB110_SALAMI_MODE' >> "$out/fixture/Makefile"; fi
+if grep -Fxq mode=salami "$out/SOURCES.txt"; then echo 'ccflags-y += -DPHB110_SALAMI_MODE' >> "$out/fixture/Makefile"; fi
 if grep -Fxq rup=after-rx "$out/SOURCES.txt"; then echo 'ccflags-y += -DPHB110_TEST_RUP' >> "$out/fixture/Makefile"; fi
 if grep -Fxq refill=compare "$out/SOURCES.txt"; then echo 'ccflags-y += -DPHB110_TEST_REFILL' >> "$out/fixture/Makefile"; fi
 if grep -Fxq stream=ack-first "$out/SOURCES.txt"; then echo 'ccflags-y += -DPHB110_TEST_STREAM' >> "$out/fixture/Makefile"; fi
 if grep -Fxq stop=quiesce "$out/SOURCES.txt"; then echo 'ccflags-y += -DPHB110_TEST_STOP' >> "$out/fixture/Makefile"; fi
 if [[ -f $out/ram-root/aux-test ]]; then
-    python3 scripts/probes/salami-aux/modes.py "${PHB110_AUX_ODM:-build/camera-20261215/stock}" \
+    python3 drivers/camera/phb110-aux/modes.py "${SALAMI_CAMERA_ODM_DIR:-${PHB110_AUX_ODM:-build/camera-20261215/stock}}" \
         "$src" "$out/fixture/phb110-modes.h" | tee -a "$out/SOURCES.txt"
-    cp scripts/probes/salami-aux/phb110-aux.c "$out/fixture/"
+    cp drivers/camera/phb110-aux/phb110-aux.c "$out/fixture/"
     echo 'obj-m += phb110-aux.o' >> "$out/fixture/Makefile"
     echo 'ccflags-y += -DPHB110_TEST_AUX' >> "$out/fixture/Makefile"
+fi
+if [[ -f $out/ram-root/vcm-test ]]; then
+    cp drivers/camera/phb110-vcm/phb110-vcm.c "$out/fixture/"
+    echo 'obj-m += phb110-vcm.o' >> "$out/fixture/Makefile"
 fi
 make "${args[@]}" M="$out/fixture" modules
 if [[ -f $out/ram-root/aux-test ]]; then
@@ -302,6 +359,11 @@ if [[ -f $out/ram-root/aux-test ]]; then
     grep -qx 'phb110-aux.ko phb110_aux' "$out/modules/order"
     if [[ ! -f $out/ram-root/perf-test ]]; then echo 'aux_cycles=2' >> "$out/SOURCES.txt"; fi
     echo 'aux_cci=stream' >> "$out/SOURCES.txt"
+fi
+if [[ -f $out/ram-root/vcm-test ]]; then
+    aarch64-linux-gnu-strip --strip-debug -o "$out/modules/phb110-vcm.ko" "$out/fixture/phb110-vcm.ko"
+    sed -i '/^qcom-camss\.ko /i phb110-vcm.ko phb110_vcm' "$out/modules/order"
+    grep -qx 'phb110-vcm.ko phb110_vcm' "$out/modules/order"
 fi
 for file in id-adapter receiver; do
     aarch64-linux-gnu-strip --strip-debug -o "$out/modules/$file.ko" "$out/fixture/$file.ko"

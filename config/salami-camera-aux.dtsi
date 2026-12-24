@@ -7,6 +7,13 @@
 			regulator-max-microvolt = <816000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 		};
+#ifdef PHB110_VCM
+		camera_m7: ldo7 {
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+#endif
 	};
 	regulators-7 {
 		camera_n1: ldo1 {
@@ -167,6 +174,9 @@
 		cam_v_custom1-supply = <&camera_aux>;
 		orientation = <1>;
 		rotation = <90>;
+#ifdef PHB110_VCM
+		lens-focus = <&wide_lens>;
+#endif
 
 		port {
 			imx581_out: endpoint {
@@ -177,6 +187,15 @@
 			};
 		};
 	};
+#ifdef PHB110_VCM
+	wide_lens: lens@74 {
+		compatible = "asahi-kasei,ak7377";
+		reg = <0x74>;
+		cam_vio-supply = <&camera_vio>;
+		cam_vaf-supply = <&camera_n6>;
+		status = "okay";
+	};
+#endif
 };
 
 &camss {
@@ -211,6 +230,9 @@
 		cam_vio-supply = <&camera_vio>;
 		orientation = <1>;
 		rotation = <90>;
+#ifdef PHB110_VCM
+		lens-focus = <&tele_lens>;
+#endif
 
 		port {
 			imx709_out: endpoint {
@@ -222,6 +244,15 @@
 			};
 		};
 	};
+#ifdef PHB110_VCM
+	tele_lens: lens@c {
+		compatible = "dongwoon,dw9800s";
+		reg = <0x0c>;
+		cam_vio-supply = <&camera_vio>;
+		cam_vaf-supply = <&camera_m7>;
+		status = "okay";
+	};
+#endif
 };
 
 &camss {

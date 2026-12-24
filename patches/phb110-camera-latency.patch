@@ -1,0 +1,145 @@
+--- a/drivers/media/platform/qcom/camss/camss.h
++++ b/drivers/media/platform/qcom/camss/camss.h
+@@ -11,6 +11,8 @@
+ #define QC_MSM_CAMSS_H
+ 
+ #include <linux/device.h>
++#include <linux/mutex.h>
++#include <linux/pm_qos.h>
+ #include <linux/types.h>
+ #include <media/v4l2-async.h>
+ #include <media/v4l2-device.h>
+@@ -134,6 +136,9 @@
+ 	struct vfe_device *vfe;
+ 	void __iomem *csid_wrapper_base;
+ 	atomic_t ref_count;
++	struct mutex pm_qos_lock;
++	struct pm_qos_request pm_qos_req;
++	unsigned int stream_count;
+ 	int genpd_num;
+ 	struct device *genpd;
+ 	struct device_link *genpd_link;
+@@ -181,6 +186,9 @@
+ void camss_vfe_put(struct camss *camss, int id);
+ void camss_delete(struct camss *camss);
+ void camss_buf_done(struct camss *camss, int hw_id, int port_id);
++
++void camss_latency_get(struct camss *camss);
++void camss_latency_put(struct camss *camss);
+ void camss_reg_update(struct camss *camss, int hw_id,
+ 		      int port_id, bool is_clear);
+ void camss_addr_update(struct camss *camss, int hw_id,
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -29,6 +29,11 @@
+ 
+ #include "camss.h"
+ 
++static int salami_latency_us = 1000;
++module_param(salami_latency_us, int, 0600);
++MODULE_PARM_DESC(salami_latency_us,
++		 "CPU DMA latency QoS limit in us while streaming (0 disables)");
++
+ #define CAMSS_CLOCK_MARGIN_NUMERATOR 105
+ #define CAMSS_CLOCK_MARGIN_DENOMINATOR 100
+ 
+@@ -5798,6 +5803,7 @@
+ 	camss->res = of_device_get_match_data(dev);
+ 
+ 	atomic_set(&camss->ref_count, 0);
++	mutex_init(&camss->pm_qos_lock);
+ 	camss->dev = dev;
+ 	platform_set_drvdata(pdev, camss);
+ 
+@@ -5929,6 +5935,12 @@
+ static void camss_remove(struct platform_device *pdev)
+ {
+ 	struct camss *camss = platform_get_drvdata(pdev);
++
++	mutex_lock(&camss->pm_qos_lock);
++	if (cpu_latency_qos_request_active(&camss->pm_qos_req))
++		cpu_latency_qos_remove_request(&camss->pm_qos_req);
++	camss->stream_count = 0;
++	mutex_unlock(&camss->pm_qos_lock);
+ 
+ 	v4l2_async_nf_unregister(&camss->notifier);
+ 	v4l2_async_nf_cleanup(&camss->notifier);
+@@ -6246,6 +6258,31 @@
+ 	},
+ };
+ 
++void camss_latency_get(struct camss *camss)
++{
++	int limit = READ_ONCE(salami_latency_us);
++
++	mutex_lock(&camss->pm_qos_lock);
++	camss->stream_count++;
++	if (camss->stream_count == 1 && limit > 0 &&
++	    !cpu_latency_qos_request_active(&camss->pm_qos_req)) {
++		cpu_latency_qos_add_request(&camss->pm_qos_req, limit);
++		dev_info(camss->dev, "PHB110 latency QoS=%d us enabled\n", limit);
++	}
++	mutex_unlock(&camss->pm_qos_lock);
++}
++
++void camss_latency_put(struct camss *camss)
++{
++	mutex_lock(&camss->pm_qos_lock);
++	if (camss->stream_count && !--camss->stream_count &&
++	    cpu_latency_qos_request_active(&camss->pm_qos_req)) {
++		cpu_latency_qos_remove_request(&camss->pm_qos_req);
++		dev_info(camss->dev, "PHB110 latency QoS disabled\n");
++	}
++	mutex_unlock(&camss->pm_qos_lock);
++}
++
+ module_platform_driver(qcom_camss_driver);
+ 
+ MODULE_DESCRIPTION("Qualcomm Camera Subsystem driver");
+--- a/drivers/media/platform/qcom/camss/camss-video.c
++++ b/drivers/media/platform/qcom/camss/camss-video.c
+@@ -268,6 +268,8 @@
+ 	if (ret < 0)
+ 		goto error;
+ 
++	camss_latency_get(video->camss);
++
+ 	entity = &vdev->entity;
+ 	while (1) {
+ 		pad = &entity->pads[0];
+@@ -283,11 +285,13 @@
+ 
+ 		ret = v4l2_subdev_call(subdev, video, s_stream, 1);
+ 		if (ret < 0 && ret != -ENOIOCTLCMD)
+-			goto error;
+-	}
+-
+-	return 0;
+-
++			goto error_qos;
++	}
++
++	return 0;
++
++error_qos:
++	camss_latency_put(video->camss);
+ error:
+ 	video_device_pipeline_stop(vdev);
+ 
+@@ -323,13 +327,15 @@
+ 
+ 		if (ret) {
+ 			dev_err(video->camss->dev, "Video pipeline stop failed: %d\n", ret);
+-			return;
++			goto out_qos;
+ 		}
+ 	}
+ 
+ 	video_device_pipeline_stop(vdev);
+ 
+ 	video->ops->flush_buffers(video, VB2_BUF_STATE_ERROR);
++out_qos:
++	camss_latency_put(video->camss);
+ }
+ 
+ static void video_unprepare_streaming(struct vb2_queue *q)

@@ -125,6 +125,29 @@ def verify(out):
         assert ep["bus-type"] == cells(1) and ep["data-lanes"] == cells(0, 1, 2)
     salami = "mode=salami" in (out / "SOURCES.txt").read_text().splitlines()
     assert a["link-frequencies"] == cells(0, 537600000 if salami else 708000000)
+    if "vcm=ak7377+dw9800s" in (out / "SOURCES.txt").read_text().splitlines():
+        for cam_path, lens_path, compat, addr, vaf_parent, vaf_ldo in (
+            (cam, cci + "/i2c-bus@0/lens@c", b"asahi-kasei,ak7377\0", 0x0c, "m", "ldo6"),
+            (cci + "/i2c-bus@1/camera@1a", cci + "/i2c-bus@1/lens@74", b"asahi-kasei,ak7377\0", 0x74, "n", "ldo6"),
+            ("/soc@0/cci@ac16000/i2c-bus@0/camera@1a", "/soc@0/cci@ac16000/i2c-bus@0/lens@c", b"dongwoon,dw9800s\0", 0x0c, "m", "ldo7"),
+        ):
+            lens = dt[lens_path]
+            assert lens["compatible"] == compat and lens["reg"] == cells(addr)
+            assert dt[cam_path]["lens-focus"] == lens["phandle"]
+            vaf_path = providers[lens["cam_vaf-supply"]]
+            vp, vl = vaf_path.rsplit("/", 1)
+            assert dt[vp]["qcom,pmic-id"] == vaf_parent.encode() + b"\0" and vl == vaf_ldo
+            assert dt[vaf_path]["regulator-min-microvolt"] == cells(2800000)
+            assert dt[vaf_path]["regulator-max-microvolt"] == cells(2800000)
+            vio_path = providers[lens["cam_vio-supply"]]
+            assert dt[vio_path]["regulator-min-microvolt"] == cells(1800000)
+            if lens_path == cci + "/i2c-bus@0/lens@c":
+                vaux_path = providers[lens["cam_vaux-supply"]]
+                ap, al = vaux_path.rsplit("/", 1)
+                assert dt[ap]["qcom,pmic-id"] == b"m\0" and al == "ldo4"
+                assert dt[vaux_path]["regulator-min-microvolt"] == cells(2800000)
+                assert dt[vaux_path]["regulator-max-microvolt"] == cells(2800000)
+        print("PASS VCM DTB nodes: main ak7377 0x0c L6M+L4M, wide ak7377 0x74 L6N, tele dw9800s 0x0c L7M")
     print("PASS embedded PHB110 DTB, CCI0 0x10, six PM8010 rails, MCLK2/reset, CSIPHY2 L1E/L3E and three trios")
 
 

@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
-# RAM only. No root selector, user partition, shell service or image export.
+# RAM only. No root selector, user partition, or shell service.
+# With /still-test, exports one RAW10 still per lens to the attached USB host.
 set -eu
 (
     /bin/busybox sleep 180
@@ -140,7 +141,16 @@ if grep -Fxq linux,dummy-virt /run/compatible; then
     ifconfig lo 127.0.0.1 up
     httpd -p 127.0.0.1:8080 -h "$dir"
     test "$(wget -qO- http://127.0.0.1:8080/build-id.txt)" = "$(cat /build-id)"
-    echo "PASS RAM HTTP loopback"
+    if [ -f /still-test ]; then
+        for lens in imx890 s5k3p9 imx581 imx709; do
+            wget -qO /run/check "http://127.0.0.1:8080/$lens.raw"
+            test "$(stat -c %s /run/check)" = 48
+            test "$(sha256sum /run/check | cut -d ' ' -f1)" = "$(sha256sum "$dir/$lens.raw" | cut -d ' ' -f1)"
+        done
+        echo "PASS RAM HTTP loopback still x4"
+    else
+        echo "PASS RAM HTTP loopback"
+    fi
     echo SALAMI_CAMERA_RAM_QEMU_PASS
     exit 0
 fi
@@ -174,7 +184,7 @@ END
 
 snapshot() {
     {
-        dmesg | grep -Ei 'imx(890|581|709)|s5k3p9|phb110.aux|phb110 perf|camss|ac1[56]000.cci|acb7000.isp|csiphy|camcc|cam_v(af|ana|io|dig|_custom)|phb110.*csid' || :
+        dmesg | grep -Ei 'imx(890|581|709)|s5k3p9|phb110.aux|phb110.vcm|ak7377|dw9800s|phb110 perf|phb110 latency|camss|ac1[56]000.cci|acb7000.isp|csiphy|camcc|cam_v(af|ana|io|dig|_custom)|phb110.*csid' || :
         grep -Ei 'imx890|ac1[56]000|acb7000|camcc' /sys/kernel/debug/devices_deferred 2>/dev/null || :
         grep -Ei 'csid|csiphy|acb7000|ac1[56]000' /proc/interrupts || :
         echo "SMMU fault messages=$(dmesg | grep -Eic '(smmu|iommu).*([^[:alpha:]]fault([^[:alpha:]]|$)|translation error)')"
@@ -182,6 +192,25 @@ snapshot() {
         dmesg | grep -Ei 'cam_cc_.*(stuck|failed)|clk_branch_wait|clk_core_enable' || :
     } > /run/snapshot
     mv /run/snapshot "$dir/drivers.txt"
+}
+
+split_camera_irqs() {
+    echo "irq_affinity before:"
+    while read -r num rest; do
+        irq=${num%:}
+        case "$rest" in
+            *acb7000.isp_msm_csid[012]*)
+                echo "irq=$irq csid old=$(cat /proc/irq/$irq/smp_affinity)"
+                echo 2 > "/proc/irq/$irq/smp_affinity" || echo "irq=$irq csid set_failed"
+                echo "irq=$irq csid new=$(cat /proc/irq/$irq/smp_affinity)"
+                ;;
+            *ac1[56]000.cci*)
+                echo "irq=$irq cci old=$(cat /proc/irq/$irq/smp_affinity)"
+                echo 4 > "/proc/irq/$irq/smp_affinity" || echo "irq=$irq cci set_failed"
+                echo "irq=$irq cci new=$(cat /proc/irq/$irq/smp_affinity)"
+                ;;
+        esac
+    done < /proc/interrupts
 }
 
 driver=imx890
@@ -212,7 +241,10 @@ run_camera() {
     [ -n "$client" ] && [ "$(readlink -f "$client/driver")" = "/sys/bus/i2c/drivers/$driver" ] || return 2
     [ -c "$media" ] || return 3
     echo streaming > "$dir/status.txt"
-    timeout 20 "$program" "$media" "$model $(basename "$client")"
+    tmo=20
+    if [ -e /cal-test ] || [ -e /still-test ]; then tmo=45; fi
+    if [ -e /soak-test ]; then tmo=55; fi
+    timeout "$tmo" "$program" "$media" "$model $(basename "$client")"
 }
 
 benchmark() {
@@ -231,10 +263,19 @@ benchmark() {
     [ "$(cat "$flag")" = "$value" ] || return 6
     echo "profile=$model-$alloc-$PHB110_BENCH"
     result=0
-    if [ -e /latency-test ]; then
+    if [ -e /qos-test ]; then
+        with_cci "/sys/bus/platform/devices/ac${bus}000.cci/power" run_camera || result=$?
+    elif [ -e /latency-test ]; then
         with_cci "/sys/bus/platform/devices/ac${bus}000.cci/power" with_latency "$7" run_camera || result=$?
     else
         with_cci "/sys/bus/platform/devices/ac${bus}000.cci/power" run_camera || result=$?
+    fi
+    if [ -f /still-test ]; then
+        if [ -f "$dir/$model.raw" ]; then
+            sha256sum "$dir/$model.raw" > "/run/$model.digest" && mv "/run/$model.digest" "$dir/$model.txt" || result=8
+        else
+            result=9
+        fi
     fi
     echo "result=$model rc=$result"
     sleep 2
@@ -260,7 +301,25 @@ snap=$!
     if [ "$rc" = 0 ] && [ -e /perf-test ]; then
         sleep 12
         export IMX890_SCENE_ONLY=1
-        if [ -e /fast-test ]; then
+        if [ -e /vcm-test ]; then
+            export PHB110_REQUIRE_VCM=1
+        fi
+        if [ -e /qos-test ]; then
+            echo "cpu0_sysfs_qos=$(cat "$qos")"
+            echo "driver_qos=$(cat /sys/module/qcom_camss/parameters/salami_latency_us)"
+        fi
+        if [ -e /soak-test ]; then
+            split_camera_irqs
+            benchmark imx890 15 0 10 dc soak 0 || rc=1
+            while read -r model bus port address; do
+                benchmark "$model" "$bus" "$port" "$address" dc soak 0 || rc=1
+            done < /aux-test
+        elif [ -e /cal-test ]; then
+            benchmark imx890 15 0 10 dc cal 0 || rc=1
+            while read -r model bus port address; do
+                benchmark "$model" "$bus" "$port" "$address" dc cal 0 || rc=1
+            done < /aux-test
+        elif [ -e /fast-test ]; then
             benchmark imx890 15 0 10 dc fast 1000 || rc=1
             while read -r model bus port address; do
                 us=0
@@ -291,7 +350,7 @@ snap=$!
             done < /aux-test
         fi
         client=
-        unset IMX890_SCENE_ONLY PHB110_BENCH
+        unset IMX890_SCENE_ONLY PHB110_BENCH PHB110_REQUIRE_VCM
     elif [ "$rc" = 0 ] && [ -e /aux-test ]; then
         sleep 12
         driver=phb110-aux

@@ -28,23 +28,30 @@
 #if defined(PHB110_AUX_FRONT)
 #define PHY "4"
 #define PATH_ID "0"
-enum { WIDTH = 2304, HEIGHT = 1728, LONG_LINES = 2200 };
+#define LENS_CHIP NULL
+enum { WIDTH = 2304, HEIGHT = 1728, LONG_LINES = 2200, SOAK_FRAMES = 600, GAIN_LO = 32, GAIN_HI = 256 };
 #elif defined(PHB110_AUX_WIDE)
 #define PHY "1"
 #define PATH_ID "1"
-enum { WIDTH = 4000, HEIGHT = 3000, LONG_LINES = 2200 };
+#define LENS_CHIP "ak7377"
+#define LENS_ADDR "0074"
+enum { WIDTH = 4000, HEIGHT = 3000, LONG_LINES = 2200, SOAK_FRAMES = 900, GAIN_LO = 0, GAIN_HI = 768 };
 #elif defined(PHB110_AUX_TELE)
 #define PHY "3"
 #define PATH_ID "2"
-enum { WIDTH = 3136, HEIGHT = 2352, LONG_LINES = 2200 };
+#define LENS_CHIP "dw9800s"
+#define LENS_ADDR "000c"
+enum { WIDTH = 3136, HEIGHT = 2352, LONG_LINES = 2200, SOAK_FRAMES = 750, GAIN_LO = 0, GAIN_HI = 12288 };
 #else
 #define PHY "2"
 #define PATH_ID "2"
-enum { WIDTH = 4096, HEIGHT = 3072, LONG_LINES = 3400 };
+#define LENS_CHIP "ak7377"
+#define LENS_ADDR "000c"
+enum { WIDTH = 4096, HEIGHT = 3072, LONG_LINES = 3400, SOAK_FRAMES = 750, GAIN_LO = 128, GAIN_HI = 12288 };
 #endif
 enum { BUFS = 4, TYPE = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE };
 static struct { uint8_t *base; unsigned bytes; } mem[BUFS];
-static int video = -1, streaming;
+static int video = -1, lens_fd = -1, streaming;
 static unsigned stride, count;
 static unsigned delivered, first_seq, last_seq, gaps;
 static uint64_t first_us, last_us;
@@ -56,6 +63,10 @@ static const char *phase;
 static void stop(void)
 {
 	int type = TYPE;
+	if (lens_fd >= 0) {
+		close(lens_fd);
+		lens_fd = -1;
+	}
 	if (streaming) {
 		streaming = 0;
 		if (ioctl(video, VIDIOC_STREAMOFF, &type)) {
@@ -397,11 +408,13 @@ int main(int argc, char **argv)
 	if (argc != 3)
 		return 2;
 	const char *bench = getenv("PHB110_BENCH");
+	int soak_mode = 0;
 	if (bench) {
-		every_frame = !strcmp(bench, "fast");
+		soak_mode = !strcmp(bench, "soak");
+		every_frame = soak_mode || !strcmp(bench, "fast");
 		sparse = every_frame || !strcmp(bench, "sparse") || !strcmp(bench, "steady");
 		require(sparse || !strcmp(bench, "full"), "unknown benchmark");
-		stage_frames = every_frame ? 100 : !strcmp(bench, "steady") ? 40 : 10;
+		stage_frames = soak_mode ? SOAK_FRAMES : every_frame ? 100 : !strcmp(bench, "steady") ? 40 : 10;
 		printf("sampling=%s stage_frames=%u\n", bench, stage_frames);
 	}
 	struct entity nodes[] = { { .name = argv[2] }, { .name = "msm_csiphy" PHY },
@@ -452,6 +465,128 @@ int main(int argc, char **argv)
 	if (getenv("IMX890_LONG_START"))
 		frames("prime-long", 1);
 #endif
+	if (soak_mode) {
+		int errors = 0;
+		unsigned cci_writes = 0, cci_errors = 0;
+#ifdef LENS_ADDR
+		const char *lens_chip = LENS_CHIP;
+		char lens_name[64];
+		const char *sp = strchr(argv[2], ' ');
+		const char *dash = sp ? strchr(sp + 1, '-') : NULL;
+		if (lens_chip && sp && dash && (size_t)(dash - (sp + 1)) <= 8) {
+			snprintf(lens_name, sizeof(lens_name), "%s %.*s-" LENS_ADDR,
+				 lens_chip, (int)(dash - (sp + 1)), sp + 1);
+			struct media_entity_desc e = {0};
+			for (;;) {
+				e.id |= MEDIA_ENT_ID_FLAG_NEXT;
+				if (ioctl(media, MEDIA_IOC_ENUM_ENTITIES, &e) < 0)
+					break;
+				if (strcmp(e.name, lens_name))
+					continue;
+				char path[128], target[512];
+				snprintf(path, sizeof(path), "/sys/dev/char/%u:%u", e.dev.major, e.dev.minor);
+				ssize_t len = readlink(path, target, sizeof(target) - 1);
+				if (len > 0) {
+					target[len] = 0;
+					const char *base = strrchr(target, '/');
+					if (base) {
+						snprintf(path, sizeof(path), "/dev%s", base);
+						lens_fd = open(path, O_RDWR);
+					}
+				}
+				break;
+			}
+			if (lens_fd < 0 && getenv("PHB110_REQUIRE_VCM")) {
+				fprintf(stderr, "soak lens=%s missing errno=%d\n", lens_name, errno);
+				errors |= 1;
+			} else {
+				printf("soak lens=%s fd=%d\n", lens_name, lens_fd);
+			}
+		}
+#endif
+		int toggle = 0;
+		errors |= control(sensor, V4L2_CID_ANALOGUE_GAIN, GAIN_LO);
+		errors |= control(sensor, V4L2_CID_EXPOSURE, 100);
+		phase = "soak";
+		for (unsigned i = 0; i < SOAK_FRAMES; i++) {
+			struct pollfd ready = { .fd = video, .events = POLLIN };
+			struct v4l2_plane p = {0};
+			struct v4l2_buffer b = { .type = TYPE, .length = 1, .memory = V4L2_MEMORY_MMAP, .m.planes = &p };
+			uint64_t begin = now_us();
+			int rc = poll(&ready, 1, 3000);
+			uint64_t ready_us = now_us();
+			if (!rc) errno = ETIMEDOUT;
+			if (rc <= 0) {
+				int err = errno;
+				printf("stalled stage=soak completed=%u\n", i);
+				errno = err;
+				fail("frame poll");
+			}
+			CALL(video, VIDIOC_DQBUF, &b);
+			uint64_t done_us = now_us();
+			poll_us += ready_us - begin;
+			dequeue_us += done_us - ready_us;
+			require(b.index < count && b.length == 1 && !(b.flags & V4L2_BUF_FLAG_ERROR) &&
+				p.bytesused <= mem[b.index].bytes && p.data_offset <= p.bytesused &&
+				p.bytesused - p.data_offset == HEIGHT * stride, "invalid frame");
+			uint64_t us = (uint64_t)b.timestamp.tv_sec * 1000000 + b.timestamp.tv_usec;
+			if (!delivered) {
+				first_us = us;
+				first_seq = b.sequence;
+			} else if (b.sequence != last_seq + 1 || us <= last_us) {
+				gaps++;
+			} else {
+				uint64_t delta = us - last_us;
+				over_50ms += delta > 50000;
+				if (delta < min_delta) min_delta = delta;
+				if (delta > max_delta) max_delta = delta;
+			}
+			last_seq = b.sequence;
+			last_us = us;
+			delivered++;
+			struct stats s = {0};
+			measure(mem[b.index].base + p.data_offset, stride, WIDTH, HEIGHT, &s);
+			if (measured && previous_sum == s.sum && previous_diff == s.diff)
+				repeats++;
+			previous_sum = s.sum;
+			previous_diff = s.diff;
+			measured++;
+			if (i == 0 || i + 3 >= SOAK_FRAMES)
+				printf("%ssoak seq=%u bytes=%u mean=%.2f p01=%u p50=%u p99=%u p999=%u neighbour=%.2f\n",
+				       i == 0 ? "first " : "", b.sequence, p.bytesused,
+				       (double)s.sum / s.n, quantile(&s, 10), quantile(&s, 500),
+				       quantile(&s, 990), quantile(&s, 999), 2.0 * s.diff / s.n);
+			uint64_t sampled_us = now_us();
+			sample_us += sampled_us - done_us;
+			CALL(video, VIDIOC_QBUF, &b);
+			queue_us += now_us() - sampled_us;
+			if (i > 0 && (i % 15) == 0) {
+				struct v4l2_control ctrl;
+				toggle = !toggle;
+				ctrl = (struct v4l2_control){ .id = V4L2_CID_EXPOSURE, .value = toggle ? LONG_LINES : 100 };
+				if (ioctl(sensor, VIDIOC_S_CTRL, &ctrl) < 0) { printf("soak exp err=%d\n", errno); cci_errors++; }
+				cci_writes++;
+				ctrl = (struct v4l2_control){ .id = V4L2_CID_ANALOGUE_GAIN, .value = toggle ? GAIN_HI : GAIN_LO };
+				if (ioctl(sensor, VIDIOC_S_CTRL, &ctrl) < 0) { printf("soak gain err=%d\n", errno); cci_errors++; }
+				cci_writes++;
+				if (lens_fd >= 0) {
+					ctrl = (struct v4l2_control){ .id = V4L2_CID_FOCUS_ABSOLUTE, .value = toggle ? 768 : 256 };
+					if (ioctl(lens_fd, VIDIOC_S_CTRL, &ctrl) < 0) { printf("soak vcm err=%d\n", errno); cci_errors++; }
+					cci_writes++;
+				}
+			}
+		}
+		printf("soak_cci writes=%u errors=%u\n", cci_writes, cci_errors);
+		if (lens_fd >= 0) {
+			close(lens_fd);
+			lens_fd = -1;
+		}
+		stop();
+		for (unsigned i = 0; i < sizeof(nodes) / sizeof(*nodes); i++)
+			nodes[i].id = 0;
+		graph(media, nodes, sizeof(nodes) / sizeof(*nodes), 1);
+		return (errors || cci_errors) ? 1 : 0;
+	}
 	int errors = control(sensor, V4L2_CID_ANALOGUE_GAIN, 128);
 	errors |= control(sensor, V4L2_CID_EXPOSURE, 100);
 	frames("short", 0);

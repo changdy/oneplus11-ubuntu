@@ -28,7 +28,7 @@
 | [ubuntu-oneplus-salami](references/ubuntu-oneplus-salami) | 对照 Ubuntu ARM64 打包、Android 15 固件集成和 ALSA 配置。 |
 | [oneplus-negroni-arch-linux](references/oneplus-negroni-arch-linux) | 一加 10 Pro 的调试、备份和实机验证经验。板级配置以 Salami 的设备资料为准。 |
 
-- 在 [README.md](README.md) 查构建环境和实机流程。用 Linux 文件系统与 [scripts/build.sh](scripts/build.sh) 的 `probe` 或 `phosh` 配置构建。通过本仓库的 `scripts/`、`config/` 和 `patches/` 集成适配，使用固定提交展开参考源码，将实验改动留在本仓库。
+- 在 [README.md](README.md) 查构建环境和实机流程。用 Linux 文件系统与 [scripts/build.sh](scripts/build.sh) 的 `probe`、`phosh` 或各硬件子命令配置构建。通过本仓库的 `drivers/`、`tools/`、`scripts/`、`config/` 和 `patches/` 集成适配（完整补丁索引见 [patches/README.md](patches/README.md)），使用固定提交展开参考源码，将实验改动留在本仓库。
 - 每次构建使用新的输出目录。留存启动镜像、对应内核包、rootfs、构建编号、源码提交、配置、软件包清单和 SHA-256，按实际构建类型记录产物。修复有效后，从正常构建入口重打镜像，用新产物复验。
 - 优先使用匹配当前底包且来源和校验可追溯的固件，按需从已验证的 OTA 或原厂分区只读取得。原厂 Android `.ko` 用作分析资料，设备驱动针对当前 Linux 内核构建。发布固件前核实再分发许可。
 - [原厂备份说明](backups/README.md) 记录了三组校验过的备份及恢复范围，包括 A/B 槽启动镜像、六个 UFS 逻辑盘的主备 GPT、基带 NV、`persist` 和 `ocdt`。Git 只留原厂备份密文和对应的校验清单。原始分区数据、解密密钥、设备标识、无线地址和含账户密码哈希的个人 rootfs 仅在本机受控保存。Android 用户数据另行备份。

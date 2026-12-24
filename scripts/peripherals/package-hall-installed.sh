@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Package the live overlay for a specific installed kernel. No boot image writes.
 set -euo pipefail
-if [[ $# != 4 && ! ( $# == 5 && ( $5 == --f11-usb || $5 == --f11-ncm ) ) ]]; then
-    echo "Usage: $0 PHOSH_BUILD_DIRECTORY INSTALLED_BOOT_ARTIFACTS HALL_RUNTIME_MODULES NEW_OUTPUT [--f11-usb | --f11-ncm]" >&2
+if [[ $# != 4 && ! ( $# == 5 && ( $5 == --f11-usb || $5 == --f11-ncm ) ) &&
+      ! ( $# == 6 && $5 == --mobile ) ]]; then
+    echo "Usage: $0 PHOSH_BUILD_DIRECTORY INSTALLED_BOOT_ARTIFACTS HALL_RUNTIME_MODULES NEW_OUTPUT [--f11-usb | --f11-ncm | --mobile K2]" >&2
     exit 2
 fi
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
@@ -17,7 +18,18 @@ systemd=$root/usr/lib/systemd
 release=$(<"$obj/include/config/kernel.release")
 
 (cd "$modules"; sha256sum -c --strict SHA256SUMS)
-if [[ $# == 5 ]]; then
+config() { sed -E '/^CONFIG_(CMDLINE|INITRAMFS_SOURCE)=/d' "$1"; }
+if [[ ${5:-} == --mobile ]]; then
+    fallback=$(realpath -e "$6")
+    (cd "$boot"; sha256sum --strict --quiet -c "$repo/config/phb110-split1-20261216.sha256")
+    (cd "$fallback"; sha256sum --strict --quiet -c "$repo/config/phb110-full-20261215.sha256")
+    (cd "$obj"; sha256sum Module.symvers) | cmp - "$modules/abi.sha256"
+    for dir in "$boot" "$fallback"; do
+        awk '$3=="vmlinux"' "$obj/Module.symvers" | cmp - "$dir/vmlinux.symvers"
+    done
+    boot_config=$boot/guard-trial/kernel.config
+    cmp "$boot_config" "$fallback/guard-trial/kernel.config"
+elif [[ $# == 5 ]]; then
     # F adds exactly one DPU notification to the otherwise unchanged module ABI.
     # Pin both sides and keep the runtime check specific to this kernel.
     if [[ $5 == --f11-ncm ]]; then
@@ -45,18 +57,25 @@ else
     cmp "$obj/Module.symvers" "$boot/Module.symvers"
     boot_config=$boot/kernel.config
 fi
-config() { sed -E '/^CONFIG_(CMDLINE|INITRAMFS_SOURCE)=/d' "$1"; }
 diff -u <(config "$obj/.config") <(config "$boot_config")
 [[ $(modinfo -F vermagic "$modules/salami_hall_runtime_overlay.ko") == "$release "* ]]
-"$obj/scripts/dtc/fdtoverlay" -i "$boot/salami.dtb" -o "$out/merged.dtb" "$modules/salami-hall-live.dtbo"
-"$obj/scripts/dtc/dtc" -q -I dtb -O dts "$boot/salami.dtb" -o "$out/base.dts"
-"$obj/scripts/dtc/dtc" -q -I dtb -O dts "$out/merged.dtb" -o "$out/merged.dts"
-node() { sed -n "/^[[:space:]]*$2 {$/,/^[[:space:]]*};$/p" "$out/$1.dts"; }
-node base pinctrl@f100000 | grep -F 'phandle = <0x7b>;'
-node base i2c@884000 | grep -F 'status = "disabled";'
-node merged i2c@884000 | grep -F 'status = "okay";'
-node merged hall-sensor@c | grep -F 'interrupts = <0x11 0x02>;'
-node merged hall-sensor@d | grep -F 'interrupts = <0x0e 0x02>;'
+check_overlay() {
+    local boot=$1 out=$2
+    "$obj/scripts/dtc/fdtoverlay" -i "$boot/salami.dtb" -o "$out/merged.dtb" "$modules/salami-hall-live.dtbo"
+    "$obj/scripts/dtc/dtc" -q -I dtb -O dts "$boot/salami.dtb" -o "$out/base.dts"
+    "$obj/scripts/dtc/dtc" -q -I dtb -O dts "$out/merged.dtb" -o "$out/merged.dts"
+    node() { sed -n "/^[[:space:]]*$2 {$/,/^[[:space:]]*};$/p" "$out/$1.dts"; }
+    node base pinctrl@f100000 | grep -F 'phandle = <0x7b>;'
+    node base i2c@884000 | grep -F 'status = "disabled";'
+    node merged i2c@884000 | grep -F 'status = "okay";'
+    node merged hall-sensor@c | grep -F 'interrupts = <0x11 0x02>;'
+    node merged hall-sensor@d | grep -F 'interrupts = <0x0e 0x02>;'
+}
+check_overlay "$boot" "$out"
+if [[ ${5:-} == --mobile ]]; then
+    mkdir "$out/fallback"
+    check_overlay "$fallback" "$out/fallback"
+fi
 
 # Keep the outer output private, but generate installable package directories.
 umask 022
@@ -86,5 +105,19 @@ Depends: bash, kmod, systemd, udev (>= 251), util-linux, feedbackd, python3-gi
 Description: OnePlus 11 Hall alert slider and Phosh profile display
  Requires kernel notes SHA-256 $digest.
 EOF
+if [[ ${5:-} == --mobile ]]; then
+    python3 -IB "$repo/scripts/peripherals/phb110-mobile-boards.py" "$boot" "$fallback" > "$target/boards"
+    install -m 755 "$repo/scripts/peripherals/match-phb110-board.sh" "$target/"
+    rm "$target/kernel.sha256"
+    sed -i 's|^ExecCondition=.*|ExecCondition=/bin/bash /usr/lib/salami/hall-slider/match-phb110-board.sh|' \
+        "$systemd/system/salami-hall-slider.service.d/installed.conf"
+    sed -i -e '/^ Requires kernel notes/c\ Supports the two verified PHB110 kernels in the accompanying boards file.' \
+        -e '/^Depends:/s/$/, libssc2 (= 0.4.4-2.1), iio-sensor-proxy (= 3.9-1+salami2), bubblewrap, psmisc, qrtr-tools, diffutils/' "$root/DEBIAN/control"
+    install -m 644 "$repo/config/salami-ssc-display.service" "$systemd/system/"
+    install -Dm644 "$repo/config/90-salami-ssc-display.conf" \
+        "$systemd/system/iio-sensor-proxy.service.d/90-salami-ssc-display.conf"
+    (cd "$target"; sha256sum boards match-phb110-board.sh >> SHA256SUMS)
+    (cd "$root"; find usr -type f -print0 | LC_ALL=C sort -z | xargs -0 md5sum > DEBIAN/md5sums)
+fi
 dpkg-deb --root-owner-group --build "$root" "$out/salami-hall-slider_arm64.deb"
 (cd "$out"; sha256sum salami-hall-slider_arm64.deb > SHA256SUMS)

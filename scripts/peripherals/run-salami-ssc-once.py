@@ -72,11 +72,11 @@ def boot_edges(device):
     return f"{size // 512} {hashlib.sha256(start + end).hexdigest()}"
 
 
-def prepare(root, device):
+def prepare(root, device, *, boot=None):
     if (root / "armed").exists():
         raise RuntimeError("Already armed")
     edges = boot_edges(device)
-    if boot_digest(device) != BOOT or edges != boot_edges(device):
+    if boot_digest(device) != (BOOT if boot is None else boot) or edges != boot_edges(device):
         raise RuntimeError("Unexpected or changing boot_a")
     subprocess.run(["sha256sum", "--strict", "--quiet", "-c", "SHA256SUMS"], cwd=root, check=True)
     with (root / "boot-a.check").open("x") as check:
@@ -125,12 +125,15 @@ def pack(root, board_files, *, inputs=None):
     with (root / "early.sha256").open("x") as check:
         for path in (*board_files, root / "bin/run-salami-ssc-once.sh",
                      root / "boot-a.check", manifest, archive):
-            check.write(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path}\n")
+            # Keep snapshot paths relative so a fully checked staging
+            # directory can be renamed into place without rewriting hashes.
+            name = path.relative_to(root) if path.is_relative_to(root) else path
+            check.write(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {name}\n")
     subprocess.run(["sha256sum", "--strict", "--quiet", "-c", "early.sha256"], cwd=root, check=True)
     print("Prepared SSC archive. No service enabled.")
 
 
-def display_snapshot(work, root, device, board_files):
+def display_snapshot(work, root, device, board_files, *, mobile_boot=None):
     # Keep the unpacked registry on tmpfs. The persistent directory only
     # contains the launcher, preflight checks and one sealed input archive.
     if root.exists() or root.is_symlink():
@@ -142,12 +145,16 @@ def display_snapshot(work, root, device, board_files):
         for path in sorted((work / "live").rglob("*")):
             if path.is_file():
                 manifest.write(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(work)}\n")
-    prepare(work, device)
+    prepare(work, device, boot=mobile_boot)
     root.mkdir(mode=0o700)
     try:
         (root / "bin").mkdir()
         for name in ("bin/run-salami-ssc-once.sh", "SHA256SUMS", "boot-a.check"):
             shutil.copyfile(work / name, root / name)
+        if mobile_boot is not None:
+            for name in ("bin/boards", "bin/match-phb110-board.sh"):
+                shutil.copyfile(work / name, root / name)
+                board_files = (*board_files, root / name)
         pack(root, board_files, inputs=work)
         checked_boot(root, device)
     except BaseException:
@@ -161,15 +168,15 @@ def adsp_running():
                for p in Path("/sys/class/remoteproc").glob("remoteproc*"))
 
 
-def verify_board():
+def verify_board(notes=NOTES, pair=PAIR):
     if (os.uname().release != RELEASE
             or (DT / "model").read_bytes() != b"OnePlus 11 (salami)\0"
             or (DT / "chosen/fdt-handoff/stock-bootargs").read_bytes().rstrip(b"\0")
             != b"oplusboot.prjname=22811"
             or Path("/etc/salami-userdata-build").read_text().strip()
             != "phb110-ubuntu-userdata-20261205T050700Z"
-            or hashlib.sha256(Path("/sys/kernel/notes").read_bytes()).hexdigest() != NOTES
-            or (DT / "oneplus,salami-voice-pair").read_bytes() != f"{NOTES} {PAIR}\0".encode()):
+            or hashlib.sha256(Path("/sys/kernel/notes").read_bytes()).hexdigest() != notes
+            or (DT / "oneplus,salami-voice-pair").read_bytes() != f"{notes} {pair}\0".encode()):
         raise RuntimeError("Unexpected PHB110 build, kernel or DT")
     for path, digest in ((MODULE, FASTRPC), (FW / "adsp.mdt", ADSP), (FW / "modem.mdt", MODEM)):
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest:

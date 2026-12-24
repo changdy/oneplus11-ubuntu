@@ -1,0 +1,262 @@
+diff -ruN ffmpeg-orig/configure ffmpeg-patched/configure
+--- ffmpeg-orig/configure	2025-11-20 10:31:28.000000000 +0800
++++ ffmpeg-patched/configure	2026-12-24 16:57:29.587736156 +0800
+@@ -3512,6 +3512,7 @@
+ vp9_qsv_encoder_deps="libmfx MFX_CODEC_VP9"
+ vp9_qsv_encoder_select="qsvenc"
+ vp9_v4l2m2m_decoder_deps="v4l2_m2m vp9_v4l2_m2m"
++av1_v4l2m2m_decoder_deps="v4l2_m2m"
+ vvc_qsv_decoder_select="vvc_mp4toannexb_bsf qsvdec"
+ 
+ # parsers
+diff -ruN ffmpeg-orig/libavcodec/Makefile ffmpeg-patched/libavcodec/Makefile
+--- ffmpeg-orig/libavcodec/Makefile	2025-11-20 10:31:18.000000000 +0800
++++ ffmpeg-patched/libavcodec/Makefile	2026-12-24 16:57:29.588705077 +0800
+@@ -820,6 +820,7 @@
+ OBJS-$(CONFIG_VP9_QSV_ENCODER)         += qsvenc_vp9.o
+ OBJS-$(CONFIG_VPLAYER_DECODER)         += textdec.o ass.o
+ OBJS-$(CONFIG_VP9_V4L2M2M_DECODER)     += v4l2_m2m_dec.o
++OBJS-$(CONFIG_AV1_V4L2M2M_DECODER)     += v4l2_m2m_dec.o
+ OBJS-$(CONFIG_VQA_DECODER)             += vqavideo.o
+ OBJS-$(CONFIG_VQC_DECODER)             += vqcdec.o
+ OBJS-$(CONFIG_VVC_DECODER)             += executor.o h2645data.o
+diff -ruN ffmpeg-orig/libavcodec/allcodecs.c ffmpeg-patched/libavcodec/allcodecs.c
+--- ffmpeg-orig/libavcodec/allcodecs.c	2025-11-20 10:31:18.000000000 +0800
++++ ffmpeg-patched/libavcodec/allcodecs.c	2026-12-24 16:57:29.588996421 +0800
+@@ -849,6 +849,7 @@
+ extern const FFCodec ff_av1_mediacodec_encoder;
+ extern const FFCodec ff_av1_nvenc_encoder;
+ extern const FFCodec ff_av1_qsv_decoder;
++extern const FFCodec ff_av1_v4l2m2m_decoder;
+ extern const FFCodec ff_av1_qsv_encoder;
+ extern const FFCodec ff_av1_amf_encoder;
+ extern const FFCodec ff_av1_amf_decoder;
+diff -ruN ffmpeg-orig/libavcodec/v4l2_buffers.c ffmpeg-patched/libavcodec/v4l2_buffers.c
+--- ffmpeg-orig/libavcodec/v4l2_buffers.c	2025-11-20 10:31:18.000000000 +0800
++++ ffmpeg-patched/libavcodec/v4l2_buffers.c	2026-12-24 16:57:29.589117802 +0800
+@@ -353,12 +353,52 @@
+     return 0;
+ }
+ 
++static int v4l2_copy_plane_rows(uint8_t *dst, size_t dst_cap, int dst_stride,
++                                int dst_rows, uint8_t fill,
++                                const uint8_t *src, int src_stride,
++                                int copy_w, int copy_rows)
++{
++    int y;
++
++    if (dst_stride <= 0 || dst_rows <= 0)
++        return 0;
++
++    if (copy_w < 0)
++        copy_w = 0;
++    if (copy_w > dst_stride)
++        copy_w = dst_stride;
++    if (copy_rows < 0)
++        copy_rows = 0;
++    if (copy_rows > dst_rows)
++        copy_rows = dst_rows;
++
++    for (y = 0; y < dst_rows; y++) {
++        size_t off = (size_t)y * dst_stride;
++        if (off >= dst_cap)
++            break;
++        size_t avail = dst_cap - off;
++        size_t stride_cap = avail < (size_t)dst_stride ? avail : (size_t)dst_stride;
++        if (y < copy_rows) {
++            size_t n = (size_t)copy_w < stride_cap ? (size_t)copy_w : stride_cap;
++            memcpy(dst + off, src + (ptrdiff_t)y * src_stride, n);
++            if (n < stride_cap)
++                memset(dst + off + n, fill, stride_cap - n);
++        } else {
++            memset(dst + off, fill, stride_cap);
++        }
++    }
++
++    return 0;
++}
++
+ static int v4l2_buffer_swframe_to_buf(const AVFrame *frame, V4L2Buffer *out)
+ {
+     int i, ret;
+     struct v4l2_format fmt = out->context->format;
+     int pixel_format = V4L2_TYPE_IS_MULTIPLANAR(fmt.type) ?
+                        fmt.fmt.pix_mp.pixelformat : fmt.fmt.pix.pixelformat;
++    int width        = V4L2_TYPE_IS_MULTIPLANAR(fmt.type) ?
++                       fmt.fmt.pix_mp.width : fmt.fmt.pix.width;
+     int height       = V4L2_TYPE_IS_MULTIPLANAR(fmt.type) ?
+                        fmt.fmt.pix_mp.height : fmt.fmt.pix.height;
+     int is_planar_format = 0;
+@@ -391,12 +431,80 @@
+         const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(frame->format);
+         int planes_nb = 0;
+         int offset = 0;
++        int dst_bpl = out->plane_info[0].bytesperline > 0 ?
++                      out->plane_info[0].bytesperline : width;
++        uint8_t *dst = (uint8_t *)out->plane_info[0].mm_addr;
++        size_t dst_len = out->plane_info[0].length;
++
++        /* Handle single-buffer semi-planar/planar formats safely when the driver
++         * pads width/bytesperline or height beyond the input AVFrame dimensions. */
++        if (out->num_planes == 1 && dst_bpl > 0 &&
++            (frame->format == AV_PIX_FMT_NV12 || frame->format == AV_PIX_FMT_NV21)) {
++            int uv_h = AV_CEIL_RSHIFT(height, 1);
++            int copy_h = FFMIN(frame->height, height);
++            int copy_uv_h = FFMIN(AV_CEIL_RSHIFT(frame->height, 1), uv_h);
++            int copy_w = FFMIN(frame->width, FFABS(frame->linesize[0]));
++            int copy_uv_w = FFMIN(FFALIGN(frame->width, 2), FFABS(frame->linesize[1]));
++            size_t uv_off = (size_t)dst_bpl * height;
++            size_t total = uv_off + (size_t)dst_bpl * uv_h;
++            unsigned int bytesused = (unsigned int)FFMIN(total, dst_len);
++
++            if (uv_off > dst_len)
++                return AVERROR(EINVAL);
++
++            v4l2_copy_plane_rows(dst, uv_off, dst_bpl, height, 0x00,
++                                 frame->data[0], frame->linesize[0], copy_w, copy_h);
++            v4l2_copy_plane_rows(dst + uv_off, dst_len - uv_off, dst_bpl, uv_h, 0x80,
++                                 frame->data[1], frame->linesize[1], copy_uv_w, copy_uv_h);
++
++            if (V4L2_TYPE_IS_MULTIPLANAR(out->buf.type)) {
++                out->planes[0].bytesused = bytesused;
++                out->planes[0].length = out->plane_info[0].length;
++            } else {
++                out->buf.bytesused = bytesused;
++                out->buf.length = out->plane_info[0].length;
++            }
++            return 0;
++        }
++
++        if (out->num_planes == 1 && dst_bpl > 0 && frame->format == AV_PIX_FMT_YUV420P) {
++            int uv_bpl = dst_bpl >> 1;
++            int uv_h = AV_CEIL_RSHIFT(height, 1);
++            int copy_h = FFMIN(frame->height, height);
++            int copy_uv_h = FFMIN(AV_CEIL_RSHIFT(frame->height, 1), uv_h);
++            int copy_w = FFMIN(frame->width, FFABS(frame->linesize[0]));
++            int copy_u_w = FFMIN(AV_CEIL_RSHIFT(frame->width, 1), FFABS(frame->linesize[1]));
++            int copy_v_w = FFMIN(AV_CEIL_RSHIFT(frame->width, 1), FFABS(frame->linesize[2]));
++            size_t u_off = (size_t)dst_bpl * height;
++            size_t v_off = u_off + (size_t)uv_bpl * uv_h;
++            size_t total = v_off + (size_t)uv_bpl * uv_h;
++            unsigned int bytesused = (unsigned int)FFMIN(total, dst_len);
++
++            if (v_off > dst_len)
++                return AVERROR(EINVAL);
++
++            v4l2_copy_plane_rows(dst, u_off, dst_bpl, height, 0x00,
++                                 frame->data[0], frame->linesize[0], copy_w, copy_h);
++            v4l2_copy_plane_rows(dst + u_off, v_off - u_off, uv_bpl, uv_h, 0x80,
++                                 frame->data[1], frame->linesize[1], copy_u_w, copy_uv_h);
++            v4l2_copy_plane_rows(dst + v_off, dst_len - v_off, uv_bpl, uv_h, 0x80,
++                                 frame->data[2], frame->linesize[2], copy_v_w, copy_uv_h);
++
++            if (V4L2_TYPE_IS_MULTIPLANAR(out->buf.type)) {
++                out->planes[0].bytesused = bytesused;
++                out->planes[0].length = out->plane_info[0].length;
++            } else {
++                out->buf.bytesused = bytesused;
++                out->buf.length = out->plane_info[0].length;
++            }
++            return 0;
++        }
+ 
+         for (i = 0; i < desc->nb_components; i++)
+             planes_nb = FFMAX(planes_nb, desc->comp[i].plane + 1);
+ 
+         for (i = 0; i < planes_nb; i++) {
+-            int size, h = height;
++            int size, h = FFMIN(frame->height, height);
+             if (i == 1 || i == 2) {
+                 h = AV_CEIL_RSHIFT(h, desc->log2_chroma_h);
+             }
+diff -ruN ffmpeg-orig/libavcodec/v4l2_fmt.c ffmpeg-patched/libavcodec/v4l2_fmt.c
+--- ffmpeg-orig/libavcodec/v4l2_fmt.c	2023-11-10 07:38:51.000000000 +0800
++++ ffmpeg-patched/libavcodec/v4l2_fmt.c	2026-12-24 16:57:29.589719223 +0800
+@@ -25,6 +25,10 @@
+ #include <search.h>
+ #include "v4l2_fmt.h"
+ 
++#ifndef V4L2_PIX_FMT_AV1
++#define V4L2_PIX_FMT_AV1 v4l2_fourcc('A', 'V', '0', '1')
++#endif
++
+ #define V4L2_FMT(x) V4L2_PIX_FMT_##x
+ #define AV_CODEC(x) AV_CODEC_ID_##x
+ #define AV_FMT(x)   AV_PIX_FMT_##x
+@@ -107,6 +111,9 @@
+ #ifdef V4L2_PIX_FMT_VC1_ANNEX_G
+     { AV_FMT(NONE),        AV_CODEC(VC1),         V4L2_FMT(VC1_ANNEX_G) },
+ #endif
++#ifdef V4L2_PIX_FMT_AV1
++    { AV_FMT(NONE),        AV_CODEC(AV1),         V4L2_FMT(AV1) },
++#endif
+ };
+ 
+ uint32_t ff_v4l2_format_avcodec_to_v4l2(enum AVCodecID avcodec)
+diff -ruN ffmpeg-orig/libavcodec/v4l2_m2m.c ffmpeg-patched/libavcodec/v4l2_m2m.c
+--- ffmpeg-orig/libavcodec/v4l2_m2m.c	2025-11-20 10:31:18.000000000 +0800
++++ ffmpeg-patched/libavcodec/v4l2_m2m.c	2026-12-24 16:57:29.612945587 +0800
+@@ -166,6 +166,35 @@
+         goto error;
+     }
+ 
++    if (s->avctx && !av_codec_is_decoder(s->avctx->codec)) {
++        unsigned int fmt_w = V4L2_TYPE_IS_MULTIPLANAR(s->output.type) ?
++                             s->output.format.fmt.pix_mp.width :
++                             s->output.format.fmt.pix.width;
++        unsigned int fmt_h = V4L2_TYPE_IS_MULTIPLANAR(s->output.type) ?
++                             s->output.format.fmt.pix_mp.height :
++                             s->output.format.fmt.pix.height;
++        if (fmt_w != (unsigned int)s->avctx->width || fmt_h != (unsigned int)s->avctx->height) {
++            struct v4l2_selection sel = {
++                .type = V4L2_BUF_TYPE_VIDEO_OUTPUT,
++                .target = V4L2_SEL_TGT_CROP,
++                .r = {
++                    .left = 0,
++                    .top = 0,
++                    .width = s->avctx->width,
++                    .height = s->avctx->height,
++                },
++            };
++            if (ioctl(s->fd, VIDIOC_S_SELECTION, &sel) < 0)
++                av_log(log_ctx, AV_LOG_DEBUG,
++                       "Failed to set encoder output crop %dx%d: %s\n",
++                       s->avctx->width, s->avctx->height, strerror(errno));
++            else
++                av_log(log_ctx, AV_LOG_DEBUG,
++                       "Encoder: output crop set to %dx%d (aligned %ux%u)\n",
++                       sel.r.width, sel.r.height, fmt_w, fmt_h);
++        }
++    }
++
+     ret = ff_v4l2_context_set_format(&s->capture);
+     if (ret) {
+         av_log(log_ctx, AV_LOG_ERROR, "can't to set v4l2 capture format\n");
+diff -ruN ffmpeg-orig/libavcodec/v4l2_m2m_dec.c ffmpeg-patched/libavcodec/v4l2_m2m_dec.c
+--- ffmpeg-orig/libavcodec/v4l2_m2m_dec.c	2025-11-20 10:31:18.000000000 +0800
++++ ffmpeg-patched/libavcodec/v4l2_m2m_dec.c	2026-12-24 16:57:29.589860739 +0800
+@@ -266,3 +266,4 @@
+ M2MDEC(vc1 ,  "VC1",   AV_CODEC_ID_VC1,        NULL);
+ M2MDEC(vp8,   "VP8",   AV_CODEC_ID_VP8,        NULL);
+ M2MDEC(vp9,   "VP9",   AV_CODEC_ID_VP9,        NULL);
++M2MDEC(av1,   "AV1",   AV_CODEC_ID_AV1,        NULL);
+diff -ruN ffmpeg-orig/libavcodec/v4l2_m2m_enc.c ffmpeg-patched/libavcodec/v4l2_m2m_enc.c
+--- ffmpeg-orig/libavcodec/v4l2_m2m_enc.c	2025-11-20 10:31:18.000000000 +0800
++++ ffmpeg-patched/libavcodec/v4l2_m2m_enc.c	2026-12-24 16:57:29.612841302 +0800
+@@ -193,7 +193,15 @@
+         v4l2_set_timeperframe(s, avctx->framerate.den, avctx->framerate.num);
+ 
+     /* set ext ctrls */
+-    v4l2_set_ext_ctrl(s, MPEG_CID(HEADER_MODE), MPEG_VIDEO(HEADER_MODE_SEPARATE), "header mode", 0);
++    /* Keep parameter sets joined with the first keyframe so container muxers
++     * do not receive picture-less access units on stateful encoders (e.g. qcom-iris). */
++    v4l2_set_ext_ctrl(s, MPEG_CID(HEADER_MODE),
++                      (avctx->codec_id == AV_CODEC_ID_H264 ||
++                       avctx->codec_id == AV_CODEC_ID_HEVC) ?
++                      MPEG_VIDEO(HEADER_MODE_JOINED_WITH_1ST_FRAME) :
++                      MPEG_VIDEO(HEADER_MODE_SEPARATE),
++                      "header mode", 0);
++
+     v4l2_set_ext_ctrl(s, MPEG_CID(BITRATE) , avctx->bit_rate, "bit rate", 1);
+     v4l2_set_ext_ctrl(s, MPEG_CID(FRAME_RC_ENABLE), 1, "frame level rate control", 0);
+     v4l2_set_ext_ctrl(s, MPEG_CID(GOP_SIZE), avctx->gop_size,"gop size", 1);

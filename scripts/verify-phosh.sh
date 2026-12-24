@@ -127,6 +127,32 @@ if [[ ${release%-server} == *-voice ]]; then
     printf 'Salami voice modules, firmware and audio trial entry verified\n' | tee -a "$destination/arm64-smoke.txt"
 fi
 
+# Only inject the test into the disposable disk. Older archives lack AppArmor.
+check_apparmor=0
+if grep -Fxq CONFIG_SECURITY_APPARMOR=y "$output/artifacts/kernel.config" ||
+   grep -qs '^phosh-apparmor.config-sha256=' "$output/artifacts/SOURCES.txt"; then
+    check_apparmor=1
+    systemctl --root="$root" is-enabled apparmor.service
+    test -x "$root/usr/lib/salami/verify-apparmor"
+    (cd "$root" && sha256sum --strict --quiet -c "$output/artifacts/apparmor-files.sha256")
+    chroot "$root" dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\n' apparmor libapparmor1 |
+        cmp - "$output/artifacts/apparmor-packages.tsv"
+    cat > "$root/etc/systemd/system/salami-check-apparmor.service" <<'EOF'
+[Unit]
+Requires=apparmor.service
+After=apparmor.service
+[Service]
+Type=oneshot
+ExecStartPre=/usr/bin/systemctl is-active apparmor.service
+ExecStartPre=/usr/bin/grep -q . /sys/kernel/security/apparmor/profiles
+ExecStart=/usr/lib/salami/verify-apparmor
+StandardOutput=journal+console
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl --root="$root" enable salami-check-apparmor.service
+fi
+
 # This disk exists only inside the emulator. Use the same name that /init looks for.
 truncate -s 8G "$disk"
 sfdisk --no-reread --no-tell-kernel "$disk" <<'EOF'
@@ -218,5 +244,8 @@ start_guest "$log" -device qemu-xhci,id=xhci \
 wait_for_log "$log" 'salami: non-USB disk /dev/vda is read-only'
 wait_for_log "$log" 'salami: switching to /dev/sd[a-z]+[0-9]+ \(salami_phosh_usb\)'
 wait_for_log "$log" 'Reached target .*Graphical Interface|salami-phosh login:'
+if (( check_apparmor )); then
+    wait_for_log "$log" 'Salami AppArmor enforcement passed'
+fi
 stop_guest
 printf '%s\n' "$internal_checksum" | sha256sum --check --strict

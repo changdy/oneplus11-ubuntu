@@ -7,7 +7,12 @@
 #include <string.h>
 
 #include "HTP/QnnHtpCommon.h"
+#if __has_include("HTP/QnnHtpDeviceConfigShared.h")
 #include "HTP/QnnHtpDeviceConfigShared.h"
+#else
+#include "HTP/QnnHtpDevice.h"
+#endif
+#include "HTP/QnnHtpProfile.h"
 #include "QnnInterface.h"
 #include "QnnOpDef.h"
 #include "QnnSdkBuildId.h"
@@ -45,7 +50,35 @@ static Qnn_Tensor_t make_tensor(const char *name, Qnn_TensorType_t type, uint32_
     return tensor;
 }
 
-static bool run_relu(const QNN_INTERFACE_VER_TYPE *api, Qnn_ContextHandle_t context)
+/* Only the graphExecute call receives this fresh profile. Host RPC, graph
+ * preparation and simulator estimates do not count as accelerator time. */
+static bool has_accel_time(const QNN_INTERFACE_VER_TYPE *api,
+                           const QnnProfile_EventId_t *ids, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; ++i) {
+        QnnProfile_EventData_t event = QNN_PROFILE_EVENT_DATA_INIT;
+        if (api->profileGetEventData(ids[i], &event) != QNN_SUCCESS)
+            return false;
+        if (event.value > 0 &&
+            ((event.type == QNN_HTP_PROFILE_EVENTTYPE_GRAPH_EXECUTE_ACCEL_TIME_CYCLE &&
+              event.unit == QNN_PROFILE_EVENTUNIT_CYCLES) ||
+             (event.type == QNN_HTP_PROFILE_EVENTTYPE_GRAPH_EXECUTE_ACCEL_TIME_MICROSEC &&
+              event.unit == QNN_PROFILE_EVENTUNIT_MICROSEC))) {
+            fprintf(stderr, "HTP execute type=%u unit=%u value=%" PRIu64 "\n",
+                    event.type, event.unit, (uint64_t)event.value);
+            return true;
+        }
+        const QnnProfile_EventId_t *children = NULL;
+        uint32_t n = 0;
+        if (api->profileGetSubEvents(ids[i], &children, &n) == QNN_SUCCESS &&
+            n && has_accel_time(api, children, n))
+            return true;
+    }
+    return false;
+}
+
+static bool run_relu(const QNN_INTERFACE_VER_TYPE *api, Qnn_ContextHandle_t context,
+                     Qnn_ProfileHandle_t profile)
 {
     uint32_t dimensions[] = {1, 1, 1, ELEMENTS};
     Qnn_Tensor_t input = make_tensor("input", QNN_TENSOR_TYPE_APP_WRITE, dimensions);
@@ -73,7 +106,7 @@ static bool run_relu(const QNN_INTERFACE_VER_TYPE *api, Qnn_ContextHandle_t cont
         values[i] = QUANTIZED_ZERO - ELEMENTS / 2 + i;
     input.v1.clientBuf = (Qnn_ClientBuffer_t){values, sizeof(values)};
     output.v1.clientBuf = (Qnn_ClientBuffer_t){result, sizeof(result)};
-    if (!check(api->graphExecute(graph, &input, 1, &output, 1, NULL, NULL), "graphExecute"))
+    if (!check(api->graphExecute(graph, &input, 1, &output, 1, profile, NULL), "graphExecute"))
         return false;
 
     for (size_t i = 0; i < ELEMENTS; ++i) {
@@ -83,14 +116,25 @@ static bool run_relu(const QNN_INTERFACE_VER_TYPE *api, Qnn_ContextHandle_t cont
             return false;
         }
     }
+    if (profile) {
+        const QnnProfile_EventId_t *ids = NULL;
+        uint32_t count = 0;
+        if (!check(api->profileGetEvents(profile, &ids, &count), "profileGetEvents") ||
+            !has_accel_time(api, ids, count)) {
+            fprintf(stderr, "Missing positive HTP accelerator execution time\n");
+            return false;
+        }
+    }
     return true;
 }
 
 int main(int argc, char **argv)
 {
-    if ((argc != 3 && argc != 4) || (strcmp(argv[2], "cpu") && strcmp(argv[2], "htp")) ||
-        (argc == 4 && strcmp(argv[3], "--no-log"))) {
-        fprintf(stderr, "Usage: %s BACKEND_LIBRARY cpu|htp [--no-log]\n", argv[0]);
+    bool no_log = argc > 3 && !strcmp(argv[3], "--no-log");
+    bool timed = argc > 3 && !strcmp(argv[argc - 1], "--require-htp-time");
+    if (argc != 3 + no_log + timed || (strcmp(argv[2], "cpu") && strcmp(argv[2], "htp")) ||
+        (timed && strcmp(argv[2], "htp"))) {
+        fprintf(stderr, "Usage: %s BACKEND_LIBRARY cpu|htp [--no-log] [--require-htp-time]\n", argv[0]);
         return EXIT_FAILURE;
     }
     bool htp = !strcmp(argv[2], "htp");
@@ -131,12 +175,13 @@ int main(int argc, char **argv)
     Qnn_DeviceHandle_t device = NULL;
     Qnn_BackendHandle_t backend = NULL;
     Qnn_ContextHandle_t context = NULL;
+    Qnn_ProfileHandle_t profile = NULL;
     const char *build = NULL;
     if (!check(api->backendGetBuildId(&build), "backendGetBuildId"))
         goto free_handles;
     fprintf(stderr, "QAIRT headers %s, backend %s (id %u)\n", QNN_SDK_BUILD_ID, build,
             provider->backendId);
-    if (argc == 3 && !check(api->logCreate(log_message, QNN_LOG_LEVEL_VERBOSE, &logger), "logCreate"))
+    if (!no_log && !check(api->logCreate(log_message, QNN_LOG_LEVEL_VERBOSE, &logger), "logCreate"))
         goto free_handles;
 
     if (htp) {
@@ -157,13 +202,16 @@ int main(int argc, char **argv)
 
     if (check(api->backendCreate(logger, NULL, &backend), "backendCreate") &&
         check(api->contextCreate(backend, device, NULL, &context), "contextCreate") &&
-        run_relu(api, context)) {
-        printf("PASS %s ReLU, %d exact outputs\n", argv[2], ELEMENTS);
+        (!timed || (check(api->profileCreate(backend, QNN_PROFILE_LEVEL_DETAILED, &profile),
+                          "profileCreate") && profile)) &&
+        run_relu(api, context, profile)) {
         result = EXIT_SUCCESS;
     }
 
 free_handles:
     if (context && !check(api->contextFree(context, NULL), "contextFree"))
+        result = EXIT_FAILURE;
+    if (profile && !check(api->profileFree(profile), "profileFree"))
         result = EXIT_FAILURE;
     if (backend && !check(api->backendFree(backend), "backendFree"))
         result = EXIT_FAILURE;
@@ -173,5 +221,7 @@ free_handles:
         result = EXIT_FAILURE;
 done:
     dlclose(library);
+    if (result == EXIT_SUCCESS)
+        printf("PASS %s ReLU, %d exact outputs\n", argv[2], ELEMENTS);
     return result;
 }

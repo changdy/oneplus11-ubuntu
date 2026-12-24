@@ -27,10 +27,8 @@ SHA
 )
 cd "$out/src"
 patch --batch --fuzz=0 -p1 < "$repo/patches/hexagonrpc-salami-odm.patch"
+patch --batch --fuzz=0 -p1 < "$repo/patches/hexagonrpc-salami-linebuf.patch"
 cc=(aarch64-linux-gnu-gcc -static -O2 -Iinclude)
-# The static daemon cannot use stdbuf. Flush the trace even on early termination.
-sed -i '/^int main(/,/^{/ { /^{$/a\    setvbuf(stdout, NULL, _IOLBF, 0);
-}' hexagonrpcd/rpcd.c
 grep -q 'setvbuf(stdout' hexagonrpcd/rpcd.c
 daemon_sources=(
     hexagonrpcd/{apps_mem,apps_std,hexagonfs,hexagonfs_mapped,hexagonfs_plat_subtype_name,hexagonfs_virt_dir,iobuffer,listener,localctl,rpcd,rpcd_builder}.c
@@ -105,12 +103,7 @@ install -m 644 "$repo/config/salami-ssc-once.service" .
 install -m 644 "$repo/config/"{salami-ssc-display.service,90-salami-ssc-display.conf} bin/
 # Reuse the board's verified liblp reader. Exclude all firmware installation code.
 reader="$repo/references/oneplus11-mainline-linux/rootfs/salami-device/usr/lib/salami/import-gpu-firmware"
-echo "204a8736a20a547313b4df542975b1c617d5cd036c431f2031ed26141c49672c  $reader" | sha256sum -c -
-sed -e '/^def copy_missing_from_mount/,$d' \
-    -e 's/read_vendor_table(source)/read_stock_table(source, label)/' \
-    -e 's/== b"vendor_a"/== label.encode("ascii")/' \
-    -e 's/vendor_a/stock/g' "$reader" > bin/stock-table.py
-grep -q '== label.encode("ascii")' bin/stock-table.py
+python3 -IB "$repo/scripts/peripherals/extract-stock-table.py" "$reader" bin/stock-table.py
 PYTHONHOME="$root/usr" qemu-aarch64-static -L "$root" "$root/usr/bin/python3" -B \
     bin/stage-salami-ssc-live.py --self-test
 sha256sum bin/* > SHA256SUMS

@@ -164,13 +164,34 @@ done
         self.assertEqual(result.returncode == 0, ok, result.stdout)
         return result.stdout
 
-    def prepare_display(self):
+    def prepare_display(self, mobile=False):
         self.marker.rmdir()
         (self.base / "run/salami-ssc-display").mkdir(mode=0o700)
         dest = self.root.with_name("salami-ssc-display")
         # Recreate the unpacked tools manifest. Stub only the stock partition reader.
         stage = self.root / "bin/stage-salami-ssc-live.py"
         stage.write_text("import sys\nassert sys.argv[1:] == ['--direct']\n")
+        if mobile:
+            matcher = Path(__file__).resolve().parents[1] / "peripherals/match-phb110-board.sh"
+            (self.root / "bin/match-phb110-board.sh").write_text(
+                matcher.read_text().replace("/sys/", str(self.base) + "/sys/"))
+            self.notes = self.base / "sys/kernel/notes"
+            self.pair = self.base / "sys/firmware/devicetree/base/oneplus,salami-voice-pair"
+            self.notes.parent.mkdir(parents=True)
+            self.pair.parent.mkdir(parents=True)
+            self.images = []
+            rows = []
+            for label in ("current", "previous"):
+                notes = hashlib.sha256(label.encode()).hexdigest()
+                runtime = hashlib.sha256(notes.encode()).hexdigest()
+                pair = f"{notes} {runtime}"
+                data = bytearray(self.dev.read_bytes())
+                data[81920:86016] = label.encode().ljust(4096)
+                self.dev.write_bytes(data)
+                self.images.append((label.encode(), (pair + "\0").encode(), bytes(data)))
+                rows.append(f"{label} {pair} {hashlib.sha256(data).hexdigest()} "
+                            f"{trial['boot_edges'](self.dev)} 20 {hashlib.sha256(data[81920:86016]).hexdigest()}\n")
+            (self.root / "bin/boards").write_text("".join(rows))
         (self.root / "SHA256SUMS").write_text("".join(
             f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(self.root)}\n"
             for p in sorted((self.root / "bin").iterdir())))
@@ -180,9 +201,27 @@ done
         # QEMU user mode does not propagate -L to a second ARM interpreter.
         with patch.dict(trial["prepare"].__globals__, BOOT=digest), \
                 patch.object(sys, "executable", "/usr/bin/python3"):
-            trial["display_snapshot"](self.root, dest, self.dev, [self.identity])
+            trial["display_snapshot"](self.root, dest, self.dev, [self.identity],
+                                      mobile_boot=digest if mobile else None)
         self.script = dest / "bin/run-salami-ssc-once.sh"
         return dest
+
+    def test_mobile_upgrade_and_rollback(self):
+        dest = self.prepare_display(mobile=True)
+        for notes, pair, image in self.images + self.images[:1]:
+            self.notes.write_bytes(notes)
+            self.pair.write_bytes(pair)
+            self.dev.write_bytes(image)
+            self.launch("--display", ok=True)
+            (self.base / "run/salami-ssc-display.ready").unlink()
+        for target, value in ((self.notes, b"unknown"), (self.pair, self.images[1][1]),
+                              (self.dev, self.images[1][2]), (dest / "bin/boards", b"")):
+            with self.subTest(target=target):
+                original = target.read_bytes()
+                target.write_bytes(value)
+                self.launch("--display")
+                self.assertFalse((self.base / "run/salami-ssc-display.ready").exists())
+                target.write_bytes(original)
 
     def test_display_boot(self):
         dest = self.prepare_display()

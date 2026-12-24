@@ -2,7 +2,7 @@
 
 **三颗均已在实机连续交付 RAW10。** cam19 至 cam23 共五次 RAM 临时启动，每颗完成七段各 30 帧的采集，合计 630 帧。各段序号连续，cam20 和 cam21 还验证了轮换后重开。[cam23](#cam23) 的前摄和超广角通过开流、控件及停流检查，长焦仍有曝光写入超时。cam21 至 cam23 各路接收 CRC 均为零。
 
-后续 [cam26 帧率复测](camera-performance.md#cam26)中三路各收到 300 帧，前摄、超广角、长焦分别交付 30.27、29.90、30.08 帧/秒，控件均成功返回。这些结果限于 RAM 测试，内置 Ubuntu 尚未集成驱动。没有验收实屏预览、色彩排列、镜头对焦、相机应用、同时开流或持续录像。
+后续 [cam26 帧率复测](camera-performance.md#cam26)中三路各收到 300 帧，前摄、超广角、长焦分别交付 30.27、29.90、30.08 帧/秒，控件均成功返回。2026-12-24 [cam6–cam9](camera-performance.md#2026-年-12-月-24-日增益对焦马达与-3000-帧长测cam6cam9)进一步在 RAM 中验证了三颗副摄的 16× 模拟增益曲线（`s5k3p9` `32..512`、`imx581` 10 位 `0..960`、`imx709` 14 位 `0..15360`）、`phb110-vcm` 对焦马达（`ak7377 3-0074`、`dw9800s 4-000c`）粗→细对比度扫焦及 3,000 帧长测（超广角 900 帧 `over_50ms=0`、`max=34.54 ms`；长焦 `dw9800s` 硬件 SAC3 直写修复 `cam9` 已通过 QEMU，待实机复测）。这些结果限于 RAM 测试，内置 Ubuntu 尚未集成驱动。没有验收实屏预览、亮场光学对焦、色彩排列、相机应用、同时开流或持续录像。
 
 2026 年 12 月 15 日，国行一加 11 PHB110（22811），`PHB110_15.0.0.831(CN01)`，Salami Linux 7.3.5，解锁的 A 槽。沿用[主摄 cam17](camera.md#cam17) 的临时启动流程。每颗镜头依次开流，依靠 V4L2 缓冲区验证 RAW10 交付。IMX890 在同一设备树中完成识别，副摄试验期间不开主摄。
 
@@ -15,13 +15,13 @@
 ## 数据来源和驱动
 
 - 只读核对本机 .831 的 DTBO 和 ODM。DTBO SHA-256 为 `64b6aefe8b7107b6cef0a34dbd7719fabf13332b7b9e35bb1fac3c621d3c1d0d`。对照 [OnePlusOSS Salami 板级配置](https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8550/blob/0241347436d48df011e2a6f6fe2d8740c26a379c/vendor/qcom/proprietary/camera-devicetree/oplus/salami_camera_overlay_common.dtsi) 和 [salami-camera-cphy](https://github.com/fpestudios48/salami-camera-cphy/tree/37cf951f1d4771248b9f2a88a5d264e7b994468b)。本机底包决定模组、供电及时序。
-- [提取程序](../scripts/probes/salami-aux/modes.py) 校验三份原厂模组文件及 [CamX 解析器](../references/oneplus-negroni-arch-linux/scripts/inspect-camera-sensormodule.py) 的 SHA-256，检查地址、ID、上电和下电顺序、分辨率、位深、写入宽度及延时。仅在本机构建目录生成寄存器表。三星 1524 项初始化和 72 项模式设置与内核 s5k3p9.c 对照一致。IMX581 为 171 和 94 项，IMX709 为 1503 和 130 项。
+- [提取程序](../drivers/camera/phb110-aux/modes.py) 校验三份原厂模组文件及 [CamX 解析器](../references/oneplus-negroni-arch-linux/scripts/inspect-camera-sensormodule.py) 的 SHA-256，检查地址、ID、上电和下电顺序、分辨率、位深、写入宽度及延时。仅在本机构建目录生成寄存器表。三星 1524 项初始化和 72 项模式设置与内核 s5k3p9.c 对照一致。IMX581 为 171 和 94 项，IMX709 为 1503 和 130 项。
 - [设备树](../config/salami-camera-aux.dtsi) 中三路 MCLK 均为 19.2 MHz，依次使用 563.2、421.2、379.8 MHz 链路频率。IMX581 的 L3N 模拟电源在当前 PM8010 驱动中以 16 mV 为一档，原厂 2.904 V 位于两档之间，约束设为 2.896 至 2.904 V，可选档为 2.896 V。未用仪表测量实际电压。共用 N5，超广角另用 PM8550VS_C GPIO4 控制的固定电源。
-- [试验驱动](../scripts/probes/salami-aux/phb110-aux.c) 在探测和每次开流前读 ID，按模组执行供电、复位、模式设置、曝光和增益控制。[CAMSS 补丁](../patches/phb110-camera-aux.patch) 扩展单 VC0 的 RDI0 接收和停流路径，IMX581 使用当前内核的 900 档。没有驱动对焦马达、闪光灯或防抖。
+- [驱动源码](../drivers/camera/phb110-aux/phb110-aux.c) 在探测和每次开流前读 ID，按模组执行供电、复位、模式设置、曝光和增益控制。[CAMSS 补丁](../patches/phb110-camera-aux.patch) 扩展单 VC0 的 RDI0 接收和停流路径，IMX581 使用当前内核的 900 档。没有驱动对焦马达、闪光灯或防抖。
 
 ## 验证方法
 
-每次使用新输出目录。构建需要本机已验证的内核基线及三份原厂 `com.qti.sensormodule.*.bin`。输入路径默认是 `build/camera-20261215/stock`，可用 `PHB110_AUX_ODM` 指定。实验构建入口沿用主摄目录，生成的设备镜像与 QEMU 模拟总线分离。
+每次使用新输出目录。构建需要本机已验证的内核基线及三份原厂 `com.qti.sensormodule.*.bin`。输入路径默认是 `build/camera-20261215/stock`，可用 `SALAMI_CAMERA_ODM_DIR`（兼容 `PHB110_AUX_ODM`）指定。可经 `bash scripts/build.sh camera ...` 调用同一脚本；加 `--ram-still` 可构建四摄单帧拍照镜像（使用 [`tools/camera/still.c`](../tools/camera/still.c) 和 [`tools/camera/raw.cpp`](../tools/camera/raw.cpp) 离线解码）。实验构建入口沿用主摄目录，生成的设备镜像与 QEMU 模拟总线分离。
 
 ```bash
 p=/opt/salami-build

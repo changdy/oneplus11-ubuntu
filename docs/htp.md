@@ -1,8 +1,67 @@
 # PHB110 独立模型 HTP 验证
 
-12 月 11 日，国行一加 11，COS15 831。Android 15 Bionic、FastRPC 1.0.10、QAIRT 2.51、ONNX Runtime Android 1.29.0 与 QNN EP 2.7.0 组合在 SM8550 的 Hexagon v73 上完成了独立模型推理。原生 Ubuntu QAIRT 后端不支持此处的型号 43。系统镜像不会安装或自动启动推理服务。
+**截至 2026-12-16，已测的原生 Linux glibc 版 QAIRT 均未能在 PHB110 上初始化 HTP。** 真机直接调用了三个版本，ARM64 QEMU 检查了九个 SDK 的 27 种组合。共同阻塞点是 Linux 后端拒绝 SM8550 的 QNN 型号 43。暂缓将这些库接入 Immich。新版本明确支持该型号或行为发生变化时再复验。Android Bionic 的独立模型结果单列在下方。
 
-## 实机结果
+## 原生 Linux 真机验证
+
+三次均用 `aarch64-oe-linux-gcc11.2`。每版分两个进程测试。第一个先创建日志，第二个用 `--no-log` 直接指定 SM8550、v73 和 unsigned PD。两列错误码来自不同进程。
+
+| QAIRT 后端构建号 | logCreate | deviceCreate | 系统调用观测 |
+| --- | --- | --- | --- |
+| [2.34.0.250424201103_119471](../build/htp-glibc-20261216/live1.log) | 4000 | 14001 | 读到 SoC ID，未尝试打开 CDSP 或 system heap |
+| [2.51.0.260929181845，12 月 11 日](firmware.md#ubuntu-宿主-htp-推理) | 4000 | 14002 | 成功打开 system heap，未打开 CDSP |
+| [2.53.0.261127142438](../build/htp-glibc-20261216/live1.log) | 4000 | 14002 | 打开了 `/dev/fastrpc-cdsp-secure`，记录到的 DSP 信息查询在 ADSP 上 |
+
+12 月 16 日 22:00:54 至 22:01:11（北京时间），PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64 `phb110-ubuntu-userdata-20261205T050700Z`、Linux 7.3.5 split1。通过 USB NCM 核对设备树、SoC ID 519、固件、内核 notes、GPT 标志、两槽启动镜像、占用和前后两次启动日志。Ubuntu 未导出解锁和当前槽字段，经机主同意沿用[当天 15:21 的 Fastboot 已解锁 A 槽记录](../build/split-server-20261216-01/field/launch.log)。
+
+用[临时 CDSP 探针](../scripts/probe-salami-cdsp-runtime.sh)加载已核验的 COS15 固件。CDSP 保持 running 10 秒，FastRPC 端点出现。从 `dsp_a` 只读提取并校验两份原厂 shell。两版各配同版头文件、HTP 库、Prepare、v73 Stub 和 Skel。四次均加载后端 ID 6，均以 1 退出。日志模式明确报 `Unsupported SoC model (SnapdragonModel): 43`。四次跟踪均未见 v73 Stub、Skel 或 QNN CPU 库打开尝试，均未到达图执行。外层脚本的退出码 0 表示采集和回收成功。
+
+本轮没有加载本次开机尚未启用、无卸载入口的 `system_heap`。2.53 尝试访问了该节点。12 月 11 日 2.51 有可用 heap 时同样拒绝 43。下方隔离对照在相同的空设备目录下也能区分型号。2.53 在完整 DMA 和 Root PD 环境中的后续传输能力仍未验证。
+
+CDSP 已恢复 offline，端点撤下，固件路径恢复为空，临时目录已删除。22:01:24 重新连接确认 ADSP、基带、SSH 和图形登录服务正常，失败单元为零。没有重启、刷写、改服务、访问相册或触发实屏测试。[测试载荷摘要](../build/htp-glibc-20261216/files.sha256) · [现场日志](../build/htp-glibc-20261216/live1.log) · [退出复核](../build/htp-glibc-20261216/postflight.log)
+
+## Linux 构建对照与复现
+
+从[高通社区 SDK](https://softwarecenter.qualcomm.com/catalog/item/Qualcomm_AI_Runtime_Community)按 ZIP 成员提取头文件、库和各版的 `QNN/general/overview.html`。九份表与[高通在线支持表](https://docs.qualcomm.com/nav/home/QNN_general_overview.html?product=924033590759186372)一致。SM8550（43）只列 Android，QCS/QCM8550（66）另列 OE Linux gcc11.2。两者均为 v73。[第三方 QCS8550 开发板记录](https://github.com/zhouzengming/qwen3-reranker-qnn/blob/main/docs/NOTES.md)也观察到 2.50 的 gcc11.2 和 gcc9.3 在型号 66 上行为不同。
+
+实测 SDK 为 `2.34.0.250424`、`2.40.0.251030`、`2.45.0.260326`、`2.50.0.260828`、`2.50.40.260831`、`2.51.0.260929`、`2.51.1.261002`、`2.52.0.261104` 和 `2.53.0.261127`。本机 CPython 3.13 manylinux ARM64 的 onnxruntime-qnn 2.6.0、2.9.0 所带 `libQnnHtp.so` 摘要分别与 SDK 2.50.40、2.53.0 的 gcc11.2 版本相同，不重复计数。[QNN EP 版本说明](https://github.com/onnxruntime/onnxruntime-qnn/blob/main/docs/execution_providers/QNN-ExecutionProvider.md) · [逐项来源及 SHA-256](../build/htp-glibc-20261216/sdk-info.tsv)
+
+每版单独交叉编译，核对头文件和加载库的构建号。在无设备的 ARM64 QEMU 用户态 chroot 中只改变模拟的 `/sys/devices/soc0/soc_id`。519 对应 SM8550，603 对应 QCS8550。603 只比较显式设备配置之前的日志初始化。真机未改型号。
+
+| Linux 构建 | 同目录 v73 Stub | 519 日志初始化 | 519 显式设备创建 | 603 日志初始化 |
+| --- | --- | --- | --- | --- |
+| aarch64-oe-linux-gcc11.2 | 有 | 9 次拒绝 43 | 2.34、2.40 为 14001，其余 14002 | 9 次成功 |
+| aarch64-oe-linux-gcc9.3 | 有 | 9 次拒绝 43 | 2.34、2.40 为 14001，其余 14002 | 9 次拒绝 66 |
+| aarch64-ubuntu-gcc9.4 | 无 | 9 次拒绝 43 | 均为 14001 | 9 次拒绝 66 |
+
+复现需 Linux、AArch64 GCC、交叉 glibc 和 libstdc++、静态 QEMU。下例从 Git 根运行，`$sdks` 下按版本号分别放置各 SDK 的 `include/QNN` 与 `lib/`。传入实际的 ARM64 FastRPC 库路径和含 `libyaml-0.so.2`、`libbsd.so.0`、`libmd.so.0` 的目录。测试需要 chroot 权限，客体程序以无特权用户运行。
+
+```bash
+out=$(mktemp -d)
+sudo bash scripts/probes/htp/test-linux-qairt.sh "$out/results" \
+    "$rpc/libcdsprpc.so.1" "$deps" "$sdks"/2.*
+```
+
+[回归脚本](../scripts/probes/htp/test-linux-qairt.sh)复核现有拒绝行为。新库通过初始化时脚本会停止，需要检查该组日志。[81 次调用汇总](../build/htp-glibc-20261216/results.tsv) · [日志包](../build/htp-glibc-20261216/qemu-logs.tgz) · [工具和输入摘要](../build/htp-glibc-20261216/inputs.txt)
+
+另用 2.34、2.51.0、2.53 的 gcc11.2 CPU 库做对照。519 下三版均报 1006。603 下 2.51.0 和 2.53 的 CPU ReLU 均命中 32 项，2.34 在首项返回 112，预期 128。将 CPU 库传给 HTP 模式的六次测试均被拒绝。[CPU 对照](../build/htp-glibc-20261216/controls/) · [合成计时事件检查](../build/htp-glibc-20261216/profile-checks.log)
+
+独立的 [ARM64 系统级 QEMU 回归](../build/htp-glibc-20261216/system1.log)复用 Linux 7.3.5 的测试副本，替换副本内置的测试 initramfs，使用模拟 remoteproc 和 FastRPC 端点。正常回调及返回 37 的回调都通过离线、端点和搜索路径回收检查。没有在 QEMU 执行 Hexagon 代码。
+
+### 下一版真机通过条件
+
+按[实机要求](../AGENTS.md)复核设备并独占窗口。按[宿主流程](firmware.md#ubuntu-宿主-htp-推理)准备配套库、固件和原厂 shell。在临时回调中运行以下两个独立命令，保留退出码及 `openat,ioctl` 跟踪。
+
+```bash
+./probe-salami-htp "$qairt_libs/libQnnHtp.so" htp --require-htp-time
+./probe-salami-htp "$qairt_libs/libQnnHtp.so" htp --no-log --require-htp-time
+```
+
+[探针](../scripts/probe-salami-htp.c)只选择 HTP 提供者。严格模式要求图执行成功，输入 112 至 143 的 32 个输出逐个等于 `max(x, 128)`，且该次执行的加速器周期数（3003）或微秒数（3004）为正。结合 CDSP 会话、v73 加载、无 CPU 后端及进程成功退出判断。通过后再用下方相同输入与 CPU 基准验证原生 buffalo_l v2 检测和识别。当前原生 ReLU、模型精度及 Immich 请求均待验。
+
+## Android Bionic 独立对照
+
+12 月 11 日，国行一加 11，COS15 831。Android 15 Bionic、FastRPC 1.0.10、QAIRT 2.51、ONNX Runtime Android 1.29.0 与 QNN EP 2.7.0 组合在 SM8550 的 Hexagon v73 上完成了独立模型推理。12 月 16 日仅[回放原始结果](../build/htp-glibc-20261216/bionic-replay.log)并复验[排除 CPU 和无效计时](../build/htp-glibc-20261216/bionic-negative.log)。系统镜像不会安装或自动启动推理服务。
 
 [量化 ReLU 探针](../scripts/probe-salami-htp.c)的 32 个输出一致。关键条件包括原机 CDSP 固件、system_heap、Root PD 监听器和容器内的 `/vendor/dsp/cdsp/fastrpc_shell_unsigned_3`。已有的[临时 CDSP 入口](../scripts/probe-salami-cdsp-runtime.sh)可在 `--require-fastrpc --` 后运行有时限的测试命令，退出后执行回收。
 
@@ -16,7 +75,7 @@
 
 检测和识别用的是独立输入。尚未用一次实际 Immich `/predict` 请求串起检测、裁剪和识别。现有服务继续使用 CPU。原始证据保存在本地 `build/htp-diagnostic-20261211/android-compat/immich-ort/diagnostic-usb-20261211-201443/`。
 
-## 复现和回放
+### 复现和回放
 
 仅在受控目录准备自有测试图片和模型。`$inputs` 包含 `portrait.jpg` 和 `cache/facial-recognition/buffalo_l/v2/{detection,recognition}/`，两个目录各有 `model.onnx` 和 `model.safetensors`。使用一张能检出单个人脸的图片。Python 环境使用 NumPy、Pillow、OpenCV、onnx 1.23.2、onnxruntime 1.29.0。`$ndk` 指向 NDK r27d 的 `toolchains/llvm/prebuilt/linux-x86_64`，`$ort` 包含同版 Android 头文件 `include/` 和 ARM64 运行库 `lib/`。
 

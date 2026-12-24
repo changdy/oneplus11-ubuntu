@@ -1,6 +1,7 @@
 # The Ubuntu Resolute archive supplies the mobile session and desktop apps.
 ca-certificates
 systemd-sysv
+apparmor
 systemd-resolved
 systemd-timesyncd
 dbus-user-session
