@@ -12,8 +12,8 @@ RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 ExecStart=/usr/lib/salami/hall-slider/service.sh start
 ExecStopPost=/usr/lib/salami/hall-slider/service.sh stop
-TimeoutStartSec=25s
-TimeoutStopSec=10s
+TimeoutStartSec=90s
+TimeoutStopSec=30s
 
 [Install]
 WantedBy=multi-user.target

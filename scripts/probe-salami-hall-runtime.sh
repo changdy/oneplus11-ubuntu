@@ -74,7 +74,7 @@ rail_present() {
     done
     return 1
 }
-for ((attempt = 0; attempt < 8; attempt++)); do
+for ((attempt = 0; attempt < 20; attempt++)); do
     if rail_present ldo1 salami-l1b-hall && rail_present ldo2 salami-l2b-hall; then
         break
     fi

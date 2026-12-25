@@ -44,7 +44,7 @@ hall_slider_session() (
     done
     insmod "$modules_dir/salami-hall-identify.ko" || exit 1
     identify_loaded=1
-    for attempt in 1 2 3 4 5 6; do
+    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
         [ ! -r "$selector/pair" ] || break
         sleep 1
     done
@@ -67,7 +67,7 @@ hall_slider_session() (
     slider_module=$module
     loaded_driver=$driver
 
-    for attempt in 1 2 3 4 5 6; do
+    for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
         for child in "/sys/bus/i2c/drivers/$driver"/*-"$down"; do
             [ -L "$child" ] || continue
             down_client=${child##*/}
