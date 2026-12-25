@@ -10,7 +10,8 @@ full_prepare() (
     mkdir "$full_run" "$full_run/modules" &&
         cd "$full_run" &&
         tar -xf /etc/full-modules.tar &&
-        sha256sum -c module.sha256 >/dev/null
+        sha256sum -c module.sha256 >/dev/null &&
+        ln -s /usr/src/linux-headers-7.3.5-salami-phosh-adsp-rpmh-trial "$full_run/modules/build"
 )
 full_bind() {
     [ "$(readlink -f "$full_path")" = "$full_path" ] &&

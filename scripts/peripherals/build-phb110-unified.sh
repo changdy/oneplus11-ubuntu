@@ -158,7 +158,7 @@ for mod in \
     msm qcom-iris system_heap cma_heap i2c-qcom-cci imx890 qcom-camss \
     phb110-aux phb110-vcm cifs nls_utf8 nfsd wireguard zram overlay \
     br_netfilter nf_nat nf_tables rfcomm uhid dm-crypt xfs exfat \
-    softdog gunyah_wdt \
+    softdog gunyah_wdt kheaders \
     snd-q6apm q6apm-dai q6apm-lpass-dais q6prm; do
     if ! grep -Eq "/${mod}\.ko([.:]|$)" "$mroot/modules.dep" "$mroot/modules.builtin"; then
         echo "MISSING required module: $mod" >&2
@@ -169,6 +169,20 @@ done
 cp "$mroot"/kernel/{drivers/gpu/drm/msm/msm.ko,drivers/media/platform/qcom/iris/qcom-iris.ko} "$m1/modules/"
 cp "$obj/System.map" "$m1/System.map"
 (cd "$m1"; find root -type f -print0 | sort -z | xargs -0 sha256sum > tree.sha256)
+
+# Export arm64 external-module build tree (headers + arm64 fixdep/modpost) for on-device DKMS/module builds
+hdr_stage="$obj/.extmod-headers"
+rm -rf "$hdr_stage"
+(
+    cd "$obj"
+    srctree="$src" SRCARCH=arm64 CC="aarch64-linux-gnu-gcc" HOSTCC="gcc" MAKE="make" \
+        sh "$src/scripts/package/install-extmod-build" "$hdr_stage"
+)
+cp "$obj/.config" "$hdr_stage/.config"
+aarch64-linux-gnu-readelf -h "$hdr_stage/scripts/basic/fixdep" | grep -Fq 'Machine:                           AArch64'
+aarch64-linux-gnu-readelf -h "$hdr_stage/scripts/mod/modpost" | grep -Fq 'Machine:                           AArch64'
+install -d "$m1/headers-root/usr/src"
+mv "$hdr_stage" "$m1/headers-root/usr/src/linux-headers-$release"
 M1BUILD
 
 # 2. Build Dec-24 audio-fixed voice modules + salami-voice-format.ko against unified m1 ABI (e1).
@@ -221,6 +235,31 @@ E1BUILD
 cp "$out/e1/voice/"*.ko "$out/audio-fix-unified/"
 (cd "$out/audio-fix-unified"; sha256sum *.ko > SHA256SUMS)
 
+# Package arm64 kernel headers .deb using e1's final Module.symvers (matches running audio-fixed modules)
+echo "=== [2.5/5] Packaging arm64 kernel headers .deb ==="
+hdr_pkg="$out/m1/headers-root"
+hdr_ver="1+salami$(date +%Y%m%dT%H%M%SZ)"
+cp "$out/e1/Module.symvers" "$hdr_pkg/usr/src/linux-headers-$release/Module.symvers"
+install -d -m 0755 "$hdr_pkg/DEBIAN"
+hdr_kb=$(du -sk "$hdr_pkg/usr" | awk '{print $1}')
+cat > "$hdr_pkg/DEBIAN/control" <<EOF
+Package: linux-headers-${release}
+Version: ${hdr_ver}
+Architecture: arm64
+Maintainer: OnePlus 11 Ubuntu Project <salami@localhost>
+Installed-Size: ${hdr_kb}
+Depends: gcc, make
+Section: kernel
+Priority: optional
+Description: Linux kernel headers and arm64 Kbuild scripts for ${release}
+ Out-of-tree and DKMS module build tree for OnePlus 11 (PHB110) unified kernel.
+ /lib/modules/${release}/build is provided as a symlink by the paired initramfs.
+EOF
+(cd "$hdr_pkg" && find usr -type f | LC_ALL=C sort | xargs md5sum > DEBIAN/md5sums)
+chmod -R a+rX "$hdr_pkg/usr"
+dpkg-deb --root-owner-group --build "$hdr_pkg" "$out/linux-headers-${release}_${hdr_ver}_arm64.deb"
+(cd "$out" && sha256sum "linux-headers-${release}_${hdr_ver}_arm64.deb" > linux-headers.sha256)
+
 # 3. Assemble persistent writable-userdata initramfs with embedded Dec-24 fixed voice modules (k1).
 echo "=== [3/5] Assembling persistent unified initramfs (k1) ==="
 cp "$out/m1/modules/"*.ko "$out/k1/modules/"
@@ -270,6 +309,18 @@ if iris_sha != stock_iris:
     m = re.search(r"Build ID:\s*([0-9a-f]{40})", iris_bid)
     voice["need"](m is not None, "missing GNU build-id in qcom-iris.ko")
     script = script.replace("f0c1abadf105880c86b6f8813c4bc38fd5aefa31", m.group(1))
+    stage_m = re.search(
+        r"cat > \"\$mm_run/iris-stage\" <<'SALAMI_MM_STAGE' \|\| return 1\n(.*?\n)SALAMI_MM_STAGE\n    mm_check \"\$mm_run/iris-stage\" ([0-9a-f]{64})",
+        script,
+        re.S,
+    )
+    voice["need"](stage_m is not None, "missing iris-stage heredoc/check")
+    new_stage_sha = sha(stage_m.group(1).encode())
+    script = once(
+        script,
+        f'mm_check "$mm_run/iris-stage" {stage_m.group(2)}',
+        f'mm_check "$mm_run/iris-stage" {new_stage_sha}',
+    )
 hook = (scripts / "initramfs/full-modules.sh.in").read_text()
 hook = once(hook, "__ARCHIVE__", sha(payload))
 hook = once(hook, "__INDEX__", sha((root / "modules.dep.bin").read_bytes()))

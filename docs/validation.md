@@ -1,5 +1,29 @@
 # 验证记录
 
+## 12 月 26 日 `unified-psi` 内核（PSI、本机驱动编译头文件）、崩溃留档与 `needrestart` 验收
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64。按机主授权完成免刷机可观测性组件部署及新版统一内核 `unified-psi-20261225` 刷写与冷重启验收（未碰 `boot_b`/GPT/`userdata`/BL 锁状态；实屏重启后观感待机主回归后目视确认）。
+
+- **免刷机组件（2026-12-25 23:23）**：
+  - 安装 `systemd-coredump 259.9-0ubuntu0.1` 与 `needrestart 3.11-1ubuntu2.26.04.1`（`0 upgraded, 7 newly installed, 0 to remove`，未触碰已锁定的 20 个定制包）。
+  - 部署 [`config/salami-coredump.conf`](../config/salami-coredump.conf) 至 `/etc/systemd/coredump.conf.d/50-salami-coredump.conf`（`Storage=external`、`Compress=yes`、`MaxUse=1G`、`KeepFree=2G`），通过 `SIGABRT` 实测 `coredumpctl` 捕获后清理测试转储；`needrestart -r l -b` 正常返回。
+- **配置、修复与构建（`/opt/salami-build/unified-psi-20261225-r2`）**：
+  - [`config/phosh-unified-extras.config`](../config/phosh-unified-extras.config) 新增 `CONFIG_PSI=y`、`# CONFIG_PSI_DEFAULT_DISABLED is not set`、`CONFIG_IKHEADERS=m`。
+  - [`scripts/initramfs/full-modules.sh.in`](../scripts/initramfs/full-modules.sh.in) 在只读模块 tmpfs 中建立 `build -> /usr/src/linux-headers-7.3.5-salami-phosh-adsp-rpmh-trial` 软链。
+  - [`scripts/peripherals/build-phb110-unified.sh`](../scripts/peripherals/build-phb110-unified.sh) 新增 ARM64 树外模块头文件包构建（调用内核 `scripts/package/install-extmod-build` 交叉编译 AArch64 `fixdep`/`modpost`，使用 `e1/Module.symvers` 打包 `linux-headers-7.3.5-salami-phosh-adsp-rpmh-trial_1+salami20261226T001653Z_arm64.deb`），并顺手修复了当 `qcom-iris.ko` 变化替换 GNU build-id 后未同步重算 `iris-stage` SHA-256 的构建脚本缺陷（由 ARM64 QEMU 回归捕获并复验通过）。
+  - 配套清单 [`config/phb110-unified-psi-20261225.sha256`](../config/phb110-unified-psi-20261225.sha256)，产物留存本机 `build/unified-psi-20261225/`（不入库）：
+    - `boot.img`：`e079aeade40a898312fea88c16f0093fb735c62ab7d19bfa77811247c3e5fab0`（`201326592` 字节，AVB 校验通过）
+    - `kernel.notes`：`cbe633e69ab477ff296f0693a4d954ea4270016f90a2d8d030f0ff721ed2b436`
+    - `combined/runtime.sha256`：`c779928c07dd6b8f1224ae6134956cb315b56c3dec6be9c9c8d10587e74a3137`
+    - `linux-headers-7.3.5-salami-phosh-adsp-rpmh-trial_1+salami20261226T001653Z_arm64.deb`：`4816ac713928a2087aec21429ff30479a5fa389056e7a62d550e68cb9c1e2d27`
+- **ARM64 QEMU 离线回归**（`build/unified-psi-20261225/qemu-all.log`）：
+  - 8 核 GICv3 完整启动通过：IRQ 分流 10/10 项 `PASS`、`/proc/pressure/{cpu,memory,io}` 可读、`/usr/lib/modules/7.3.5-salami-phosh-adsp-rpmh-trial/build` 软链指向正确、`nmi_watchdog=1`/`watchdog=1`、`softdog` 加载与魔数 `V` 关闭、`kheaders` 加载输出 `/sys/kernel/kheaders.tar.xz`、其余 10 个统一模块全过，`PHB110-PSI-WDT-QEMU-ALL`。
+- **PHB110 配套更新、原子刷写 `boot_a` 与冷启动验收（2026-12-26 00:35–00:38，日志 `build/unified-psi-20261225/field/installed-verify.txt`）**：
+  - 保留 `*.bak-unified-wdt` 与 `/var/lib/salami-hall-backup-unified-wdt` 供一键回退；更新 [`scripts/peripherals/phb110-dockerd.sh`](../scripts/peripherals/phb110-dockerd.sh)（`/usr/local/lib/salami/phb110-dockerd`）、`/usr/local/lib/salami-audio-fix/apply`、6 行 `boards`（含 `early.sha256` 与 `hall-slider/SHA256SUMS`）及匹配 `hall-mods`，安装 `linux-headers-7.3.5-salami-phosh-adsp-rpmh-trial`。
+  - 原子刷写 `boot_a` 并回读核验 `boot_a = e079aeade40a...`、`boot_b = 82f663277cbf...`、`ro=1`。
+  - 普通 `reboot` 冷启动验收：`SYS_STATE=running`、**失败单元 `0`**、`ORDERING_CYCLES=0`、`CRIT_ERRS=0`、`NOTES=cbe633e69ab4...`；IRQ14（`apps_rsc`）→CPU1、IRQ163（`ufshcd`）→CPU2；`/proc/pressure/{cpu,memory,io}` 全部实时输出；两层看门狗持续生效（`nmi_watchdog=1`、`hardlockup_panic=1`、`softdog` + PID 1 活跃喂狗 `/dev/watchdog0`）；`kheaders` 加载输出 `4.6M` `/sys/kernel/kheaders.tar.xz` 并干净卸载；**在手机本机用 `make -C /lib/modules/$(uname -r)/build` 成功编译、加载并卸载树外模块 `salami_hdr_test.ko`（`vermagic` 完全匹配，`ON_DEVICE_KMOD_BUILD_AND_LOAD_PASS`）**；`salami-hall-slider`、`iio-sensor-proxy`、`salami-audio-fix`、`salami-voice-*`、`salami-cdsp-npu`、`docker` 与 Immich 容器全部正常。
+- **回退与待确认**：保留 `unified-wdt-20261225`（`d35c71bc...`）与 `unified-v2`（`6bfd4116...`）镜像及配套备份；**重启后的实体屏幕画面尚未目视确认**，待机主方便时点亮确认。
+
 ## 12 月 25 日 20 个定制软件包锁定与源码留存核查
 
 目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64、`unified-wdt-20261225`（未改启动分区、未重启）。

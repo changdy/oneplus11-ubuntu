@@ -13,7 +13,7 @@
 | 卡死不能自愈 | 无 `/dev/watchdog`，`RuntimeWatchdogUSec=0`；`CONFIG_HARDLOCKUP_DETECTOR` 未开，`softlockup_panic=0`、`hung_task_panic=0`（`panic=10`）；pstore 为空；无 BMC/IPMI 带外 |
 | 存储单点、无健康指标 | 单颗 UFS，未找到 `life_time_estimation_*`/`pre_eol_info`，无 `smartctl`；无 RAID，业务数据无异机备份 |
 | 无硬件虚拟化 | `/dev/kvm` 缺失，`HYP mode not available` |
-| 监控/网络特性缺口 | `CONFIG_PSI` 未开；`HTB`、`CAKE`、`IPVLAN`、`VXLAN`、`BONDING` 未开；`MODULE_SIG`、`IMA` 未开 |
+| 监控/网络特性缺口 | `CONFIG_PSI` 已于 2026-12-26 `unified-psi` 启用；`HTB`、`CAKE`、`IPVLAN`、`VXLAN`、`BONDING` 未开；`MODULE_SIG`、`IMA` 未开 |
 | 更新链 | 27 个 `+salami` 定制包（含 20 个 Ubuntu 同名包与 7 个项目专属包）；**2026-12-25 23:11 已对全部 20 个同名包执行 `apt-mark hold` 锁定**（清单见 [`config/salami-held-packages.txt`](../config/salami-held-packages.txt)），`apt-get -s dist-upgrade` 确认其余 87 个普通包可正常升级且零定制包被覆盖；`unattended-upgrades` 未安装；换内核仍需 Fastboot 写 `boot_a`，无启动菜单式自动回退 |
 | 暴露面 | `PasswordAuthentication yes`；NFS 默认关但 `rpcbind` 在 `0.0.0.0:111` 监听；`salami_net_guard` 只挡蜂窝口 |
 | 蜂窝备用出口 | ModemManager `state: failed`，`failed reason: sim-missing`（待确认卡是否在位） |
@@ -30,8 +30,8 @@
 
 - **启动与固件**：无 `/sys/firmware/efi`，仅设备树（`OnePlus 11 (salami)`）；无 GRUB/shim/Secure Boot、无 `flash-kernel`，内核经 Fastboot 写 `boot_a`；无 fwupd，基带/DSP/GPU 固件随原厂底包或手工提取，`/lib/firmware` 277 M 仅 `linux-firmware-qualcomm-{graphics,wireless}` 来自 Ubuntu。
 - **内核来源**：未装 `linux-image-generic`（候选 `7.0.0-56.56`），运行项目自建 `7.3.5`，仓库 `patches/` 102 个补丁；树外模块 `phb110_vcm phb110_aux mxm1120_slider salami_hall_runtime_overlay qcom_iris msm`，`tainted=4100`（含 OOT 位）；Ubuntu 安全通告/Livepatch 不覆盖。
-- **模块生态**：无 `/lib/modules/$(uname -r)/build`、未装 headers 与 `dkms`、`IKHEADERS` 未开，第三方驱动（DKMS 包、ZFS 等）无法本机编译。
-- **崩溃诊断**：`kdump-tools` 未装（`CRASH_DUMP=y`/`KEXEC_FILE=y` 已具备）；pstore 为空、无看门狗；`apport`/`needrestart`/`unattended-upgrades` 均未装。
+- **模块生态**：已于 2026-12-26 `unified-psi` 补齐 `linux-headers-7.3.5-salami-phosh-adsp-rpmh-trial`（含 ARM64 `fixdep`/`modpost`、`/lib/modules/$(uname -r)/build` 软链与 `CONFIG_IKHEADERS=m`），实机验证本机编译并加载/卸载树外内核模块通过；`dkms` 可按需 `apt` 安装。
+- **崩溃诊断**：已于 2026-12-25 23:23 安装 `systemd-coredump`（配置 `config/salami-coredump.conf`，`MaxUse=1G`/`KeepFree=2G`）与 `needrestart 3.11`；两层看门狗已生效；`kdump-tools` 与 `unattended-upgrades` 未装。
 - **发行版集成**：无 snapd；`ubuntu-server`/`ubuntu-standard` 元包未装（桌面最小派生）；`netplan.io` 有但网络由 NetworkManager + `systemd-networkd(usb0)` 混管；20 个 `+salami` 包分叉 Ubuntu 版本，无钉选。
 - **硬件抽象**：无 ACPI/SMBIOS（`dmidecode`、多数基于 DMI 的工具无输出），hwmon 52 项但无 lm-sensors 配置，UFS 无健康描述符读取。
 
@@ -40,7 +40,8 @@
 - **已具备**：DT `ramoops@e2000000`（2 MiB，`ecc: 0`）已注册为 pstore 后端，`PSTORE_CONSOLE`/`PMSG` 开；`systemd-pstore.service` 在目录非空时自动归档；`/var/log/journal` 持久；`sysrq=176`。warm reset 后 ramoops 内容是否被 XBL 保留**未验证**。
 - **第一层已真机生效（免刷机，未改 `boot_a`）**：2026-12-25 18:03 已部署 [`config/salami-watchdog/90-salami-watchdog.conf`](../config/salami-watchdog/90-salami-watchdog.conf) 到 `/etc/sysctl.d/`（`panic=10`、`panic_on_oops=1`、`softlockup_panic=1`、`softlockup_all_cpu_backtrace=1`、`panic_on_rcu_stall=1`、`hung_task_timeout_secs=300`、`hung_task_panic=1`、`hung_task_all_cpu_backtrace=1`）。
 - **第二层已正式刷写 `boot_a` 并生效（2026-12-25 19:40）**：`unified-wdt-20261225`（[`config/phosh-watchdog.config`](../config/phosh-watchdog.config)、[`config/phb110-unified-wdt-20261225.sha256`](../config/phb110-unified-wdt-20261225.sha256)，`boot_a` = `d35c71bc...`）已在真机冷启动验收通过：`nmi_watchdog=1`/`watchdog=1`/`hardlockup_panic=1`（Buddy 硬卡死检测+自动重启）、`softdog`（`soft_margin=60 soft_panic=1`）开机自载并由 PID 1 活跃喂狗（`WatchdogDevice=/dev/watchdog0`、`RuntimeWatchdogUSec=1min`、`RebootWatchdogUSec=3min`）；原厂 COS15 `.831` 固件未暴露 `gunyah-wdt` 硬件看门狗。`unified-v2`（`6bfd4116...`）保留作回退镜像，且 `boards`/`phb110-dockerd`/`apply` 均已兼容双版本。详见[验证记录](validation.md#12-月-25-日两层看门狗推进与-immich-死机加固)。
-- **仍待后续验证**：暖重启后 ramoops 内容保留与长稳运行；`kdump`（需 `crashkernel=` 写入 cmdline）与远端日志（netconsole/rsyslog）暂未启用。
+- **第三层已正式刷写 `boot_a` 并生效（2026-12-26 00:37）**：`unified-psi-20261225`（[`config/phosh-unified-extras.config`](../config/phosh-unified-extras.config)、[`config/phb110-unified-psi-20261225.sha256`](../config/phb110-unified-psi-20261225.sha256)，`boot_a` = `e079aeade40a...`）在保留全部两层看门狗与 `unified-v2` 能力的基础上，补齐 `CONFIG_PSI=y`（`/proc/pressure/{cpu,memory,io}` 实机可读）、`CONFIG_IKHEADERS=m`（`/sys/kernel/kheaders.tar.xz` 实机通过）以及配套 ARM64 `linux-headers-7.3.5-salami-phosh-adsp-rpmh-trial` `.deb`（initramfs 自动提供 `/lib/modules/$(uname -r)/build` 软链），并在真机实测本机编译、加载并卸载树外 `.ko` 模块通过。同步安装 `systemd-coredump`（[`config/salami-coredump.conf`](../config/salami-coredump.conf)）与 `needrestart 3.11`，锁定全部 20 个 Ubuntu 同名定制包（[`config/salami-held-packages.txt`](../config/salami-held-packages.txt)）。`unified-wdt-20261225`（`d35c71bc...`）与 `unified-v2`（`6bfd4116...`）均保留作回退基线；远端日志（netconsole/rsyslog）按机主意见暂不启用。详见[验证记录](validation.md#12-月-26-日-unified-psi-内核psi本机驱动编译头文件崩溃留档与-needrestart-验收)。
+- **仍待后续验证**：暖重启后 ramoops 内容保留、实屏重启后目视确认与长稳运行。
 
 ## NFS 文件共享
 
