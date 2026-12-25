@@ -19,6 +19,7 @@ if [[ ${SALAMI_SERVER:-0} == 1 ]]; then
     fi
 fi
 packages=$(awk '!/^#/ && NF && !seen[$1]++ {print $1}' "${lists[@]}" | paste -sd, -)
+preview_version=0.54.0-1+salami.preview1
 
 # Package download and extraction can run while the kernel builds. Publish the
 # base directory only once mmdebstrap succeeds.
@@ -39,6 +40,29 @@ packages=$(awk '!/^#/ && NF && !seen[$1]++ {print $1}' "${lists[@]}" | paste -sd
 ) 9>"$work/.ubuntu-base.lock"
 if [[ $bootstrap_only == 1 ]]; then
     exit 0
+fi
+
+preview_dir=${SALAMI_PHOSH_PREVIEW_DIR:-}
+if [[ -n $preview_dir ]]; then
+    preview_dir=$(realpath -e -- "$preview_dir")
+    for file in \
+        "phosh_${preview_version}_arm64.deb" \
+        "phosh-common_${preview_version}_all.deb" \
+        "phoc_${preview_version}_arm64.deb"; do
+        test -f "$preview_dir/$file" && test ! -L "$preview_dir/$file" || {
+            echo "Missing preview package: $preview_dir/$file" >&2
+            exit 1
+        }
+    done
+    test -s "$preview_dir/SHA256SUMS"
+else
+    preview_dir="$work/phosh-preview-packages"
+    preview_build="$work/phosh-preview-build"
+    test ! -e "$preview_dir"
+    test ! -e "$preview_build"
+    cp -a --reflink=auto -- "$base" "$preview_build"
+    bash "$project/scripts/build-phosh-preview-packages.sh" "$preview_build" "$preview_dir"
+    rm -rf -- "$preview_build"
 fi
 
 kernel_deb=${2:?kernel package}
@@ -65,6 +89,14 @@ if [[ -n ${SALAMI_MM_RECONNECT_DIR:-} ]]; then
         "$work/delivery/modemmanager-reconnect.sha256"
 fi
 
+bash "$project/scripts/stage-phosh-preview.sh" "$root" "$preview_dir" \
+    "$work/delivery/phosh-preview.sha256"
+install -m 644 -- \
+    "$preview_dir/phosh_${preview_version}_arm64.deb" \
+    "$preview_dir/phosh-common_${preview_version}_all.deb" \
+    "$preview_dir/phoc_${preview_version}_arm64.deb" \
+    "$work/delivery/"
+
 chroot "$root" dpkg --audit > "$work/dpkg-audit.txt"
 if [[ -s $work/dpkg-audit.txt ]]; then
     cat "$work/dpkg-audit.txt" >&2
@@ -75,6 +107,11 @@ bash "$project/scripts/stage-phosh-apparmor.sh" "$work"
 chroot "$root" dpkg-query -W -f '${Package}\t${Version}\t${Architecture}\n' > "$work/delivery/packages.tsv"
 grep -Fxq 'VERSION_CODENAME=resolute' "$root/etc/os-release"
 [[ $(chroot "$root" dpkg --print-architecture) == arm64 ]]
+[[ $(chroot "$root" dpkg-query -W -f '${Version}' phosh) == "$preview_version" ]]
+[[ $(chroot "$root" dpkg-query -W -f '${Version}' phosh-common) == "$preview_version" ]]
+[[ $(chroot "$root" dpkg-query -W -f '${Version}' phoc) == "$preview_version" ]]
+grep -aFq 'Using renderer DRM node for offscreen thumbnails' "$root/usr/bin/phoc"
+test -s "$work/delivery/phosh-preview.sha256"
 test -s "$root/usr/share/wayland-sessions/phosh.desktop"
 test -x "$root/usr/bin/phrog"
 test -x "$root/usr/bin/gnome-calls"

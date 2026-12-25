@@ -73,6 +73,8 @@ bash scripts/build.sh peripherals PHOSH_BUILD_DIR NEW_MODULE_DIR [--hall-runtime
 
 构建通过检查后，`artifacts/` 会包含启动镜像、`SHA256SUMS`、源版本和构建编号。Phosh 构建还会输出 `rootfs.tar.xz`、软件包清单和匹配的内核 `.deb`。`SALAMI_REFERENCE` 可指向另一处包含固定提交的本地参考仓库。
 
+Phosh 根文件系统构建会先在临时 ARM64 Ubuntu 根里从 `resolute` 签名源码编译带[窗口预览修复](phosh-preview-2026-12-17.md)的 `phosh`、`phosh-common`、`phoc` `0.54.0-1+salami.preview1`，通过后再装入镜像；所以构建需要可用的 Ubuntu 软件源，x86-64 主机会通过 QEMU 运行这段编译。编译在 bootstrap 根副本中进行，完成后删除，不把编译依赖留在交付镜像里。已有经校验的候选包时，可在构建命令的 `env` 参数中加 `SALAMI_PHOSH_PREVIEW_DIR="$dir"`（目录含三个 deb 和 `SHA256SUMS`）跳过重编。候选包缺失、版本不符或基础镜像不是 `0.54.0-1` 时构建直接失败，不会悄悄退回发行版包。`JOBS` 可限制这段编译使用的并行度。
+
 Phosh 的内核包使用 UTC 构建时间区分版本。更新或回退时，先在外置 Ubuntu 安装对应的内核包，再用同一构建的 `boot-phosh-usb.img` 临时启动。保留上一套内核包和启动镜像，方便恢复。
 
 普通版和服务器版均自动执行 [AppArmor 打包检查](../scripts/stage-phosh-apparmor.sh)。封装根文件系统前核对内核配置、ARM64 软件包、策略和服务启用状态。`artifacts/` 中的 `apparmor-packages.tsv` 和 `apparmor-files.sha256` 分别记录包版本和文件摘要，均纳入总校验清单。通用 QEMU 回归先校验解包内容，再运行镜像自带的 `/usr/lib/salami/verify-apparmor`。该检查仅在回归或手动调用时运行。

@@ -32,7 +32,9 @@ def light(lux):
 
 
 def gravity(x, y, z=0):
-    inject("accelerometer", "acceleration", [x * 9.81, y * 9.81, z * 9.81])
+    # PHB110 SSC reports X/Y rotated 180 degrees from the screen. Feed raw
+    # values and let the udev ACCEL_MOUNT_MATRIX flip X/Y back for Phosh.
+    inject("accelerometer", "acceleration", [-x * 9.81, -y * 9.81, z * 9.81])
 
 
 def check(label, read, expected, tolerance=0):

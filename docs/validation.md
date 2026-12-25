@@ -193,6 +193,13 @@
 - **冷启动验证**：21:27 普通重启后复核系统与用户总线均运行 `dbus-daemon`（无 `dbus-broker`），`journalctl -b _PID=1` 中 `Got disconnect on API bus` / `NameOwnerChanged` / `Transport endpoint is not connected` 为 0 条。`bluetooth.service` 自动变为 `loaded` / `active (running)`，`salami-bluetooth-address@hci0.service` 成功，`hci0` 为 `UP RUNNING`、`Powered: yes`、`errors: 0`，PipeWire/BlueZ A2DP 端点（LDAC、aptX HD、aptX、Opus、SBC、FastStream 等）已注册。10 秒扫描正常发现附近设备（首轮 16 台，复扫输出 21 台 / 列表 18 台）。
 - **边界与待验**：当前 `split1` 内核已开 `BT_HIDP` 与 `BT_LE`，未启用 `CONFIG_BT_RFCOMM`（HFP 免提）与 `CONFIG_UHID`（BLE HID 键鼠）；日志仍提示 `bnep` 与 `RFCOMM` 不支持。实体蓝牙配对、音频播放、断线重连及本次重启的实屏画面未验证。同次重启观察到 `systemctl is-system-running` 为 `degraded`，唯一失败单元为 `salami-hall-slider.service`（驱动已绑定并创建 `/dev/input/event3`，但 `udevadm wait --timeout=5 /dev/input/salami-alert-slider` 超时），随后已于 [12 月 24 日三段拨杆冷启动超时修复](#12-月-24-日三段拨杆冷启动超时修复)中修复并通过连续 3 次冷启动复验。
 
+## 12 月 17 日 Phosh 窗口预览真机修复与构建集成
+
+2026-12-17 15:35 至 16:35，PHB110 22811、内置 Ubuntu 26.04.1、Linux `7.3.5-salami-phosh-adsp-rpmh-trial`，根 `/dev/sda14` ext4；底包、解锁和槽位沿用此前 ColorOS 15 `PHB110_15.0.0.831(CN01)`、已解锁 A 槽记录（本轮未在 Linux 侧重新读取）。
+复现打开应用返回抽屉后卡片转圈：Phoc 记录 `gbm_bo_create failed`，Phosh 记录 `screencopy failed`，约 30 秒后误报 `didn't present a toplevel`。
+从手机本机 Ubuntu `0.54.0-1` 源码加仓库两份补丁，构建并安装 `phosh`、`phosh-common`、`phoc` `0.54.0-1+salami.preview1`。
+安装后第一次重启在关闭用户会话后未完成，经机主强制重启恢复；16:31:21 的新启动中运行候选二进制，启动日志无上述错误。机主实屏确认「设置」和 Firefox 返回抽屉后显示缩略图、等待 30 秒后仍在。[修复记录](phosh-preview-2026-12-17.md)另列构建依赖新增 339 个包、升级 29 个既有包及原版回退包，本轮未保存抽屉截图。后续正常 Phosh 构建入口已接入临时 ARM64 根的源码构建和强制版本校验；新构建、安装脚本在复制出的 ARM64 chroot 中通过，完整整机构建未在当前 Windows 环境重跑。
+
 ## 12 月 16 日 NFS 服务端
 
 目标为 PHB110 / 22811、COS15 831。本轮仅在 WSL 和 ARM64 QEMU 验证。以 `phosh-adsp-rpmh-trial-server-f0dde104-20261216T025742Z` 的内核配置、initramfs 和 Ubuntu 26.04.1 根文件系统副本为基础，合并 [NFS 配置](../config/phosh-nfs.config)，重编 Linux 7.3.5 和模块，安装 `nfs-kernel-server` 与 `nfs-common` 版本 `1:2.8.5-1ubuntu1`。未通过完整打包入口生成发布镜像，未更新手机。

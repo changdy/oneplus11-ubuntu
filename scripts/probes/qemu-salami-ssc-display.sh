@@ -22,7 +22,7 @@ phosh_test_root
 ac230718fab9118e3587ee194d240598d5ebb413a32ad3ba75b11587fa502529  python3-protobuf_3.21.12-17_arm64.deb
 SHA
 )
-for pkg in "$packages"/{iio-sensor-proxy_3.9-1+salami2,libssc2_0.4.4-2.1}_arm64.deb \
+for pkg in "$packages"/{iio-sensor-proxy_3.9-1+salami3,libssc2_0.4.4-2.1}_arm64.deb \
            "$debs"/{libssc-tests_0.4.4-2.1,python3-protobuf_3.21.12-17}_arm64.deb; do
     dpkg-deb -x "$pkg" root
 done

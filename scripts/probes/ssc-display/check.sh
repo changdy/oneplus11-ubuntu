@@ -38,6 +38,7 @@ modprobe backlight
 insmod fixture.ko
 udevadm settle --timeout=15
 udevadm info -q property /sys/devices/virtual/misc/fastrpc-adsp | grep -E '^IIO_SENSOR_PROXY_TYPE=.*ssc-light.*ssc-accel'
+udevadm info -q property /sys/devices/virtual/misc/fastrpc-adsp | grep -F 'ACCEL_MOUNT_MATRIX=-1, 0, 0; 0, -1, 0; 0, 0, 1'
 systemctl start iio-sensor-proxy.service
 test "$(systemctl is-active iio-sensor-proxy.service)" = inactive
 echo 'SSC display early proxy blocked'

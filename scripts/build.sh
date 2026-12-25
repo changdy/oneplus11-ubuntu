@@ -729,6 +729,18 @@ write_sources() {
     fi
     if [[ $profile == phosh ]]; then
         patch_digest phosh-torch-name
+        patch_digest phosh-keep-window-preview
+        patch_digest phoc-thumbnail-render-node
+        while read -r digest file; do
+            case "$file" in
+                phosh-common_*) key=phosh-common ;;
+                phosh_*) key=phosh ;;
+                phoc_*) key=phoc ;;
+                *) continue ;;
+            esac
+            printf 'phosh-preview-%s-package=%s\nphosh-preview-%s-sha256=%s\n' \
+                "$key" "$file" "$key" "$digest"
+        done < "$work/delivery/phosh-preview.sha256"
         source_digest dsi-flip-retry "$work/rootfs/usr/lib/salami/dsi-flip-retry.so"
         if [[ $voice_audio == 1 ]]; then
             printf 'voice-firmware-reference=%s\nvoice-audioreach-source=%s\n' \
