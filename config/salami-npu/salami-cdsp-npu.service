@@ -1,0 +1,15 @@
+[Unit]
+Description=PHB110 Hexagon v73 CDSP + glibc FastRPC Root PD runtime for NPU inference
+ConditionPathExists=/usr/lib/salami-npu/fastrpc-rootpd/cdsprpcd
+After=local-fs.target multi-user.target salami-prepare-gpu.service greetd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/salami-npu/salami-cdsp-npu.sh start
+ExecStop=/usr/lib/salami-npu/salami-cdsp-npu.sh stop
+TimeoutStartSec=60
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

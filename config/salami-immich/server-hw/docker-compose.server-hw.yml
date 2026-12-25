@@ -1,0 +1,25 @@
+# Reference Compose fragment for immich-server:salami-hw on OnePlus 11 PHB110.
+services:
+  immich-server:
+    container_name: immich_server
+    image: immich-server:salami-hw
+    restart: unless-stopped
+    devices:
+      - /dev/video0:/dev/video0:rwm
+      - /dev/video1:/dev/video1:rwm
+      - /dev/dri/renderD128:/dev/dri/renderD128:rwm
+    environment:
+      - VK_ICD_FILENAMES=/opt/salami-media/freedreno_icd.json
+      - VK_DRIVER_FILES=/opt/salami-media/freedreno_icd.json
+      - MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache
+      - SALAMI_LIBPLACEBO_CACHE=/tmp/libplacebo-cache
+      - IMMICH_CONFIG_FFMPEG_ACCEL=v4l2m2m
+      - IMMICH_CONFIG_FFMPEG_ACCEL_DECODE=true
+      - IMMICH_CONFIG_FFMPEG_TARGET_VIDEO_CODEC=h264
+      - IMMICH_CONFIG_FFMPEG_TARGET_RESOLUTION=720
+      - IMMICH_CONFIG_FFMPEG_MAX_BITRATE=4000k
+      - IMMICH_CONFIG_FFMPEG_TONEMAP=hable
+    volumes:
+      - ${UPLOAD_LOCATION}:/data
+      - /etc/localtime:/etc/localtime:ro
+      - ${IMMICH_VK_CACHE:-/var/lib/immich-vk-cache}:/tmp/mesa-shader-cache

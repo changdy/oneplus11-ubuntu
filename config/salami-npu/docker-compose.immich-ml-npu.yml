@@ -1,0 +1,41 @@
+# Ready-to-use Compose service for Immich Machine Learning on PHB110 Hexagon v73 NPU.
+# Requires salami-cdsp-npu.service active on the host.
+# Host /sys/devices/soc0/soc_id (519) and /usr/lib remain untouched.
+services:
+  immich-machine-learning:
+    container_name: immich_machine_learning
+    image: immich-machine-learning:qnn
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3003:3003"
+    devices:
+      - /dev/fastrpc-cdsp:/dev/fastrpc-cdsp:rw
+      - /dev/dma_heap/system:/dev/dma_heap/system:rw
+    volumes:
+      - /run/salami-npu/fake_soc_id:/sys/devices/soc0/soc_id:ro
+      - /run/salami-npu/fake_machine:/sys/devices/soc0/machine:ro
+      - /usr/lib/salami-npu/fastrpc-rootpd:/opt/salami-fastrpc:ro
+      - /usr/lib/salami-npu/deps:/opt/salami-deps:ro
+      - /run/salami-npu/usr-lib-overlay/rfsa/adsp:/usr/lib/rfsa/adsp:ro
+      - /run/salami-npu/usr-lib-overlay/dsp:/usr/lib/dsp:ro
+      - /usr/lib/salami-npu/hook:/opt/salami-hook:ro
+      - ${IMMICH_ML_CACHE:-/var/lib/immich-ml-cache}:/cache
+    environment:
+      - MACHINE_LEARNING_QNN=true
+      - SALAMI_QNN_NCHW_FIX=1
+      - SALAMI_QNN_CTX_CACHE=1
+      - SALAMI_QNN_PERF_MODE=sustained_high_performance
+      - SALAMI_QNN_PERF_MODE_POST_RUN=low_power_saver
+      - SALAMI_QNN_OPT_MODE=3
+      - SALAMI_QNN_FP16=1
+      - SALAMI_QNN_VTCM_MB=8
+      - SALAMI_QNN_SHARED_MEM=1
+      - SALAMI_QNN_PRIORITY=high
+      - SALAMI_QNN_RPC_LATENCY=100
+      - PYTHONPATH=/opt/salami-hook:/usr/src
+      - LD_LIBRARY_PATH=/opt/salami-fastrpc:/opt/salami-deps
+      - ADSP_LIBRARY_PATH=/usr/lib/rfsa/adsp;/usr/lib/dsp
+      - DSP_LIBRARY_PATH=/usr/lib/rfsa/adsp;/usr/lib/dsp
+      - MACHINE_LEARNING_MODEL_INTER_OP_THREADS=1
+      - MACHINE_LEARNING_MODEL_INTRA_OP_THREADS=2
+      - HF_ENDPOINT=${HF_ENDPOINT:-https://hf-mirror.com}

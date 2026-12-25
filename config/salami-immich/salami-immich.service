@@ -1,0 +1,21 @@
+[Unit]
+Description=Immich photo and video server stack on PHB110 (NPU ML + Iris VPU + Adreno Vulkan)
+Requires=docker.service
+Wants=network-online.target salami-cdsp-npu.service salami-net-guard.service salami-immich-guard.service
+After=docker.service network-online.target salami-cdsp-npu.service salami-net-guard.service salami-immich-guard.service
+ConditionPathExists=/srv/immich/docker-compose.yml
+ConditionPathExists=/srv/immich/.env
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/srv/immich
+TimeoutStartSec=240
+TimeoutStopSec=90
+ExecStartPre=/usr/bin/bash -c 'for i in $(seq 1 30); do [ -e /dev/fastrpc-cdsp ] && [ -f /run/salami-npu/fake_soc_id ] && exit 0; sleep 1; done; echo "WARNING: CDSP NPU runtime not ready after 30s" >&2; exit 0'
+ExecStart=/usr/bin/docker compose -f /srv/immich/docker-compose.yml up -d --remove-orphans
+ExecStop=/usr/bin/docker compose -f /srv/immich/docker-compose.yml stop
+ExecReload=/usr/bin/docker compose -f /srv/immich/docker-compose.yml up -d --remove-orphans
+
+[Install]
+WantedBy=multi-user.target
