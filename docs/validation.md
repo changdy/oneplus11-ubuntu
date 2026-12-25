@@ -1,5 +1,65 @@
 # 验证记录
 
+## 12 月 25 日两层看门狗推进与 Immich 死机加固
+
+针对 `Immich Deployment and GPU Optimization` 验收期间的 PHB110 整机卡死与强制重启（`14:44:21–14:44:25`，事后复盘为：此前 `14:22–14:33` 调试双会话 `v4l2m2m`+Vulkan 遗留 `qcom-iris` `skip power collapse` 及 `Runtime PM usage count underflow!`，随后 Immich 在视频硬件转码刚结束同时并发向无锁 NPU ML 服务下发 `smartSearch` + `ocr`，导致底层硬卡死、`system.journal`/`user-1000.journal` 截断、重启后 `boot_0` 报告 `EXT4-fs (sda14): 7 orphan inodes deleted`）。
+
+### 第一层（真机已生效，未改启动分区、未重启）
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64、`unified-v2`（`boot_a` `6bfd4116507f021fe8d11588608c6ee659eb46658c585655772a440acf905b6e`、`boot_b` `82f663277cbf149304943cebdec8f21e75c9366d906f88799950c21209d373ad` 均核验未改动）。
+
+- **内核软锁死/停滞自动重启（免刷机）**：部署 [`config/salami-watchdog/90-salami-watchdog.conf`](../config/salami-watchdog/90-salami-watchdog.conf) 到 `/etc/sysctl.d/` 并执行 `sysctl --system`，全部 8 项生效：`kernel.panic=10`、`panic_on_oops=1`、`softlockup_panic=1`、`softlockup_all_cpu_backtrace=1`、`panic_on_rcu_stall=1`、`hung_task_timeout_secs=300`（避开启动期约 122 s 的 RPMh/UFS 等待）、`hung_task_panic=1`、`hung_task_all_cpu_backtrace=1`。Layer-2 配套文件（`salami-softdog.modules-load.conf`、`salami-softdog.modprobe.conf`、`60-salami-watchdog.systemd.conf`）仅入库，**未**装入现机以免缺失模块导致服务失败。
+- **Immich/NPU 启动顺序循环与并发加固**：
+  - [`config/salami-npu/salami-cdsp-npu.service`](../config/salami-npu/salami-cdsp-npu.service) 移除 `After=` 中的 `multi-user.target`，消除 `multi-user.target -> salami-immich.service -> salami-cdsp-npu.service -> multi-user.target` 循环依赖；`systemd-analyze verify` 确认零循环。
+  - [`config/salami-npu/salami_qnn_hook.py`](../config/salami-npu/salami_qnn_hook.py) 增加模块级 `_QNN_LOCK = threading.RLock()`，串行化 QNN 会话构建/上下文缓存加载以及 `OrtGraph.infer()`/`run()` 执行。
+  - [`config/salami-immich/docker-compose.yml`](../config/salami-immich/docker-compose.yml) 将 `immich-server` 后台任务并发全部下调至 `1`（缩略图/元数据/人脸/智能搜索/OCR/转码），并在 `immich-machine-learning` 增加 `MACHINE_LEARNING_REQUEST_THREADS=1`。
+- **测试残留清理与实机烟测**：清理 `/tmp/immich-verify-work`、`/srv/immich/library/*` 下临时上传与缩略图（保留 6 个 `.immich` 标记）及 `/srv/immich/postgres/*`（保留 `.env`、`model-cache`、`vk-cache`、`libplacebo-cache`），重启 `salami-immich.service`。核验：`4/4` 容器 `healthy`、`/api/server/ping` 返回 `{"res":"pong"}`、ML `/ping` 返回 `pong`、`HAS_LOCK=True`、`ORT_INIT_PATCHED=patched_ort_graph_init`、`REQUEST_THREADS=1`、CLIP textual `/predict` 冷启 `4336.3 ms`（重建/缓存 `qnn=266, cpu=0, mode=sustained_high_performance`，无 `CreateHtpPowerConfigId` 错误）热身 `7.7 ms`、DB `users=0 assets=0`、新增 `dmesg` 错误 `0`、失败单元 `0`。
+
+### 第二层（已正式刷写 `boot_a` 并完成冷启动验收，实时喂狗生效）
+
+- **配置与构建**：新增 [`config/phosh-watchdog.config`](../config/phosh-watchdog.config)（`CONFIG_HARDLOCKUP_DETECTOR=y`、`CONFIG_HARDLOCKUP_DETECTOR_BUDDY=y`、`CONFIG_SOFT_WATCHDOG=m`、`CONFIG_GUNYAH_WATCHDOG=m`）并接入 [`scripts/peripherals/build-phb110-unified.sh`](../scripts/peripherals/build-phb110-unified.sh)。在 `SalamiBuild-Ubuntu` WSL 全新目录 `/opt/salami-build/unified-wdt-20261225` 完整构建，`SHA256SUMS` 与 AVB 校验通过（`boot.img` `201326592` 字节），配套清单 [`config/phb110-unified-wdt-20261225.sha256`](../config/phb110-unified-wdt-20261225.sha256)：
+  - `boot.img`：`d35c71bc281c9cd425265cb486950e6e17281030dc96c5d51a3447b49afce471`
+  - `kernel.notes`：`c0f99969383f061f295595a86a860ae0f7529598f1ee26d9e3db6655a94ce345`
+  - `combined/pair`：`e1b39bf329e737f14de31ef950d180af18798432e91aa99449d6258f7ec51ec6`
+  - `combined/runtime.sha256`：`0074962a2ca3960dfd47b150fec2ce3b147915ed5c36eef202ed99f6af302397`
+  - 产物已暂存至本机 `build/unified-wdt-20261225/`（不入库）。`m1`/`k1` 配置均确认上述 4 项与 `CONFIG_HARDLOCKUP_DETECTOR_COUNTS_HRTIMER=y` 生效，`softdog.ko` / `gunyah_wdt.ko` vermagic 匹配，`HALL_FDTOVERLAY_PASS`、`BOARDS_4_OK`。
+- **ARM64 QEMU 离线验证**（与真机结果分列）：
+  - `rpmh1`（`rpmh-rsc.c` 未改）：通过。
+  - `gic1`（8 核 GICv3，DT 标记 `combined/pair`）：全部 10 项 `PASS`，`virtio0→CPU1`、`virtio1→CPU2` 路由与恢复正常。
+  - `wdt-qemu`（8 核 GICv3，`PHB110-WDT-QEMU-ALL-PASS`）：未出现 `Hard watchdog permanently disabled`，`nmi_watchdog=1`、`watchdog=1`；`modprobe softdog soft_margin=60 soft_panic=1` 成功初始化，`/sys/class/watchdog/watchdog0/dev` 为 `245:0`（因 `# CONFIG_WATCHDOG_SYSFS is not set` 无 `identity` 属性，systemd 直接使用 `/dev/watchdog*`），写入魔数 `V` 干净停止；`gunyah_wdt` 与既有 9 个统一模块（`cifs`/`nfsd`/`wireguard`/`zram`/`rfcomm`/`uhid`/`dm_crypt`/`xfs`/`nf_tables`）全部加载成功，零 `WARNING: CPU`/`BUG:`/`Oops:`。
+- **PHB110 真机 Fastboot 内存临时启动验证**（2026-12-25 19:28–19:33，仅 `fastboot boot`，未改写分区，日志留档 `build/unified-wdt-20261225/field/`）：
+  - Bootloader Fastboot 核对 `product=kalama`、`is-userspace=no`、`unlocked=yes`、`current-slot=a`、`slot-successful:a=yes`、`slot-unbootable:a=no`，`fastboot boot` 用时 `4.676s`；启动后 USB NCM（`192.168.77.2`）上线，`/sys/kernel/notes` = `c0f99969...`、`oneplus,salami-voice-pair` 匹配 `combined/pair`、六盘主备 GPT `primary+backup matched disk-ro=1`、IRQ 分流生效。
+  - `kernel.nmi_watchdog=1`、`kernel.watchdog=1`（无 `Hard watchdog permanently disabled`），发现 `# CONFIG_BOOTPARAM_HARDLOCKUP_PANIC is not set`（已在持久化配置中补入 `-kernel.hardlockup_panic = 1`）。
+  - RAM 内动态验证 `softdog`（`/dev/watchdog0` `245:0`、`GETSUPPORT`/`GETTIMEOUT=60`/`KEEPALIVE=OK`/魔数 `V` 干净关闭、`rmmod` 正常）；`gunyah_wdt` 注册驱动但无 `/sys/bus/platform/devices/*gunyah*` 或 `/dev/watchdog*`，确认 COS15 `.831` 原厂固件未暴露 Gunyah 硬件看门狗。
+  - 正常重启回 `unified-v2` 冷启动复验：零 `ordering cycle`、`running`、失败单元 `0`、Immich 4/4 `healthy`。
+- **正式刷写 `boot_a` 与冷启动验收**（2026-12-25 19:34–19:40，机主明确授权 `直接执行吧。`，日志留档 `build/unified-wdt-20261225/field/flash-log.txt` 与 `installed-verify.txt`）：
+  - **配套用户态更新**（保留 `*.bak-unified-v2`、`/var/lib/salami-hall-backup-unified-v2` 及既有 `*.bak-pre-unified`）：
+    - [`scripts/peripherals/phb110-dockerd.sh`](../scripts/peripherals/phb110-dockerd.sh)（`/usr/local/lib/salami/phb110-dockerd`）新增 `unified_wdt` 配对；
+    - `/usr/local/lib/salami-audio-fix/apply` 同时兼容 `unified-v2` 与 `unified-wdt`（保留 `split1`/`split-cam1` 绑定挂载）；
+    - `/var/lib/salami-ssc-display/bin/boards`（及 `early.sha256`）与 `/usr/lib/salami/hall-slider/boards` 更新为 5 行板表（保留 `unified-v2`/`split-cam1`/`split1`/`k2`），并部署匹配 `unified-wdt-20261225` 的 Hall 驱动模块；
+    - [`config/salami-watchdog/90-salami-watchdog.conf`](../config/salami-watchdog/90-salami-watchdog.conf) 补入 `-kernel.hardlockup_panic = 1`（前导 `-` 兼容回退到无该参数的 `unified-v2`），同时启用 `salami-softdog.modules-load.conf`、`salami-softdog.modprobe.conf`（`soft_margin=60 soft_panic=1`）与 `60-salami-watchdog.systemd.conf`（`RuntimeWatchdogSec=60s`、`RebootWatchdogSec=3min`）。
+  - **原子刷写 `boot_a`（`sde13`）**：使用 `build/unified-wdt-20261225/flash_boot_a.py`（未碰 `boot_b`/GPT/`userdata`/BL 锁状态），`BOOT-GUARDS-VALID`、`BACKUP-VERIFIED`、`WRITE-AND-READBACK-VERIFIED d35c71bc281c9cd425265cb486950e6e17281030dc96c5d51a3447b49afce471`、`BOOT_B_VERIFIED 82f663277cbf149304943cebdec8f21e75c9366d906f88799950c21209d373ad`、`SIX_LUN_GPT_VERIFIED`、`ALL-READ-ONLY`。
+  - **冷启动验收（普通 `reboot`，非 `fastboot boot`）**：
+    - `TRIAL=no`、`NOTES=c0f99969...`、`BOOT_A=d35c71bc...`、`BOOT_B=82f66327...`、六盘主备 GPT `primary+backup matched disk-ro=1`、IRQ14（`apps_rsc`）→CPU1 / IRQ163（`ufshcd`）→CPU2。
+    - **两层看门狗全部实时生效**：`nmi_watchdog=1`、`watchdog=1`、`hardlockup_panic=1`、`softlockup_panic=1`、`panic_on_rcu_stall=1`、`hung_task_timeout_secs=300`、`hung_task_panic=1`、`panic=10`、`panic_on_oops=1`；`systemd-modules-load.service` 开机自动加载 `softdog`（`soft_margin=60 soft_panic=1`）；**PID 1 正在活跃喂狗**（`WatchdogDevice=/dev/watchdog0`、`RuntimeWatchdogUSec=1min`、`RebootWatchdogUSec=3min`、`/proc/1/fd/70 -> /dev/watchdog0`、`WatchdogLastPingTimestamp` 已刷新）。
+    - **系统与全部子系统健康**：`SYS_STATE=running`、**失败单元 `0`**、零 `ordering cycle`、`salami-hall-slider`（`active / success`，`/dev/input/salami-alert-slider -> event6`）、`salami-ssc-display`（`inactive / success`）+ `iio-sensor-proxy`（`active / running`）、`salami-audio-fix` + `salami-voice-prepare` + `salami-voice-router`（`salamisnd` + 5 MultiMedia PCM，`APM_TIMEOUT=0`，`GPR_UNREG=0`）、`salami-cdsp-npu`（`/dev/fastrpc-cdsp`）、`docker`（`bridge 172.17.0.0/16`）与 `salami-immich` 全部正常；**Immich 4/4 容器冷启动 `healthy`**（`/api/server/ping` 返回 `{"res":"pong"}`、ML `/ping` 返回 `pong`、`MACHINE_LEARNING_REQUEST_THREADS=1`）；`wlp1s0`/`usb0` UP、`/dev/dri/renderD128` 与 `/dev/video{0,1}` 就绪、电池 `24.7 °C`、`/sys/fs/pstore` 为空、零关键内核错误。
+- **回退路径与实屏确认**：
+  - 完整保留 `unified-v2` 镜像 `build/unified-20261224-01/boot.img`（`6bfd4116507f021fe8d11588608c6ee659eb46658c585655772a440acf905b6e`）及机内 `/var/lib/salami-hall-backup-unified-v2`；如需回退，写回 `boot_a`、恢复 `/var/lib/salami-hall-backup-unified-v2` 并移除 `/etc/modules-load.d/salami-softdog.conf`（5 行板表、`phb110-dockerd`、`apply` 与带 `-` 的 `hardlockup_panic` 均已兼容 `unified-v2`）。
+  - **实体屏幕唤醒已确认**：机主于 2026-12-25 22:01 目视确认“屏幕能正常唤醒”。后续保留“实测暖重启 ramoops 内容留存”为待验项。
+- **加固后 Immich 混传端到端实测**（2026-12-25 22:06，在已生效两层看门狗的 `unified-wdt-20261225` 上执行，日志 `build/unified-wdt-20261225/field/immich-live-test.txt`）：
+  - **样本**：6 张照片（AI 生成自然光人像/橘猫/带文字咖啡杯 + `ffmpeg` 生成 `4000×3000` 12MP 场景、`1920×1080` 纯文本、`2560×1440` 彩条网格）+ 3 段视频（`1080p30 H.264 6 Mbps` 8 s、`1080p30 HEVC` 8 s、`1080p30 10-bit HDR10 HEVC bt2020nc/smpte2084` 6 s）；临时设 `ffmpeg.transcode=all` 强制全量转码，其余并发维持 `1`。
+  - **总耗时与队列**：连续上传 + 18 张缩略图 + 3 段硬件转码 + 9 个 CLIP 向量 + 人脸检测 + OCR（含现场编译 3 份新 OCR 形状 QNN 上下文）合计 **`17.7 s`** 全部队列清零，**`failed={}`**。
+  - **硬件视频转码**（`qcom-iris` V4L2M2M 编解码，各 1–2 s）：
+    - `vid1_h264_1080p.mp4`（5.9 MB）→ `2.84 MB` `1280×720` H.264 High + AAC；
+    - `vid2_hevc_1080p.mp4`（9.9 MB）→ `2.87 MB` `1280×720` H.264 High + AAC；
+    - `vid3_hdr10_hevc_1080p.mp4`（7.9 MB 10-bit HDR10）→ `2.16 MB` **`1280×720` SDR `bt709` H.264 High + AAC**（色调映射验证通过）。
+  - **NPU AI 效果**（全部在 Hexagon v73 上 `cpu=0`，`ML_POWER_CONFIG_ERRS=0`）：
+    - **人脸检测**（`buffalo_l`）：人像图检出 **`1`** 人脸，其余 5 张 **`0`**；
+    - **OCR**（`PP-OCRv5_mobile`）：咖啡杯标识牌逐字命中 `SALAMI | IMMICH 2026`，纯文本图逐字命中 `ONEPLUS 11 WATCHDOG TEST 2026 | IMMICH PHOTO SERVER READY`，其余 7 项无误报；
+    - **智能搜索**（`ViT-B-32__openai`，9/9 `512`-d 向量模长 ≈ `1.000`）：`'orange cat on wooden desk'` 首位命中 `photo_cat.jpg`（`0.2950`）、`'smiling person portrait'` 首位命中 `photo_portrait.jpg`（`0.2666`）、`'white coffee mug on table'` 首位命中 `photo_coffee_sign.jpg`（`0.2287`）；短词 `'coffee mug'` 在大面积文字牌干扰下将 `photo_12mp_scene.jpg` 排首位（`0.2173`，属 ViT-B-32 语义局限）。
+  - **温度、内存与内核稳定性**：CPU 峰值 `73.1 °C`（5 s 内回落 `34.4 °C`），电池 `21.6 → 21.7 °C`，视频块峰值 `53.5 °C`（回落 `33.7 °C`）；总内存 `immich_server 844 MiB` + `ml 676.9 MiB` + `postgres 130.4 MiB` + `redis 21.1 MiB` ≈ `1.67 GiB`；`dmesg` 增量 11 行（仅正常 `qcom-iris` perf 统计及 1 条无关 `soundwire` 停钟警告），**零** `skip power collapse`、**零** `Runtime PM usage count underflow`、**零** `BUG:`/`Oops:`/`WARNING: CPU`/`SMMU fault`；`boot_id` 未变，看门狗持续喂狗。
+  - **清理收尾**：已删除本机临时图片与手机 `/tmp/immich-live-test`，清空临时测试用户与媒体（保留 6 个 `.immich` 标记、`.env`、`model-cache`、`vk-cache`、`libplacebo-cache`），重启 `salami-immich.service` 后确认 4/4 容器 `healthy`、`/api/server/ping` = `{"res":"pong"}`、ML `/ping` = `pong`、`users=0`、`assets=0`、`running`、失败单元 `0`。
+
 ## 12 月 25 日 Firefox WebGL 与 Mesa llvmpipe SVE 非法指令崩溃修复（`mesa +salami1`）
 
 目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64（`phb110-ubuntu-userdata-20261205T050700Z`）、Linux `7.3.5-salami-phosh-adsp-rpmh-trial`（`unified-v2`）。仅更新用户态 Mesa 7 包闭环，未改动 `boot_a`/`boot_b`/GPT，未重启手机。

@@ -1,6 +1,6 @@
 # 服务器环境
 
-[常开服务器待办](../TODO.md#常开可靠性) · [八项能力对照](../TODO.md#服务器八项) · [Immich 与转码](../TODO.md#照片与视频) · [构建与回归](build.md#qemu-回归)
+[常开服务器待办](../TODO.md#常开可靠性) · [八项能力对照](../TODO.md#服务器八项) · [Immich 与转码](../TODO.md#照片与视频) · [Immich 一键部署包](../immich/README.md) · [构建与回归](build.md#qemu-回归)
 
 12 月 16 日，[split1 服务器联合版](phb110-split-server-2026-12-16.md)先通过 ARM64 QEMU，再在 PHB110 完整 Ubuntu 上一次启动通过 CPU 与 I/O 限速、SMB、WireGuard、Docker 双栈网络、Cockpit、ZRAM 和策略路由。手机已回到原 split1，新增功能未常驻。前期[独立测试和纯内存探针记录](phb110-server-2026-12-16.md)保留作对照。下方的在线工具安装脚本不会更换内核或开启这些内核选项。
 
@@ -35,11 +35,12 @@
 - **发行版集成**：无 snapd；`ubuntu-server`/`ubuntu-standard` 元包未装（桌面最小派生）；`netplan.io` 有但网络由 NetworkManager + `systemd-networkd(usb0)` 混管；20 个 `+salami` 包分叉 Ubuntu 版本，无钉选。
 - **硬件抽象**：无 ACPI/SMBIOS（`dmidecode`、多数基于 DMI 的工具无输出），hwmon 52 项但无 lm-sensors 配置，UFS 无健康描述符读取。
 
-### 崩溃现场留存方案（09:18 只读核对，未改动）
+### 崩溃现场留存方案（2026-12-25 已分两步推进）
 
-- **已具备**：DT `ramoops@e2000000`（2 MiB，`ecc: 0`）已注册为 pstore 后端，`PSTORE_CONSOLE`/`PMSG` 开；`systemd-pstore.service` 因目录为空跳过；`/var/log/journal` 持久；`kernel.panic=10`、`panic_on_oops=1`、`watchdog=1`、`watchdog_thresh=10`、`sysrq=176`。warm reset 后 ramoops 内容是否被 XBL 保留**未验证**。
-- **缺口**：`softlockup_panic=0`、`hung_task_panic=0`、`panic_on_rcu_stall=0`；`hung_task_timeout_secs=20` 过短（启动期 RPMh/UFS 等待约 122 s，直接开 `hung_task_panic` 会致重启循环，须先放宽到 ≥ 300）；`Hard watchdog permanently disabled`（`ARM64_PSEUDO_NMI` 关、无 buddy 检测器）；DT 无 `soc@0/watchdog@*`，`QCOM_WDT=m` 无设备，`GUNYAH_WATCHDOG` 未开（Gunyah 管 APSS 看门狗，需改内核验证）；kdump 需 `crashkernel=` 写入启动镜像 cmdline，Gunyah + 多 remoteproc 下 kexec 可行性未知。
-- **分步**：① 免刷机：装 `systemd-coredump`、`needrestart`、`update-notifier-common`，sysctl 放宽 hung task 并开 soft lockup/RCU stall panic，加远端日志（netconsole 或 rsyslog 到局域网主机）；需机主在场做一次 `sysrq-c` 受控崩溃，验证自动重启回 Ubuntu 与 pstore 归档。② 下次内核：`GUNYAH_WATCHDOG` + systemd `RuntimeWatchdogSec`、`HARDLOCKUP_DETECTOR_BUDDY`。③ 实验：`crashkernel=` + kdump-tools。
+- **已具备**：DT `ramoops@e2000000`（2 MiB，`ecc: 0`）已注册为 pstore 后端，`PSTORE_CONSOLE`/`PMSG` 开；`systemd-pstore.service` 在目录非空时自动归档；`/var/log/journal` 持久；`sysrq=176`。warm reset 后 ramoops 内容是否被 XBL 保留**未验证**。
+- **第一层已真机生效（免刷机，未改 `boot_a`）**：2026-12-25 18:03 已部署 [`config/salami-watchdog/90-salami-watchdog.conf`](../config/salami-watchdog/90-salami-watchdog.conf) 到 `/etc/sysctl.d/`（`panic=10`、`panic_on_oops=1`、`softlockup_panic=1`、`softlockup_all_cpu_backtrace=1`、`panic_on_rcu_stall=1`、`hung_task_timeout_secs=300`、`hung_task_panic=1`、`hung_task_all_cpu_backtrace=1`）。
+- **第二层已正式刷写 `boot_a` 并生效（2026-12-25 19:40）**：`unified-wdt-20261225`（[`config/phosh-watchdog.config`](../config/phosh-watchdog.config)、[`config/phb110-unified-wdt-20261225.sha256`](../config/phb110-unified-wdt-20261225.sha256)，`boot_a` = `d35c71bc...`）已在真机冷启动验收通过：`nmi_watchdog=1`/`watchdog=1`/`hardlockup_panic=1`（Buddy 硬卡死检测+自动重启）、`softdog`（`soft_margin=60 soft_panic=1`）开机自载并由 PID 1 活跃喂狗（`WatchdogDevice=/dev/watchdog0`、`RuntimeWatchdogUSec=1min`、`RebootWatchdogUSec=3min`）；原厂 COS15 `.831` 固件未暴露 `gunyah-wdt` 硬件看门狗。`unified-v2`（`6bfd4116...`）保留作回退镜像，且 `boards`/`phb110-dockerd`/`apply` 均已兼容双版本。详见[验证记录](validation.md#12-月-25-日两层看门狗推进与-immich-死机加固)。
+- **仍待后续验证**：暖重启后 ramoops 内容保留与长稳运行；`kdump`（需 `crashkernel=` 写入 cmdline）与远端日志（netconsole/rsyslog）暂未启用。
 
 ## NFS 文件共享
 

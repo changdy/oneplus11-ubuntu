@@ -1,0 +1,20 @@
+# Dedicated nftables table blocking inbound Immich traffic (port 2283) on cellular interfaces.
+# Covers both host input and Docker DNAT forwarded traffic (IPv4 and IPv6).
+# Never flushes other tables, leaving salami_net_guard and Docker NAT rules intact.
+table inet salami_immich_guard
+delete table inet salami_immich_guard
+
+table inet salami_immich_guard {
+    chain cellular_input {
+        type filter hook input priority 0; policy accept;
+        iifname { "wwan*", "rmnet*" } tcp dport 2283 drop
+        iifname { "wwan*", "rmnet*" } udp dport 2283 drop
+    }
+
+    chain cellular_forward {
+        type filter hook forward priority -10; policy accept;
+        iifname { "wwan*", "rmnet*" } ct original proto-dst 2283 drop
+        iifname { "wwan*", "rmnet*" } tcp dport 2283 drop
+        iifname { "wwan*", "rmnet*" } udp dport 2283 drop
+    }
+}

@@ -1,0 +1,15 @@
+[Unit]
+Description=Block inbound Immich port 2283 on cellular interfaces (input and Docker forward)
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service salami-net-guard.service
+Before=network-pre.target docker.service salami-immich.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/salami/immich-guard.nft
+ExecReload=/usr/sbin/nft -f /etc/salami/immich-guard.nft
+ExecStop=/usr/sbin/nft delete table inet salami_immich_guard
+
+[Install]
+WantedBy=multi-user.target

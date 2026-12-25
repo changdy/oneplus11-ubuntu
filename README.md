@@ -1,6 +1,6 @@
 # OnePlus 11 Ubuntu + Phosh
 
-[**TODO 与验收条件**](TODO.md) · [当前进度](docs/status.md) · [构建与测试](docs/build.md) · [服务器](docs/server.md) · [验证记录](docs/validation.md) · [恢复路径](docs/validation.md#这台-phb110-的回退路径)
+[**TODO 与验收条件**](TODO.md) · [当前进度](docs/status.md) · [构建与测试](docs/build.md) · [服务器](docs/server.md) · [Immich 硬件加速包](immich/README.md) · [验证记录](docs/validation.md) · [恢复路径](docs/validation.md#这台-phb110-的回退路径)
 
 在国行一加 11 `PHB110`（Salami，项目号 `22811`）上运行 Ubuntu 26.04.1 LTS ARM64、Linux 7.3.5、Phosh / Phoc 和 Phrog。首台设备使用 ColorOS 15 `PHB110_15.0.0.831(CN01)` 底包，Bootloader 已解锁。其他机型和底包需单独验证。
 

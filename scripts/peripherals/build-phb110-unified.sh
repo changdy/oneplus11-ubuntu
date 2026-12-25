@@ -53,7 +53,7 @@ export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
 (cd "$k2"; sha256sum --strict --quiet -c SHA256SUMS)
 grep -Fxq "CONFIG_CC_VERSION_TEXT=\"$(aarch64-linux-gnu-gcc --version | sed -n '1p')\"" "$usb/guard-trial/kernel.config"
 
-for frag in docker-netfilter phosh-server phosh-nfs phosh-apparmor phosh-unified-extras; do
+for frag in docker-netfilter phosh-server phosh-nfs phosh-apparmor phosh-unified-extras phosh-watchdog; do
     test -s "$repo/config/$frag.config"
 done
 
@@ -62,7 +62,7 @@ mkdir -p "$out"/{m1/{view/{kernel,kernel-build,initramfs},modules,aux-build,vcm-
 # Record inputs digest
 sha256sum \
     scripts/peripherals/build-phb110-unified.sh \
-    config/{docker-netfilter,phosh-server,phosh-nfs,phosh-apparmor,phosh-unified-extras}.config \
+    config/{docker-netfilter,phosh-server,phosh-nfs,phosh-apparmor,phosh-unified-extras,phosh-watchdog}.config \
     config/{salami-camera-trial,salami-camera-aux}.dtsi \
     patches/{salami-mm-history,salami-mdss-checked-resume,salami-msm-checked-commit}.patch \
     patches/{phb110-camera-perf,salami-imx890-power-up,phb110-imx890-cphy,phb110-imx890-salami-tables,phb110-imx890-salami-mode,phb110-imx890-rx,phb110-imx890-rdi,phb110-imx890-rup,phb110-imx890-stream,phb110-imx890-stop,phb110-camera-aux,phb110-camera-latency,phb110-camss-unwind,phb110-cci-fix}.patch \
@@ -119,6 +119,7 @@ fragments=(
     "$repo/config/phosh-nfs.config"
     "$repo/config/phosh-apparmor.config"
     "$repo/config/phosh-unified-extras.config"
+    "$repo/config/phosh-watchdog.config"
 )
 (cd "$obj"; "$src/scripts/kconfig/merge_config.sh" -m .config "${fragments[@]}")
 "$src/scripts/config" --file "$obj/.config" -m VIDEO_IMX890
@@ -157,6 +158,7 @@ for mod in \
     msm qcom-iris system_heap cma_heap i2c-qcom-cci imx890 qcom-camss \
     phb110-aux phb110-vcm cifs nls_utf8 nfsd wireguard zram overlay \
     br_netfilter nf_nat nf_tables rfcomm uhid dm-crypt xfs exfat \
+    softdog gunyah_wdt \
     snd-q6apm q6apm-dai q6apm-lpass-dais q6prm; do
     if ! grep -Eq "/${mod}\.ko([.:]|$)" "$mroot/modules.dep" "$mroot/modules.builtin"; then
         echo "MISSING required module: $mod" >&2
@@ -456,6 +458,7 @@ fragments=(
     "$repo/config/phosh-nfs.config"
     "$repo/config/phosh-apparmor.config"
     "$repo/config/phosh-unified-extras.config"
+    "$repo/config/phosh-watchdog.config"
 )
 (cd "$obj"; "$src/scripts/kconfig/merge_config.sh" -m .config "${fragments[@]}")
 "$src/scripts/config" --file "$obj/.config" -m VIDEO_IMX890

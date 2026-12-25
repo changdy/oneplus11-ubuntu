@@ -32,12 +32,14 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
 SIDECAR_PREFIX = ".salami-nchw"
+_QNN_LOCK = threading.RLock()
 DEFAULT_PERF_MODE = "sustained_high_performance"
 DEFAULT_POST_RUN_MODE = "low_power_saver"
 DEFAULT_VTCM_MB = "8"
@@ -325,6 +327,10 @@ def install() -> None:
         if self.provider != ort_mod.QNN_PROVIDER or sess_options is not None:
             return orig_session(self, graph, sess_options)
 
+        with _QNN_LOCK:
+            return _patched_qnn_session_locked(self, graph)
+
+    def _patched_qnn_session_locked(self: Any, graph: Path) -> Any:
         graph = _maybe_strip_for_qnn(self, graph)
         opts = _build_qnn_options(self.provider_options[0])
         use_ctx = _is_enabled("SALAMI_QNN_CTX_CACHE", "1") and opts.get("backend_type", "htp") == "htp"
@@ -498,9 +504,20 @@ def install() -> None:
             "textScore": score_list[valid],
         }
 
+    orig_ort_graph_init = ort_mod.OrtGraph.__init__
+
+    def patched_ort_graph_init(self: Any, spec: Any) -> None:
+        if spec.provider == ort_mod.QNN_PROVIDER:
+            with _QNN_LOCK:
+                orig_ort_graph_init(self, spec)
+            self.lock = _QNN_LOCK
+            return
+        orig_ort_graph_init(self, spec)
+
     # Patch provider_options cached_property cleanly
     ort_mod.GraphSpec.provider_options = property(patched_provider_options)  # type: ignore[assignment]
     ort_mod.GraphSpec.session = patched_session
+    ort_mod.OrtGraph.__init__ = patched_ort_graph_init
     det_mod.FaceDetector._predict = patched_det
     rec_mod.FaceRecognizer._predict = patched_rec
     clip_vis_mod.OpenClipVisualEncoder.transform = patched_clip_transform
