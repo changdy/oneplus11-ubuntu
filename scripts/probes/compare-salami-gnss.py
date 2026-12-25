@@ -339,10 +339,10 @@ def main():
         guard.bind("\0salami-qmi-loc-v2")
         path, = json.loads(subprocess.check_output(["mmcli", "-L", "-J"], timeout=5))["modem-list"]
         bus = "org.freedesktop.ModemManager1"
-        for interface, prop, want in (("Location", "Enabled", "u 9"), ("Voice", "Calls", "ao 0")):
+        for interface, prop, allowed in (("Location", "Enabled", {"u 0", "u 9"}), ("Voice", "Calls", {"ao 0"})):
             current = subprocess.check_output(["busctl", "--system", "get-property", bus, path,
                                                bus + ".Modem." + interface, prop], timeout=5, text=True)
-            if current.strip() != want:
+            if current.strip() not in allowed:
                 raise RuntimeError("Expected idle PHB110 without GPS requests or calls")
         stats = Statistics()
         result = monitor(gps, stats, args)

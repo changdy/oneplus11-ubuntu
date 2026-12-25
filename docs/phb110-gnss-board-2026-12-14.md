@@ -57,3 +57,56 @@ Get-Content -Raw scripts/probes/compare-salami-gnss.py |
 - **地图第一次显示蓝点。** 应用可先取[上次的位置](https://developer.android.com/develop/sensors-and-location/location/retrieve-current?hl=en)，也可由[融合定位服务](https://developer.android.com/develop/sensors-and-location/location/battery)综合 Wi-Fi、蜂窝和其他传感器给出估计，随后用新位置修正。位置的时间和精度半径很重要。国行系统采用的具体服务商另需查证。
 - **卫星首次给出有效解算。** 接收机保留有效的时间、轨道和近似位置时可以缩小搜索范围。[Android 15 定位框架](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-15.0.0_r1/services/core/java/com/android/server/location/gnss/GnssLocationProvider.java#L660-L878)有注入时间、下载预测卫星数据、注入位置和选择 SUPL 辅助模式的代码。具体路径由设备能力和网络配置决定。辅助信息无法代替缺失的卫星测量。
 - **这台 Ubuntu 的选择。** 已验证按需启动和 [XTRA 注入](gnss.md#实机修复与结果)。要改善首次显示体验，可在用户许可下由应用先显示有来源、时间和精度半径的缓存或粗略位置，拿到新解算后更新。单独考核卫星首次定位时间，安卓侧可用 [usedInFix](https://developer.android.com/reference/android/location/GnssStatus#usedInFix(int)) 核对参与最近一次解算的卫星。当前未接入第三方网络定位，也没有让 GPS 常驻。
+
+## 2026-12-25 补验结果（`unified-v2`）
+
+2026 年 12 月 25 日 10:35–10:38（北京时间），在同一台 PHB110 / 22811 上补跑了 12 月 14 日因失联未完成的板级只读对照与 100 秒分频段诊断。原始日志保存在本机 `build/phb110-gnss-board-recheck-20261225/`（不入库）。
+
+### 运行环境与辅助数据
+
+- 系统为内置 `unified-v2`（内核 `7.3.5-salami-phosh-adsp-rpmh-trial`，`systemctl is-system-running` 为 `running`），`modem.mdt` 摘要匹配 COS15 `.831` 基线（`c5ca97e5...`），`modemmanager 1.25.95-1ubuntu1+salami3`，`/usr/lib/salami/gnss` 在位。
+- 本轮手机未插 SIM 卡（`mmcli` 显示 `state: failed`、`failed reason: sim-missing`、`Location.Enabled=u 0`），`scripts/probes/compare-salami-gnss.py` 已补支持无卡空闲状态（允许 `u 0` 或 `u 9`，拒绝活动 GPS/通话），9 项探针测试和 10 项助手测试均在 WSL `SalamiBuild-Ubuntu` 通过。
+- 预检发现基带 XTRA 预测轨道已过期（`2026-12-01T12:00:00Z` 起 72 小时）；通过 `/usr/lib/salami/gnss --assist` 刷新（62 块），回读确认有效至 `2027-01-01T02:00:00Z`（168 小时）。
+
+### 两处原厂板级线索的真机复核
+
+- **`oplus,rf_cable`（GPIO 51 / SMEM 136）**：核对量产 `.831` 与 Android 15 参考驱动确认该节点仅将 GPIO 51 设为上拉输入并把电平写入 `SMEM_APPS` 136 项，无输出或供电控制。真机 `modem.b*` 字符串检索未见 `rf_cable`、`rfcable` 或 `ldob8`；基带内部确有 `gnss_elna_en0`、`gnss_elna_en1`、`gnss_set_ext_lna_api_on/off` 与 `me/gnss_external_lna_state`（由基带自行控制）。真机 `gpio51` 为 `UNCLAIMED`、`input bias pull down`（`gpio98` 同为 `UNCLAIMED`、`input bias pull up`）。
+- **`L8B`（`ldob8` / `pm_humu_l8`）**：Android 15 参考设备树中 `L8B` 仅被 `regulator_ocp_notifier`（`periph-1c8-supply`，用于全部 L1B–L17B 过流监测）、`sdhc_2`（`no-sd; no-mmc;` SDIO）及 `zeku,explorer`（OPPO 马里亚纳 X NPU，一加 11 未配备）引用。真机 Ubuntu 设备树未声明 `L8B`，PMIC `0-01` 上由 VRM 托管的 LDO 寄存器对 APPS regmap 返回 `XX`，无法从 APPS 直接读回硬件电压。同时 `salami-l15b`（原厂叠加树 2/3 中 Wi-Fi 智能天线 `oplus,wlan-wsa` 电源）持续为 `1800 mV`（`enable=7, use=7`）。
+- **空闲 vs 搜星实时对照**：`board-idle.log` 与搜星中（`engine lock: mt`）的 `board-active.log` 在 `pinmux-pins`（51/98）、`pinconf-groups`（gpio51/gpio98）、`/sys/kernel/debug/gpio`（51/98）及 `regulator_summary`（全部 `salami-l*b`）上**完全一致（`IDENTICAL`）**。
+
+### 100 秒分频段诊断结果（`compare-100s.log`，退出码 `2`）
+
+| 指标 | 本轮实测值 |
+| --- | --- |
+| 配置回读 | `GPS=0`（强制启用），`BDS/GAL/GLO/QZSS=1`，`NavIC=101`，`secondary_mask=29`（`0x1d`），`min_elevation_deg=5`，所有星座屏蔽掩码为 `0` |
+| XTRA 引擎覆盖 | `GPS=32`、`BDS=36`、`GAL=26`、`GLO=17`、`QZSS=2`；`engine_unc_ms=[15.0, 6000.297]` |
+| 定位与同时跟踪 | `reports=100`、`fixes=0`、`max_unique=1`、`no_list=19`、`simultaneous_unique_hist={"0": 3, "1": 77}` |
+| `sv_signal_rows` | 仅 `GPS/L1CA`：`listed=80`、`search=3`、`track=77`、`nonzero_cn=80`、`peak_cn=27.9`（`track_cn0=[24.3, 27.9]` dB-Hz）；其他星座与副频均为 0 行 |
+| `measurement_signals` | 9 个信号组各上报 99 份报告（共 891 份）：仅 `GPS/L1CA` 有测量行（`rows=80`、`track=77`、`fresh_known_ms=59`、`peak_cn=27.9`）；`BDS/B1I`、`BDS/B1C`、`BDS/B2aQ`、`GAL/E1`、`GAL/E5a`、`GLO/G1`、`GPS/L5Q`、`QZSS/QZSS-L5Q` 均为 0 行 |
+| 射频增益与干扰 | `band1_gain_db=[0, 2]`、`band5_gain_db=[6, 6]`；`L1_bp=[153, 204]`、`BDS_B1_bp=[174, 230]`、`GAL_E1_bp=[238, 316]`、`GLO_G1_bp=[205, 307]`；`L5_bp` / `BDS_B2_bp` / `GAL_E5a_bp` 均为 `[111, 118]`、`power_raw=[3791, 3807]`；`engine_jammed_band_count=[0, 0]`、`meas_jammed_band_count=[0, 0]` |
+
+### 结论与收尾
+
+- 按上文判据，本轮连**主频 L1** 本身也极弱（仅 1 颗 `GPS/L1CA` 处于 24.3–27.9 dB-Hz，无北斗/Galileo/GLONASS/QZSS 卫星行），未达到“主频稳定而副频无信号”的前提；各副频组 `L5`/`BDS_B2`/`GAL_E5a` 读数完全一致、无干扰置位。
+- 没有证据支持强制拉高 GPIO 51、伪造 SMEM 136 或盲开 `L8B` 能改善搜星；不应对这两处无关引脚或电源做盲改。
+- `after.log` 确认收尾干净：引擎锁已回到 `all`，`Location.Enabled=u 0`，桌面位置权限仍为 `false`，`ModemManager`（PID `1484`）与 `81voltd`（PID `4585`）`NRestarts=0`，无残留定位进程，系统状态 `running`。
+
+### 同日自动辅助定位修复与 100 秒前后对照（`compare-100s-assisted.log`，退出码 `2`）
+
+随后升级 `scripts/salami-gnss.py` 并部署至手机 `/usr/lib/salami/gnss`（原文件备份于 `/var/lib/salami/gnss.bak-20261225`，未改分区或重启）：每次启动定位会话时自动执行最佳努力授时（基于 `timedatectl timesync-status` 的 `Root distance` 计算 25–500 ms 误差）、自动检查/刷新 XTRA 星历，并注入本地粗略位置缓存（`/var/lib/salami/gnss-coarse-pos.json`，`0600 root:root`，本轮注入 10 km 半径的城市区级粗略位置；不入库、不打印坐标）。WSL 回归通过 14 项助手测试与 9 项探针测试；实机以 root 权限运行相同 100 秒诊断对照（`compare-100s-assisted.log`）：
+
+| 指标 | 修复前（10:36） | 修复后（11:22，自动授时+XTRA+10 km 粗位置） |
+| --- | --- | --- |
+| 引擎时钟不确定度 `engine_unc_ms` | `15.0–6000.297 ms` | **`0.033–60.41 ms`** |
+| 卫星列表峰值 `max_listed` | 仅 `GPS: 1` | **`BDS: 21, GPS: 14, GAL: 11, GLO: 7, QZSS: 3`** |
+| 同时去重跟踪峰值 `max_unique` | `1` 颗 | **`5` 颗**（83/98 份报告维持 5 颗） |
+| 累计跟踪流 / 峰值载噪比 | `77` 行 / `27.9 dB-Hz` | **`871` 行（峰值 10 流）/ `39.4 dB-Hz`** |
+| `sv_signal_rows` 跟踪频段 | 仅 `GPS/L1CA`（77） | **`GPS/L1CA`（247，29.9）、`GPS/L5Q`（273，39.4）、`QZSS/L1CA`（92，24.1）、`QZSS/L5Q`（93，34.7）、`BDS/B1I`（83，24.4）、`BDS/B2aQ`（83，32.6）** |
+| `measurement_signals` `fresh_known_ms` | 仅 `GPS/L1CA`（59） | `GPS/L5Q`（243）、`GPS/L1CA`（166）、`BDS/B2aQ`（83）、`BDS/B1I`（57） |
+| 有效定位 `fixes` / 射频干扰 | `0` / 0 | `0` / 0（`band1_gain_db=[0, 2]`，`band5_gain_db=[6, 6]`） |
+
+- **关键结论**：
+  1. 补齐“精准授时 + 星历 + 粗略位置”后，同位置室内搜星能力大幅提升，且 **GPS L5Q、QZSS L5Q 与北斗 B2aQ（1176.45 MHz 副频段）以及北斗 B1I（1561.098 MHz）全部成功跟踪并给出新鲜毫秒时间测量**。
+  2. 这直接证明手机的**主频和副频射频接收链路与基带内部 eLNA 均正常工作**，进一步排除了“因缺少 `rf_cable` GPIO 51 或 `L8B` 导致硬件通路失效”的假设。
+  3. 收尾核验（`after-assisted.log`）：引擎锁已回到 `all`，`Location.Enabled=u 0`，`ModemManager`（PID `1484`）与 `81voltd`（PID `4585`）`NRestarts=0`，无残留定位进程，系统状态 `running`。
+- **下一步**：在室外开阔天空或窗边复验首次有效定位（`fixes > 0`、`ttff_s`），并核对首次有效定位后的自动本地位置缓存刷新与 GeoClue 应用取位。

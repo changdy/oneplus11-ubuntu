@@ -134,7 +134,7 @@ class ProbeTests(unittest.TestCase):
         follow = gps.follow
         args = SimpleNamespace(full_power=False, final_only=True, seconds=10,
                                config=False, measurements=True, engine=True)
-        with patch.object(gps, "Loc", Fake), patch.object(gps.signal, "signal"):
+        with patch.object(gps, "Loc", Fake), patch.object(gps, "auto_assist"), patch.object(gps.signal, "signal"):
             with self.assertRaises(TimeoutError):
                 probe["monitor"](gps, self.stats, args)
         self.assertEqual([n for n, _ in requests], [0x21, 0x88, "lock", 0x22, 0x23, "lock", 0x88])
@@ -142,6 +142,40 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(gps.value(requests[-1][1], 16, "Q"), 0)
         sock.close.assert_called_once()
         self.assertIs(gps.follow, follow)
+
+    def test_idle_check_allows_simless_and_rejects_busy(self):
+        fake_sock = Mock()
+        fake_sock.__enter__ = Mock(return_value=fake_sock)
+        fake_sock.__exit__ = Mock(return_value=False)
+
+        def run_case(loc_val, calls_val):
+            def fake_check_output(cmd, **kwargs):
+                if cmd[0] == "mmcli":
+                    return '{"modem-list": ["/org/freedesktop/ModemManager1/Modem/0"]}'
+                if cmd[-1] == "Enabled":
+                    return loc_val + "\n"
+                if cmd[-1] == "Calls":
+                    return calls_val + "\n"
+                raise AssertionError(f"Unexpected cmd: {cmd}")
+
+            module = runpy.run_path(str(here / "compare-salami-gnss.py"))
+            with patch.object(module["Path"], "read_bytes", return_value=b"oneplus,salami\0qcom,sm8550\0"), \
+                    patch.dict(module["main"].__globals__, {
+                        "load_helper": Mock(return_value=gps),
+                        "monitor": Mock(return_value=0),
+                    }), \
+                    patch.object(module["socket"], "socket", return_value=fake_sock), \
+                    patch.object(module["signal"], "signal"), \
+                    patch.object(module["subprocess"], "check_output", side_effect=fake_check_output), \
+                    patch("sys.argv", ["compare-salami-gnss.py", "--config"]):
+                return module["main"]()
+
+        self.assertEqual(run_case("u 0", "ao 0"), 0)
+        self.assertEqual(run_case("u 9", "ao 0"), 0)
+        with self.assertRaises(RuntimeError):
+            run_case("u 13", "ao 0")
+        with self.assertRaises(RuntimeError):
+            run_case("u 0", "ao 1")
 
 
 if __name__ == "__main__":

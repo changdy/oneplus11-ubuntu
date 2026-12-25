@@ -7,6 +7,7 @@ AFW and XTRA sequencing follows the OnePlus Negroni GNSS experiments.
 """
 import argparse
 import datetime
+import json
 import math
 import os
 from pathlib import Path
@@ -18,10 +19,14 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 SESSION = 97
 ALL, MT = 4, 3
+COARSE_POS_PATH = Path("/var/lib/salami/gnss-coarse-pos.json")
+MAX_MANUAL_POS_AGE_S = 180 * 86400
+MAX_GNSS_POS_AGE_S = 30 * 86400
 HEADER = struct.Struct("<BHHH")
 RESULT = struct.Struct("<HH")
 
@@ -181,6 +186,7 @@ def follow(loc, seconds):
     start = last_report = time.monotonic()
     reports = fixes = max_tracking = peak = 0
     first = None
+    cached_pos = False
     if not seconds:
         print("READY", flush=True)
     last_packet = start
@@ -207,6 +213,13 @@ def follow(loc, seconds):
                 fixes += 1
                 if first is None:
                     first = round(last_packet - start, 1)
+                if not cached_pos:
+                    cached_pos = True
+                    try:
+                        save_coarse_pos(value(fields, 16, "d"), value(fields, 17, "d"),
+                                        radius_m=5000.0, source="gnss")
+                    except (OSError, ValueError):
+                        pass
             if not seconds:
                 print(report[1], report[2], sep="\n", flush=True)
         if seconds and time.monotonic() - last_report >= 20:
@@ -216,43 +229,139 @@ def follow(loc, seconds):
     return 0 if fixes else 2
 
 
-def session(loc, seconds):
-    sid = field(1, "B", SESSION)
-    restore = started = False
+def ntp_uncertainty_ms():
+    """Return NTP time uncertainty in ms when synchronized, else None."""
     try:
-        loc.register(3)  # PositionReport + GNSS SV Info, AP generates NMEA.
-        original = loc.lock()
-        if original == ALL:
-            restore = True
-            loc.set_lock(MT)  # Local requests only. Leave network requests locked.
-        elif original not in (1, MT):
-            raise RuntimeError("unexpected GNSS lock, leaving it unchanged")
-        started = True
-        loc.request(0x22, sid + field(16, "I", 1) + field(17, "I", 3) +
-                    field(18, "I", 1) + field(19, "I", 1000), False)
-        return follow(loc, seconds)
-    finally:
-        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            signal.signal(sig, signal.SIG_IGN)
+        synced = subprocess.check_output(
+            ["/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+            text=True, timeout=5
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if synced != "yes":
+        return None
+    try:
+        status = subprocess.check_output(
+            ["/usr/bin/timedatectl", "timesync-status"],
+            text=True, timeout=5
+        )
+        match = re.search(r"Root distance:\s*([0-9.]+)\s*(us|ms|s)\b", status)
+        if match:
+            val = float(match.group(1))
+            unit = match.group(2)
+            ms = val / 1000.0 if unit == "us" else (val * 1000.0 if unit == "s" else val)
+            return max(25, min(500, int(math.ceil(ms)) + 15))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return 100
+
+
+def inject_time(loc, require_sync=False, unc=None):
+    if unc is None:
+        unc = ntp_uncertainty_ms()
+    if unc is None:
+        if require_sync:
+            raise RuntimeError("Wait for time synchronization")
+        return None
+    loc.request(0x38, field(1, "Q", int(time.time() * 1000)) + field(2, "I", unc))
+    return unc
+
+
+def save_coarse_pos(lat, lon, radius_m=10000.0, source="manual"):
+    if source not in ("manual", "gnss"):
+        raise ValueError("invalid coarse position source")
+    if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(radius_m)):
+        raise ValueError("non-finite coarse position")
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0 and 1000.0 <= radius_m <= 200000.0):
+        raise ValueError("coarse position out of range")
+    if source == "gnss":
+        lat = round(lat, 2)
+        lon = round(lon, 2)
+    entry = {
+        "lat": float(lat),
+        "lon": float(lon),
+        "radius_m": float(radius_m),
+        "timestamp": int(time.time()),
+        "source": source,
+    }
+    COARSE_POS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(COARSE_POS_PATH.parent), prefix=".gnss-pos-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(entry, fh)
+            fh.write("\n")
+        os.chmod(tmp_name, 0o600)
+        os.replace(tmp_name, COARSE_POS_PATH)
+    except BaseException:
         try:
-            if started:
-                loc.request(0x23, sid, False)
-        finally:
-            if restore:
-                loc.set_lock(ALL)
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return entry
 
 
-def assist(loc):
-    """Manual, NTP-synchronized XTRA update. Never used on application start."""
+def load_coarse_pos(now=None):
+    try:
+        data = json.loads(COARSE_POS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    try:
+        lat = float(data["lat"])
+        lon = float(data["lon"])
+        radius_m = float(data["radius_m"])
+        timestamp = int(data["timestamp"])
+        source = data["source"]
+    except (KeyError, TypeError, ValueError):
+        return None
+    if source not in ("manual", "gnss"):
+        return None
+    if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(radius_m)):
+        return None
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0 and 1000.0 <= radius_m <= 200000.0):
+        return None
+    ref_now = time.time() if now is None else now
+    age_s = max(0, int(ref_now - timestamp))
+    max_age = MAX_GNSS_POS_AGE_S if source == "gnss" else MAX_MANUAL_POS_AGE_S
+    if age_s > max_age:
+        return None
+    return {
+        "lat": lat,
+        "lon": lon,
+        "radius_m": radius_m,
+        "timestamp": timestamp,
+        "source": source,
+        "age_s": age_s,
+    }
+
+
+def inject_position(loc, entry=None):
+    entry = load_coarse_pos() if entry is None else entry
+    if entry is None:
+        return False
+    source = entry["source"]
+    reliability = 3 if source == "gnss" else 2  # MEDIUM for gnss, LOW for manual
+    pos_source = 0 if source == "gnss" else 6   # GNSS or OTHER
+    payload = (
+        field(0x10, "d", entry["lat"]) +
+        field(0x11, "d", entry["lon"]) +
+        field(0x12, "f", float(entry["radius_m"])) +
+        field(0x13, "B", 68) +
+        field(0x14, "I", reliability) +
+        field(0x1B, "Q", int(entry["timestamp"] * 1000)) +
+        field(0x1C, "I", min(int(entry.get("age_s", 0) * 1000), 0x7FFFFFFF)) +
+        field(0x1D, "I", pos_source)
+    )
+    loc.request(0x39, payload)
+    return True
+
+
+def refresh_xtra(loc, timeout=15, quiet=False):
     import hashlib
     import http.client
     import ssl
-    synced = subprocess.check_output(["/usr/bin/timedatectl", "show", "-p", "NTPSynchronized", "--value"],
-                                     text=True, timeout=5).strip()
-    if synced != "yes":
-        raise RuntimeError("Wait for time synchronization")
-    loc.register(0)
-    loc.request(0x38, field(1, "Q", int(time.time() * 1000)) + field(2, "I", 1000))
     start, hours = struct.unpack("<QH", loc.request(0x37)[16])
     if not start <= time.time() <= start + hours * 3600 - 43200:
         info = loc.request(0xB0, field(1, "I", 0))[2]
@@ -269,7 +378,7 @@ def assist(loc):
             match = re.fullmatch(rb"https://(path[123]\.xtracloud\.net)(/xtra3Mgrbej\.bin)", url)
             if not match:
                 continue
-            conn = http.client.HTTPSConnection(match[1].decode(), timeout=15, context=context)
+            conn = http.client.HTTPSConnection(match[1].decode(), timeout=timeout, context=context)
             try:
                 conn.request("GET", match[2].decode())
                 response = conn.getresponse()
@@ -292,12 +401,74 @@ def assist(loc):
                                    field(16, "I", 0))
             if value(response, 16, "H") != part:
                 raise RuntimeError("XTRA part confirmation mismatch")
-        print(f"XTRA parts={count} sha256={hashlib.sha256(data).hexdigest()}")
+        if not quiet:
+            print(f"XTRA parts={count} sha256={hashlib.sha256(data).hexdigest()}")
         start, hours = struct.unpack("<QH", loc.request(0x37)[16])
     end = start + hours * 3600
     if not start <= time.time() < end:
         raise RuntimeError("XTRA validity check failed")
-    print("Valid until", datetime.datetime.fromtimestamp(end, datetime.timezone.utc).isoformat())
+    if not quiet:
+        print("Valid until", datetime.datetime.fromtimestamp(end, datetime.timezone.utc).isoformat())
+    return end
+
+
+def auto_assist(loc):
+    """Best-effort assistance on session start. Errors must never block GNSS."""
+    try:
+        inject_time(loc, require_sync=False)
+    except (OSError, RuntimeError, TimeoutError, ValueError, subprocess.SubprocessError):
+        pass
+    try:
+        refresh_xtra(loc, timeout=5, quiet=True)
+    except (OSError, RuntimeError, TimeoutError, ValueError, subprocess.SubprocessError):
+        pass
+    try:
+        inject_position(loc)
+    except (OSError, RuntimeError, TimeoutError, ValueError, subprocess.SubprocessError):
+        pass
+
+
+def session(loc, seconds):
+    sid = field(1, "B", SESSION)
+    restore = started = False
+    try:
+        loc.register(3)  # PositionReport + GNSS SV Info, AP generates NMEA.
+        auto_assist(loc)
+        original = loc.lock()
+        if original == ALL:
+            restore = True
+            loc.set_lock(MT)  # Local requests only. Leave network requests locked.
+        elif original not in (1, MT):
+            raise RuntimeError("unexpected GNSS lock, leaving it unchanged")
+        started = True
+        loc.request(0x22, sid + field(16, "I", 1) + field(17, "I", 3) +
+                    field(18, "I", 1) + field(19, "I", 1000), False)
+        return follow(loc, seconds)
+    finally:
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        try:
+            if started:
+                loc.request(0x23, sid, False)
+        finally:
+            if restore:
+                loc.set_lock(ALL)
+
+
+def assist(loc):
+    """Manual, NTP-synchronized time, XTRA, and optional coarse position update."""
+    unc = ntp_uncertainty_ms()
+    if unc is None:
+        raise RuntimeError("Wait for time synchronization")
+    loc.register(0)
+    inject_time(loc, require_sync=True, unc=unc)
+    refresh_xtra(loc, timeout=15, quiet=False)
+    try:
+        entry = load_coarse_pos()
+        if entry is not None and inject_position(loc, entry):
+            print(f"Coarse position injected (radius={int(entry['radius_m'])}m)")
+    except (OSError, RuntimeError, TimeoutError, ValueError):
+        pass
     return 0
 
 
@@ -309,13 +480,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--seconds", type=int, help="1-600 seconds, aggregate diagnostics only")
-    mode.add_argument("--assist", action="store_true", help="update time and XTRA without starting GNSS")
+    mode.add_argument("--assist", action="store_true", help="update time, XTRA and coarse position without starting GNSS")
+    mode.add_argument("--set-coarse-pos", nargs=2, type=float, metavar=("LAT", "LON"),
+                      help="save local coarse position (0600) and inject into GNSS engine")
+    mode.add_argument("--clear-coarse-pos", action="store_true", help="delete local coarse position cache")
     mode.add_argument("--mm", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--radius-m", type=float, default=None,
+                        help="coarse position horizontal uncertainty radius in meters (default 10000)")
     args = parser.parse_args()
+    if args.radius_m is not None and args.set_coarse_pos is None:
+        parser.error("--radius-m can only be used with --set-coarse-pos")
     if args.seconds is not None and not 1 <= args.seconds <= 600:
         parser.error("test duration must be between 1 and 600 seconds")
     if args.mm and (os.geteuid() != 0 or not all(stat.S_ISFIFO(os.fstat(i).st_mode) for i in (0, 1))):
         parser.error("ModemManager mode needs private pipes")
+    if args.clear_coarse_pos:
+        try:
+            COARSE_POS_PATH.unlink()
+        except FileNotFoundError:
+            pass
+        print("Coarse position cleared")
+        return 0
     if b"oneplus,salami" not in Path("/proc/device-tree/compatible").read_bytes().split(b"\0"):
         raise RuntimeError("Expected OnePlus 11")
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -325,6 +510,18 @@ def main():
         guard.bind("\0salami-qmi-loc-v2")
         loc = Loc()
         try:
+            if args.set_coarse_pos is not None:
+                radius_m = 10000.0 if args.radius_m is None else args.radius_m
+                entry = save_coarse_pos(args.set_coarse_pos[0], args.set_coarse_pos[1],
+                                        radius_m=radius_m, source="manual")
+                loc.register(0)
+                try:
+                    inject_time(loc, require_sync=False)
+                except (OSError, RuntimeError, TimeoutError, ValueError, subprocess.SubprocessError):
+                    pass
+                inject_position(loc, entry)
+                print(f"Coarse position saved (radius={int(entry['radius_m'])}m) and injected")
+                return 0
             return assist(loc) if args.assist else session(loc, args.seconds)
         finally:
             loc.sock.close()

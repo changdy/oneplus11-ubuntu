@@ -2,6 +2,8 @@
 
 12 月 15 日主线已收录[定位补丁](../patches/modemmanager-salami-gnss.patch)、[定位助手](../scripts/salami-gnss.py)与回归工具。构建与离线装入根文件系统时均设 `SALAMI_MM_GNSS=1` 选择 `+salami3`，默认仍为仅修复重连的 `+salami1`。[整合版](full-2026-12-15.md)临时启动和内置普通重启后各收到了 14 组成对报文，均未取得有效定位。历史试验保留在[试验分支](archive.md#试验分支与恢复工作树)。
 
+2026 年 12 月 25 日已升级 `scripts/salami-gnss.py` 并部署至 PHB110 `/usr/lib/salami/gnss`（未改分区或重启）：会话启动时按需自动执行精准 NTP 授时（按 `timedatectl timesync-status` 的 `Root distance` 计算 25–500 ms 误差）、自动检查/刷新 XTRA 预测星历（`timeout=5s` 静默回退），并注入本地粗略位置缓存 `/var/lib/salami/gnss-coarse-pos.json`（`0600 root:root`，不入库；首次获得有效定位后自动保留至多两位小数的 5 km 粗略坐标）。同位置无卡 100 秒前后对照下，同时跟踪去重卫星从 **1 颗（仅 `GPS/L1CA`，27.9 dB-Hz）** 跃升至 **5 颗（含 `GPS/L5Q` 39.4 dB-Hz、`QZSS/L5Q` 34.7 dB-Hz、`BDS/B2aQ` 32.6 dB-Hz 与 `BDS/B1I`、`GPS/L1CA`、`QZSS/L1CA`，共 10 条跟踪流、83/98 份报告维持 5 颗）**，引擎时钟不确定度从 `15.0–6000.3 ms` 收敛至 `0.033–60.41 ms`，直接证实双频前端链路（L1/B1 + L5/B2a）均工作正常；室内仍未完成有效定位解算（`fixes=0`），待室外开阔处验收。详见[板级排查与补验](phb110-gnss-board-2026-12-14.md#2026-12-25-补验结果unified-v2)。
+
 2026 年 12 月 14 日，国行 PHB110 的内置 Ubuntu 已安装 **ModemManager 1.25.95-1ubuntu1+salami3**。已验证应用能请求卫星定位，基带能跟踪卫星，停止时能恢复原有引擎锁。**原位最多同时跟踪到 3 颗卫星，尚未得到有效坐标。** 未验收室外首次定位时间、精度、实际地图应用和重启后的表现。
 
 [12:09 原厂配置与原位对照](phb110-gnss-tracking-2026-12-14.md)确认五个星座已启用。90 秒试验中有 81 份卫星报告同时跟踪到 2 颗 GPS L1 C/A 和 1 颗 QZSS L1 C/A，其他轮次还跟踪过 GLONASS G1。北斗和 Galileo 进入搜索，尚未确认跟踪或副频段接收。全功率和只上报最终位置均未改善定位结果，保留原按需参数。
@@ -17,8 +19,12 @@
 ```bash
 mmcli -m any --location-status
 /usr/lib/salami/gnss --assist
+/usr/lib/salami/gnss --set-coarse-pos <LAT> <LON> --radius-m 10000
+/usr/lib/salami/gnss --clear-coarse-pos
 /usr/lib/salami/gnss --seconds 180
 ```
+
+`--set-coarse-pos` 仅将粗略区域坐标以 `0600 root:root` 写入本机 `/var/lib/salami/gnss-coarse-pos.json` 并立即通过 QMI LOC `0x39` 注入基带（不打印坐标、不上传第三方）；`--clear-coarse-pos` 删除本机缓存。后续每次收到有效卫星定位时，助手也会自动将位置四舍五入至两位小数（`radius=5000m`、`source=gnss`）刷新本地缓存，供下次冷启动加速搜星。
 
 独立测试返回 0 表示收到过有效卫星定位，2 表示超时未定位，1 表示执行失败。可在开阔处脱离电脑复验，记录 `fixes`、首次定位秒数 `ttff_s`、最大同时跟踪数 `max_tracking` 和 `peak_cn0`。搜索列表长度、定位进度报告和地图上的网络位置均不能证明卫星定位通过。开发时可用应用接口测试（`scripts/probes/test-salami-gnss-live.py`）分别检查 NMEA、双来源、RAW 和关闭状态。该脚本的 PASS 表示启停和数据传递正常，真实定位需另看 `valid_samples` 与 `also_raw`。
 
