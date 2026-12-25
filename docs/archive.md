@@ -29,9 +29,9 @@
 
 ### Firefox 与 WebGL
 
-12 月 14 日在独立 Phoc 虚拟显示中用 ARM64 Firefox 161.0.1 打开电信页面。[崩溃日志](../build/phb110-portal-20261214/ff-delay.log)有 dmabuf 提示和转储记录。临时同时关闭硬件加速与 WebGL 后[取得截图](voice-2026-12-14.md#电信联网跳转的实机截图)。日常 Firefox 配置未改动。
+12 月 14 日在独立 Phoc 虚拟显示中用 ARM64 Firefox 161.0.1 打开电信页面。[崩溃日志](../build/phb110-portal-20261214/ff-delay.log)有 dmabuf 提示和转储记录（`ff status 4`）。临时同时关闭硬件加速与 WebGL 后[取得截图](voice-2026-12-14.md#电信联网跳转的实机截图)。日常 Firefox 配置未改动。
 
-后续会话在独立绘制程序中观察到 SVE 指令异常，尚未把 Firefox 的故障指令或调用栈与该现象对应。先用固定的离线测试页分别对照虚拟显示和实屏，再逐项切换 WebGL 与渲染后端。不能用虚拟显示的结果推断日常实屏也会崩溃。
+**2026-12-25 已确认根因并修复**：原版 Mesa `26.2.4` 在 `aarch64` 漏调 `getHostCPUFeatures()`，回退 `llvmpipe` 时在无 SVE 的 Cortex-X3 上发射 `ptrue p0.s`（`0x2598e3e0`）触发 `SIGILL`（同时解释此前独立绘制程序的 SVE 异常）。部署回移上游 Mesa 26.2.5 修复的 [`26.2.4-1ubuntu1~26.04.1+salami1`](validation.md#12-月-25-日-firefox-webgl-与-mesa-llvmpipe-sve-非法指令崩溃修复mesa-salami1) 后，Firefox 在 `headless-pixman`（软件）与 `headless-gles2-drm`（Adreno FD740 硬件）下的 WebGL 1/2 与 30 帧 3D 测试全部通过；实屏目视待机主按需复核。
 
 ## 仓库和本机资料
 

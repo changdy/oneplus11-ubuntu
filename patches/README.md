@@ -86,6 +86,7 @@
 | `phosh-keep-window-preview.patch` | Phosh 抽屉窗口预览保留修复（QEMU 通过，待真机回归） |
 | `salami-haptics-playback-state.patch` | `qcom-spmi-haptics` 只读 `playback_state` sysfs 诊断属性 |
 | `ffmpeg-salami-iris-v4l2m2m.patch` | `scripts/build-salami-ffmpeg.sh` | 修复 Ubuntu 26.04 FFmpeg 8.0.1 `v4l2m2m` 编码对齐高度越界段错误、输出裁剪与序列头模式，并注册 `av1_v4l2m2m` 硬解 |
+| `mesa-salami-aarch64-cpu-features.patch` | `scripts/peripherals/build-phb110-mesa.sh` | 回移上游 Mesa 提交 `0e230a5ffcf2`（`65b4a553b3f5`，Mesa 26.2.5），在 `aarch64` 启用 `getHostCPUFeatures()` 查询，修复 SM8550 Cortex-X3（无 SVE）下 `llvmpipe`/`lavapipe` 发射 `ptrue p0.s` 触发 `SIGILL`（含 Firefox WebGL 虚拟显示崩溃） |
 | `phb110-apparmor-20261216.patch` | 工作区历史 AppArmor 对照补丁（当前主构建已直接集成 `config/phosh-apparmor.config` 与 `scripts/stage-phosh-apparmor.sh`） |
 | `display-trials/iris7-inherited-bypass-trial.patch` | Iris7 继承旁路显示试验（已归档） |
 | `display-trials/salami-mdss-hold-after-resume-trial.patch` | MDSS 恢复后保持试验（已归档） |
