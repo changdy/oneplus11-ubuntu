@@ -1,0 +1,3 @@
+# Allow Samba to serve the dedicated Salami shared directory under AppArmor enforce mode.
+/srv/salami/share/ r,
+/srv/salami/share/** rwk,

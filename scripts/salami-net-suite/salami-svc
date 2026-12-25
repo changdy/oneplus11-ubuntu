@@ -1,0 +1,108 @@
+#!/bin/sh
+# Manage Salami LAN sharing, remote desktop, web console, and dynamic Avahi discovery.
+set -eu
+
+avahi_tpl=/usr/share/salami-net-suite/avahi
+avahi_live=/etc/avahi/services
+
+sync_avahi() {
+    svc=$1
+    on=$2
+    [ -d "$avahi_live" ] || mkdir -p "$avahi_live"
+    tpl="$avahi_tpl/salami-$svc.service"
+    dst="$avahi_live/salami-$svc.service"
+    if [ ! -f "$tpl" ]; then
+        return 0
+    fi
+    if [ "$on" = 1 ]; then
+        ln -sf "$tpl" "$dst"
+    else
+        rm -f "$dst"
+    fi
+    if systemctl is-active --quiet avahi-daemon.service 2>/dev/null; then
+        systemctl reload avahi-daemon.service 2>/dev/null || systemctl restart avahi-daemon.service 2>/dev/null || true
+    fi
+}
+
+svc_units() {
+    case "$1" in
+        smb) echo "smbd.service salami-wsdd.service" ;;
+        nfs) echo "nfs-server.service" ;;
+        webdav) echo "salami-webdav.service" ;;
+        vnc) echo "salami-vnc.service" ;;
+        cockpit) echo "cockpit.socket" ;;
+        *) echo "Unknown service: $1 (choose: smb, nfs, webdav, vnc, cockpit)" >&2; exit 2 ;;
+    esac
+}
+
+status_line() {
+    label=$1
+    unit=$2
+    active=$(systemctl is-active "$unit" 2>/dev/null || true)
+    enabled=$(systemctl is-enabled "$unit" 2>/dev/null || true)
+    [ -n "$active" ] || active="inactive"
+    [ -n "$enabled" ] || enabled="disabled"
+    printf '%-12s %-26s active=%-10s enabled=%s\n' "$label" "$unit" "$active" "$enabled"
+}
+
+cmd=${1:-status}
+case "$cmd" in
+    status)
+        host=$(cat /etc/hostname 2>/dev/null || hostname)
+        printf 'Hostname: %s (%s.local)\n' "$host" "$host"
+        printf 'Share:    /srv/salami/share\n'
+        status_line "smb" "smbd.service"
+        status_line "wsdd" "salami-wsdd.service"
+        status_line "nfs" "nfs-server.service"
+        status_line "webdav" "salami-webdav.service"
+        status_line "vnc" "salami-vnc.service"
+        status_line "cockpit" "cockpit.socket"
+        status_line "avahi" "avahi-daemon.service"
+        status_line "net-guard" "salami-net-guard.service"
+        status_line "apparmor" "apparmor.service"
+        if command -v swapon >/dev/null 2>&1; then
+            echo "--- Swap/ZRAM ---"
+            swapon --show=NAME,TYPE,SIZE,USED,PRIO 2>/dev/null || true
+        fi
+        if [ -d "$avahi_live" ]; then
+            echo "--- Active Avahi announcements ---"
+            ls -1 "$avahi_live" 2>/dev/null || true
+        fi
+        ;;
+    enable|start|disable|stop)
+        [ $# -eq 2 ] || { echo "Usage: salami-svc {status|enable|disable|start|stop} {smb|nfs|webdav|vnc|cockpit}" >&2; exit 2; }
+        target=$2
+        units=$(svc_units "$target")
+        case "$cmd" in
+            enable)
+                if [ "$target" = nfs ]; then
+                    # Ensure userspace nfs-ganesha does not conflict on port 2049.
+                    systemctl disable --now nfs-ganesha.service 2>/dev/null || true
+                    exportfs -ra 2>/dev/null || true
+                fi
+                for u in $units; do systemctl enable --now "$u"; done
+                sync_avahi "$target" 1
+                ;;
+            start)
+                if [ "$target" = nfs ]; then
+                    systemctl stop nfs-ganesha.service 2>/dev/null || true
+                    exportfs -ra 2>/dev/null || true
+                fi
+                for u in $units; do systemctl start "$u"; done
+                sync_avahi "$target" 1
+                ;;
+            disable)
+                for u in $units; do systemctl disable --now "$u" 2>/dev/null || true; done
+                sync_avahi "$target" 0
+                ;;
+            stop)
+                for u in $units; do systemctl stop "$u" 2>/dev/null || true; done
+                sync_avahi "$target" 0
+                ;;
+        esac
+        ;;
+    *)
+        echo "Usage: salami-svc {status|enable|disable|start|stop} {smb|nfs|webdav|vnc|cockpit}" >&2
+        exit 2
+        ;;
+esac

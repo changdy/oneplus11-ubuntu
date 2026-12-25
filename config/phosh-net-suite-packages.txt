@@ -1,0 +1,41 @@
+# Unified Salami network, sharing, VNC, discovery, and server suite (install with --no-install-recommends)
+# SMB client/server
+samba
+cifs-utils
+smbclient
+# Native kernel NFSv4 server/client
+nfs-kernel-server
+nfs-common
+# Standalone WebDAV server/client (uses apache2-bin + apache2-utils to avoid enabling port-80 apache2.service)
+apache2-bin
+apache2-utils
+media-types
+davfs2
+gvfs-backends
+# Headless 1080p VNC server + viewer + lightweight X11 desktop (no GNOME/Qt6/dbus-broker)
+tigervnc-standalone-server
+tigervnc-tools
+tigervnc-viewer
+openbox
+tint2
+lxterminal
+pcmanfm
+xauth
+fonts-dejavu-core
+# Zero-conf discovery (.local mDNS + Windows WS-Discovery)
+avahi-daemon
+avahi-utils
+libnss-mdns
+wsdd
+# Security, firewall, tunneling, zram, Cockpit web console
+openssl
+nftables
+apparmor
+apparmor-utils
+wireguard-tools
+cockpit-ws
+cockpit-system
+systemd-zram-generator
+# Encrypted drives & XFS tooling
+cryptsetup-bin
+xfsprogs

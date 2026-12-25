@@ -14,6 +14,9 @@ mirror=https://ports.ubuntu.com/ubuntu-ports
 lists=("$project/config/phosh-packages.txt")
 if [[ ${SALAMI_SERVER:-0} == 1 ]]; then
     lists+=("$project/config/phosh-server-packages.txt")
+    if [[ ${SALAMI_NET_SUITE:-1} == 1 ]]; then
+        lists+=("$project/config/phosh-net-suite-packages.txt")
+    fi
 fi
 packages=$(awk '!/^#/ && NF && !seen[$1]++ {print $1}' "${lists[@]}" | paste -sd, -)
 
@@ -51,6 +54,9 @@ test -x "$root/usr/sbin/rpc.nfsd"
 modprobe -d "$root" -S "$release" --show-depends nfsd >/dev/null
 if [[ ${SALAMI_SERVER:-0} == 1 ]]; then
     bash "$project/scripts/stage-phosh-server.sh" "$work"
+    if [[ ${SALAMI_NET_SUITE:-1} == 1 ]]; then
+        bash "$project/scripts/stage-salami-net-suite.sh" "$root"
+    fi
 fi
 
 # Only apply the local reconnect backport on the matching Ubuntu base.

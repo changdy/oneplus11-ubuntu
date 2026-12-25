@@ -1,0 +1,15 @@
+[Unit]
+Description=Block inbound Salami sharing, discovery, and remote-desktop ports on cellular interfaces
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service
+Before=network-pre.target smbd.service nfs-server.service salami-webdav.service salami-vnc.service cockpit.socket avahi-daemon.service salami-wsdd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/salami/net-guard.nft
+ExecReload=/usr/sbin/nft -f /etc/salami/net-guard.nft
+ExecStop=/usr/sbin/nft delete table inet salami_net_guard
+
+[Install]
+WantedBy=multi-user.target

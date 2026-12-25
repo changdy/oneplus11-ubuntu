@@ -1,0 +1,19 @@
+#!/bin/sh
+# Launch lightweight X11 desktop on headless TigerVNC :1.
+set -eu
+export DISPLAY=:1
+export HOME="${HOME:-/home/salami}"
+export XDG_SESSION_TYPE=x11
+export LANG="${LANG:-C.UTF-8}"
+# Avoid pulling GNOME/Wayland settings into the virtual X11 desktop.
+unset WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
+if command -v dbus-run-session >/dev/null 2>&1; then
+    if command -v tint2 >/dev/null 2>&1; then
+        exec dbus-run-session sh -c 'tint2 & exec openbox-session'
+    fi
+    exec dbus-run-session openbox-session
+fi
+if command -v tint2 >/dev/null 2>&1; then
+    tint2 &
+fi
+exec openbox-session

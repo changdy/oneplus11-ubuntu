@@ -1,0 +1,22 @@
+[Unit]
+Description=Salami headless 1080p virtual desktop (TigerVNC on :5901)
+After=network-online.target salami-node-identity.service salami-net-guard.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=salami
+Group=salami
+Environment=HOME=/home/salami
+Environment=DISPLAY=:1
+Environment=XDG_RUNTIME_DIR=/run/salami-vnc
+RuntimeDirectory=salami-vnc
+RuntimeDirectoryMode=0700
+ExecStart=/usr/local/lib/salami-net-suite/vnc-start.sh
+SuccessExitStatus=0 15 143
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

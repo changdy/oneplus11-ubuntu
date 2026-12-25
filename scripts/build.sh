@@ -434,6 +434,9 @@ if [[ $profile == phosh ]]; then
     if [[ $SALAMI_SERVER == 1 ]]; then
         variant=$variant-server
         fragments+=("$project/config/phosh-server.config")
+        if [[ ${SALAMI_NET_SUITE:-1} == 1 ]]; then
+            fragments+=("$project/config/phosh-unified-extras.config")
+        fi
     fi
     KCONFIG_CONFIG="$stage/kernel/kernel.config" \
         "$work/kernel/scripts/kconfig/merge_config.sh" -m -O "$stage/kernel" \
@@ -778,6 +781,10 @@ write_sources() {
             for file in "${fragments[@]}" "$project/config/phosh-server-packages.txt"; do
                 source_digest "${file##*/}" "$file"
             done
+            if [[ ${SALAMI_NET_SUITE:-1} == 1 ]]; then
+                source_digest phosh-net-suite-packages.txt "$project/config/phosh-net-suite-packages.txt"
+                source_digest stage-salami-net-suite.sh "$project/scripts/stage-salami-net-suite.sh"
+            fi
         fi
     fi
     if [[ $keep_usb_awake == 1 ]]; then

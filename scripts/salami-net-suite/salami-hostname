@@ -1,0 +1,47 @@
+#!/bin/sh
+# Show or persistently rename the device hostname, updating mDNS, wsdd, and WebDAV TLS SAN.
+set -eu
+
+id_file=/etc/salami/hostname
+cert_dir=/etc/salami/webdav
+
+if [ $# -eq 0 ]; then
+    cat /etc/hostname 2>/dev/null || hostname
+    exit 0
+fi
+
+[ "$(id -u)" -eq 0 ] || { echo "Run as root." >&2; exit 1; }
+new=$1
+if ! printf '%s' "$new" | grep -Eq '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'; then
+    echo "Invalid hostname: use lowercase letters, digits, and hyphens (RFC 1123 label)." >&2
+    exit 2
+fi
+
+mkdir -p /etc/salami "$cert_dir"
+printf '%s\n' "$new" > "$id_file"
+chmod 0644 "$id_file"
+/usr/local/lib/salami-net-suite/salami-node-identity.sh
+
+# Regenerate self-signed WebDAV TLS certificate with updated hostname SAN.
+tmp_key=$(mktemp "$cert_dir/.key.XXXXXX")
+tmp_crt=$(mktemp "$cert_dir/.cert.XXXXXX")
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+    -subj "/CN=${new}.local" \
+    -addext "subjectAltName=DNS:${new}.local,DNS:${new},DNS:localhost,IP:127.0.0.1" \
+    -keyout "$tmp_key" -out "$tmp_crt" >/dev/null 2>&1
+chown root:salami "$tmp_key" "$tmp_crt"
+chmod 0640 "$tmp_key"
+chmod 0644 "$tmp_crt"
+mv -f "$tmp_key" "$cert_dir/key.pem"
+mv -f "$tmp_crt" "$cert_dir/cert.pem"
+
+if systemctl is-active --quiet avahi-daemon.service 2>/dev/null; then
+    systemctl restart avahi-daemon.service 2>/dev/null || true
+fi
+if systemctl is-active --quiet salami-wsdd.service 2>/dev/null; then
+    systemctl restart salami-wsdd.service 2>/dev/null || true
+fi
+if systemctl is-active --quiet salami-webdav.service 2>/dev/null; then
+    systemctl reload salami-webdav.service 2>/dev/null || systemctl restart salami-webdav.service 2>/dev/null || true
+fi
+echo "Hostname updated to $new (${new}.local)"

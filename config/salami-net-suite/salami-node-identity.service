@@ -1,0 +1,13 @@
+[Unit]
+Description=Assign deterministic per-device node hostname (node-xxxx) on first boot
+DefaultDependencies=no
+After=local-fs.target systemd-machine-id-commit.service
+Before=network-pre.target avahi-daemon.service smbd.service salami-wsdd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/salami-net-suite/salami-node-identity.sh
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+<?xml version="1.0" standalone='no'?><!--*-nxml-*-->
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name replace-wildcards="yes">%h WebDAV</name>
+  <service>
+    <type>_webdav._tcp</type>
+    <port>8085</port>
+    <txt-record>path=/</txt-record>
+  </service>
+  <service>
+    <type>_webdavs._tcp</type>
+    <port>8443</port>
+    <txt-record>path=/</txt-record>
+  </service>
+</service-group>

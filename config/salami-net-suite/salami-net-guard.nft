@@ -1,0 +1,12 @@
+# Dedicated nftables table blocking inbound sharing/discovery/remote-desktop traffic on cellular interfaces.
+# Never flushes other tables, preserving Docker NAT/iptables rules intact.
+table inet salami_net_guard
+delete table inet salami_net_guard
+
+table inet salami_net_guard {
+    chain cellular_input {
+        type filter hook input priority 0; policy accept;
+        iifname { "wwan*", "rmnet*" } tcp dport { 111, 445, 2049, 3702, 5353, 5357, 5900-5909, 8085, 8443, 9090 } drop
+        iifname { "wwan*", "rmnet*" } udp dport { 111, 445, 2049, 3702, 5353, 5357, 5900-5909, 8085, 8443, 9090 } drop
+    }
+}

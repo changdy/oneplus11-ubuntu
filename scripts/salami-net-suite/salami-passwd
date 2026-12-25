@@ -1,0 +1,63 @@
+#!/bin/sh
+# Atomically rotate the unified password across SMB, WebDAV, and VNC for user salami.
+# Never prints passwords to stdout, stderr, or logs.
+set -eu
+
+[ "$(id -u)" -eq 0 ] || { echo "Run as root." >&2; exit 1; }
+user=salami
+secrets=/etc/salami/secrets
+mkdir -p "$secrets"
+chmod 0750 "$secrets"
+chown root:"$user" "$secrets"
+
+pw=""
+if [ "${1:-}" = "--stdin" ]; then
+    IFS= read -r pw
+elif [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+    echo "Usage: salami-passwd [--stdin]" >&2
+    exit 0
+else
+    stty -echo 2>/dev/null || true
+    printf 'New unified password (SMB / WebDAV / VNC): ' >&2
+    IFS= read -r pw
+    printf '\nConfirm password: ' >&2
+    IFS= read -r pw2
+    printf '\n' >&2
+    stty echo 2>/dev/null || true
+    if [ "$pw" != "$pw2" ]; then
+        echo "Passwords do not match." >&2
+        exit 1
+    fi
+fi
+
+if [ "${#pw}" -lt 8 ]; then
+    echo "Password must be at least 8 characters." >&2
+    exit 1
+fi
+
+# 1. Samba password for salami
+printf '%s\n%s\n' "$pw" "$pw" | smbpasswd -s -a "$user" >/dev/null
+
+# 2. WebDAV htpasswd (bcrypt)
+tmp_dav=$(mktemp "$secrets/.webdav.XXXXXX")
+printf '%s\n' "$pw" | htpasswd -i -B -c "$tmp_dav" "$user" >/dev/null 2>&1
+chown root:"$user" "$tmp_dav"
+chmod 0640 "$tmp_dav"
+mv -f "$tmp_dav" "$secrets/webdav.htpasswd"
+
+# 3. VNC password (classic VncAuth uses first 8 chars)
+tmp_vnc=$(mktemp "$secrets/.vnc.XXXXXX")
+if command -v vncpasswd >/dev/null 2>&1; then
+    printf '%s\n' "$pw" | vncpasswd -f > "$tmp_vnc"
+elif command -v tigervncpasswd >/dev/null 2>&1; then
+    printf '%s\n' "$pw" | tigervncpasswd -f > "$tmp_vnc"
+else
+    rm -f "$tmp_vnc"
+    echo "Missing vncpasswd / tigervncpasswd" >&2
+    exit 1
+fi
+chown root:"$user" "$tmp_vnc"
+chmod 0640 "$tmp_vnc"
+mv -f "$tmp_vnc" "$secrets/vnc.passwd"
+
+echo "Updated unified password for SMB, WebDAV, and VNC."

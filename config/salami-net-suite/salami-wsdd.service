@@ -1,0 +1,14 @@
+[Unit]
+Description=Salami WS-Discovery daemon for Windows Network Neighborhood (follows SMB)
+After=network-online.target salami-node-identity.service salami-net-guard.service smbd.service
+BindsTo=smbd.service
+PartOf=smbd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/salami-net-suite/salami-wsdd.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
