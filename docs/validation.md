@@ -1,5 +1,16 @@
 # 验证记录
 
+## 12 月 25 日 20 个定制软件包锁定与源码留存核查
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64、`unified-wdt-20261225`（未改启动分区、未重启）。
+
+- **锁定生效**：对机内全部 20 个改造自 Ubuntu 同名软件的 `+salami` 包执行 `apt-mark hold`，清单留档于 [`config/salami-held-packages.txt`](../config/salami-held-packages.txt)：Mesa 7 包（`libegl-mesa0`、`libgbm-dev`、`libgbm1`、`libgl1-mesa-dri`、`libglx-mesa0`、`mesa-libgallium`、`mesa-vulkan-drivers`）、FFmpeg 4 包（`libavcodec62`、`libavdevice62`、`libavfilter11`、`libavformat62`）、libcamera 3 包（`libcamera0.7`、`libcamera-ipa`、`gstreamer1.0-libcamera`）、Phosh/Phoc 3 包（`phosh`、`phosh-common`、`phoc`）、`modemmanager`、`rmtfs`、`iio-sensor-proxy`。另 7 个项目专属包（2 个 `linux-image-7.3.5-salami-*` 与 5 个 `salami-*`）无官方同名冲突。
+- **更新模拟与依赖核验**：`apt-mark showhold` 返回 20 项，`dpkg --audit` 为空，`apt-get check` 通过；`LC_ALL=C apt-get -s dist-upgrade` 显示 `87 upgraded, 0 newly installed, 0 to remove and 0 not upgraded`，模拟计划中未触碰任何定制包。
+- **源码与补丁留存核查**：
+  - **全部 20/20 同名包 + 7/7 专属包均已完整入库**：
+    - 既有补丁与构建脚本：Mesa（`patches/mesa-salami-aarch64-cpu-features.patch` + `scripts/peripherals/build-phb110-mesa.sh`）、FFmpeg（`patches/ffmpeg-salami-iris-v4l2m2m.patch` + `scripts/build-salami-ffmpeg.sh`）、libcamera（`patches/libcamera/0001..0004-*.patch` + `scripts/peripherals/build-phb110-libcamera.sh`）、Phosh/Phoc（`patches/phosh-keep-window-preview.patch`、`patches/phoc-thumbnail-render-node.patch` + `scripts/build-phosh-preview-packages.sh`）、ModemManager（`patches/modemmanager-netlink-lifetime.patch`、`patches/modemmanager-salami-gnss.patch` + `scripts/build-salami-modemmanager-reconnect.sh`）、iio-sensor-proxy（`patches/salami-ssc-proxy-startup.patch` + `scripts/peripherals/build-salami-ssc-proxy.sh` / `scripts/package-salami-ssc-proxy.sh`）以及内核与 5 个 `salami-*` 专属包构建脚本。
+    - 补齐 `rmtfs 1.1.1-2+salami1` 自动打包脚本 [`scripts/build-salami-rmtfs.sh`](../scripts/build-salami-rmtfs.sh) 与配套配置 [`config/rmtfs-salami-storage.conf`](../config/rmtfs-salami-storage.conf)，明确标注其 OnePlus OEM NV 路径映射**来自开源社区上游项目 [`linux-msm/rmtfs`](https://github.com/linux-msm/rmtfs)**（提交 `291e16dbd1f1c2cfc660ea7f77767571185e1a3a`）。
+
 ## 12 月 25 日两层看门狗推进与 Immich 死机加固
 
 针对 `Immich Deployment and GPU Optimization` 验收期间的 PHB110 整机卡死与强制重启（`14:44:21–14:44:25`，事后复盘为：此前 `14:22–14:33` 调试双会话 `v4l2m2m`+Vulkan 遗留 `qcom-iris` `skip power collapse` 及 `Runtime PM usage count underflow!`，随后 Immich 在视频硬件转码刚结束同时并发向无锁 NPU ML 服务下发 `smartSearch` + `ocr`，导致底层硬卡死、`system.journal`/`user-1000.journal` 截断、重启后 `boot_0` 报告 `EXT4-fs (sda14): 7 orphan inodes deleted`）。

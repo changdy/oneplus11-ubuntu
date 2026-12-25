@@ -1,0 +1,36 @@
+# PHB110 customized Ubuntu-named (+salami) packages held via `apt-mark hold`
+# so routine `apt upgrade` / `dist-upgrade` will not overwrite local fixes.
+# Restore on a freshly flashed rootfs with:
+#   grep -vE '^\s*(#|$)' config/salami-held-packages.txt | xargs sudo apt-mark hold
+
+# Mesa (aarch64 CPU feature query fix for llvmpipe SVE SIGILL / Firefox WebGL)
+libegl-mesa0
+libgbm-dev
+libgbm1
+libgl1-mesa-dri
+libglx-mesa0
+mesa-libgallium
+mesa-vulkan-drivers
+
+# FFmpeg (Qualcomm Iris V4L2M2M hardware decode/encode)
+libavcodec62
+libavdevice62
+libavfilter11
+libavformat62
+
+# libcamera (four-camera calibration, EEPROM AWB/LSC, AF, GPU SoftISP)
+gstreamer1.0-libcamera
+libcamera-ipa
+libcamera0.7
+
+# Phosh / Phoc (window thumbnail preview fix)
+phoc
+phosh
+phosh-common
+
+# ModemManager & rmtfs (cellular reconnect, GNSS, OnePlus OEM NV paths)
+modemmanager
+rmtfs
+
+# iio-sensor-proxy (SSC startup fix for auto-brightness and auto-rotation)
+iio-sensor-proxy

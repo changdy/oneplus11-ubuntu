@@ -14,7 +14,7 @@
 | 存储单点、无健康指标 | 单颗 UFS，未找到 `life_time_estimation_*`/`pre_eol_info`，无 `smartctl`；无 RAID，业务数据无异机备份 |
 | 无硬件虚拟化 | `/dev/kvm` 缺失，`HYP mode not available` |
 | 监控/网络特性缺口 | `CONFIG_PSI` 未开；`HTB`、`CAKE`、`IPVLAN`、`VXLAN`、`BONDING` 未开；`MODULE_SIG`、`IMA` 未开 |
-| 更新链 | 20 个 `+salami` 自定义包（内核、Phosh/Phoc、libcamera、FFmpeg、ModemManager 等），`/etc/apt/preferences.d/` 仅 `salami-mozilla`，无防覆盖钉选；`unattended-upgrades` 未安装；`apt list --upgradable` 88 行；换内核仍需 Fastboot 写 `boot_a`，无启动菜单式自动回退 |
+| 更新链 | 27 个 `+salami` 定制包（含 20 个 Ubuntu 同名包与 7 个项目专属包）；**2026-12-25 23:11 已对全部 20 个同名包执行 `apt-mark hold` 锁定**（清单见 [`config/salami-held-packages.txt`](../config/salami-held-packages.txt)），`apt-get -s dist-upgrade` 确认其余 87 个普通包可正常升级且零定制包被覆盖；`unattended-upgrades` 未安装；换内核仍需 Fastboot 写 `boot_a`，无启动菜单式自动回退 |
 | 暴露面 | `PasswordAuthentication yes`；NFS 默认关但 `rpcbind` 在 `0.0.0.0:111` 监听；`salami_net_guard` 只挡蜂窝口 |
 | 蜂窝备用出口 | ModemManager `state: failed`，`failed reason: sim-missing`（待确认卡是否在位） |
 | 小问题 | avahi 找不到 `/services/salami-{ssh,smb,vnc}.service`（路径拼接错误，服务发现条目未发布）；`arm-smmu 3da0000` 探测 `-110`；`remoteproc2` 固件 `-2` |

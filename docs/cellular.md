@@ -37,7 +37,7 @@
 
 ## 用户空间服务
 
-使用 Ubuntu 签名软件源的 `modemmanager`、`libqmi-utils`、`qrtr-tools`、`tqftpserv` 和 `mobile-broadband-provider-info`。实测 rmtfs 包为本地构建的 `1.1.1-2+salami1`，源提交 `291e16dbd1f1c2cfc660ea7f77767571185e1a3a`，包含对 OnePlus OEM NV 文件名的支持，包与校验记录保存在 `build/rmtfs-companion-20261203T145900Z/`。[rmtfs 上游映射](https://github.com/linux-msm/rmtfs/commit/291e16dbd1f1c2cfc660ea7f77767571185e1a3a)
+使用 Ubuntu 签名软件源的 `modemmanager`、`libqmi-utils`、`qrtr-tools`、`tqftpserv` 和 `mobile-broadband-provider-info`。实测 rmtfs 包为本地构建的 `1.1.1-2+salami1`，其 OnePlus OEM NV 文件名支持**直接来自开源社区上游项目** [`linux-msm/rmtfs`](https://github.com/linux-msm/rmtfs)（提交 `291e16dbd1f1c2cfc660ea7f77767571185e1a3a`，[rmtfs 上游映射](https://github.com/linux-msm/rmtfs/commit/291e16dbd1f1c2cfc660ea7f77767571185e1a3a)）；自动打包脚本与配套 systemd 覆盖配置已入库为 [`scripts/build-salami-rmtfs.sh`](../scripts/build-salami-rmtfs.sh) 与 [`config/rmtfs-salami-storage.conf`](../config/rmtfs-salami-storage.conf)，历史实测校验记录保存在 `build/rmtfs-companion-20261203T145900Z/`。
 
 完成固件和 NV 核对后，将仓库的运行脚本和覆盖配置装到 Ubuntu。先安装配置，再允许 rmtfs 和 ModemManager 启动，以便 rmtfs 使用 tmpfs 工作副本。
 
