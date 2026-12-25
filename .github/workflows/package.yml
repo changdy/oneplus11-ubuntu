@@ -1,0 +1,528 @@
+name: Package & Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Build target profile
+        type: choice
+        default: phosh-server
+        options:
+          - phosh-server
+          - phosh
+          - probe
+          - suites
+          - all
+      enable_camera:
+        description: Enable main camera IMX890 (SALAMI_CAMERA=1)
+        type: boolean
+        default: false
+      enable_nfc:
+        description: Enable NXP SN110T NFC (SALAMI_NFC=1)
+        type: boolean
+        default: false
+      include_rootfs:
+        description: Include generic rootfs.tar.xz (initial password "salami", SSH disabled)
+        type: boolean
+        default: true
+      run_qemu_verify:
+        description: Run ARM64 QEMU rootfs regression (verify-phosh.sh)
+        type: boolean
+        default: true
+      create_release:
+        description: Create a GitHub Draft Release with packaged assets
+        type: boolean
+        default: false
+      release_tag:
+        description: Optional custom release tag / version label
+        type: string
+        default: ""
+  push:
+    tags:
+      - "v*"
+      - "phb110-release-*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: package-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Plan Package Matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      version_label: ${{ steps.plan.outputs.version_label }}
+      is_tag: ${{ steps.plan.outputs.is_tag }}
+      create_release: ${{ steps.plan.outputs.create_release }}
+      do_suites: ${{ steps.plan.outputs.do_suites }}
+      do_probe: ${{ steps.plan.outputs.do_probe }}
+      do_phosh: ${{ steps.plan.outputs.do_phosh }}
+      phosh_matrix: ${{ steps.plan.outputs.phosh_matrix }}
+      enable_camera: ${{ steps.plan.outputs.enable_camera }}
+      enable_nfc: ${{ steps.plan.outputs.enable_nfc }}
+      include_rootfs: ${{ steps.plan.outputs.include_rootfs }}
+      run_qemu_verify: ${{ steps.plan.outputs.run_qemu_verify }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute build plan
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          INPUT_PROFILE: ${{ inputs.profile || 'all' }}
+          INPUT_CAMERA: ${{ inputs.enable_camera || false }}
+          INPUT_NFC: ${{ inputs.enable_nfc || false }}
+          INPUT_ROOTFS: ${{ inputs.include_rootfs }}
+          INPUT_QEMU: ${{ inputs.run_qemu_verify }}
+          INPUT_RELEASE: ${{ inputs.create_release || false }}
+          INPUT_TAG: ${{ inputs.release_tag || '' }}
+        run: |
+          short_sha=$(git rev-parse --short=12 HEAD)
+          today=$(date -u +%Y%m%d)
+          if [[ "$EVENT_NAME" == "push" && "$REF_TYPE" == "tag" ]]; then
+            is_tag=true
+            version_label="$REF_NAME"
+            profile=all
+            create_release=true
+            enable_camera=false
+            enable_nfc=false
+            include_rootfs=true
+            run_qemu_verify=true
+          else
+            is_tag=false
+            if [[ -n "$INPUT_TAG" ]]; then
+              version_label=$(printf '%s' "$INPUT_TAG" | tr -c 'A-Za-z0-9._+-' '-')
+              version_label=${version_label#-}
+              version_label=${version_label%-}
+            else
+              version_label="pkg-${today}-${short_sha}"
+            fi
+            profile="$INPUT_PROFILE"
+            create_release="$INPUT_RELEASE"
+            enable_camera="$INPUT_CAMERA"
+            enable_nfc="$INPUT_NFC"
+            include_rootfs="${INPUT_ROOTFS:-true}"
+            run_qemu_verify="${INPUT_QEMU:-true}"
+          fi
+
+          do_suites=false
+          do_probe=false
+          do_phosh=false
+          phosh_matrix='[]'
+
+          case "$profile" in
+            suites)
+              do_suites=true
+              ;;
+            probe)
+              do_probe=true
+              ;;
+            phosh)
+              do_phosh=true
+              phosh_matrix='["phosh"]'
+              ;;
+            phosh-server)
+              do_phosh=true
+              phosh_matrix='["phosh-server"]'
+              ;;
+            all)
+              do_suites=true
+              do_probe=true
+              do_phosh=true
+              phosh_matrix='["phosh","phosh-server"]'
+              ;;
+            *)
+              echo "Unsupported profile: $profile" >&2
+              exit 2
+              ;;
+          esac
+
+          {
+            echo "version_label=$version_label"
+            echo "is_tag=$is_tag"
+            echo "create_release=$create_release"
+            echo "do_suites=$do_suites"
+            echo "do_probe=$do_probe"
+            echo "do_phosh=$do_phosh"
+            echo "phosh_matrix=$phosh_matrix"
+            echo "enable_camera=$enable_camera"
+            echo "enable_nfc=$enable_nfc"
+            echo "include_rootfs=$include_rootfs"
+            echo "run_qemu_verify=$run_qemu_verify"
+          } >> "$GITHUB_OUTPUT"
+          echo "Plan: version=$version_label profile=$profile suites=$do_suites probe=$do_probe phosh=$phosh_matrix release=$create_release (tag=$is_tag)"
+
+  package-suites:
+    name: Package User-Space Suites
+    runs-on: ubuntu-24.04
+    needs: plan
+    if: needs.plan.outputs.do_suites == 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Package suites archive
+        run: |
+          bash scripts/ci/package-suites.sh dist/suites "${{ needs.plan.outputs.version_label }}"
+          mv dist/suites/SHA256SUMS "dist/suites/salami-suites-${{ needs.plan.outputs.version_label }}.sha256"
+          ls -lh dist/suites
+
+      - name: Upload suites artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-suites
+          path: dist/suites
+          retention-days: 30
+          if-no-files-found: error
+
+  package-ramprobe:
+    name: Package RAM Probe (ARM64)
+    runs-on: ubuntu-24.04-arm
+    needs: plan
+    if: needs.plan.outputs.do_probe == 'true'
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Initialize required submodule
+        run: git submodule update --init references/oneplus11-mainline-linux
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev pahole \
+            pkg-config patch python3 openssl dpkg-dev busybox-static cpio kmod
+
+      - name: Compute source cache key
+        id: pins
+        run: |
+          key=$(grep -E '^(kernel_commit|mkbootimg_commit|avb_commit)=' scripts/build.sh | sha256sum | cut -d' ' -f1)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore upstream source cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/salami-source-cache
+          key: salami-src-probe-${{ steps.pins.outputs.key }}
+
+      - name: Prepare bare upstream source cache
+        run: bash scripts/ci/prepare-source-cache.sh /tmp/salami-source-cache
+
+      - name: Build & bundle RAM probe
+        env:
+          SALAMI_SOURCE_CACHE: /tmp/salami-source-cache
+          VERSION: ${{ needs.plan.outputs.version_label }}
+        run: |
+          bash scripts/build.sh probe /tmp/salami-ramprobe
+          (cd /tmp/salami-ramprobe/artifacts && sha256sum --strict -c SHA256SUMS)
+          mkdir -p dist/ramprobe
+          cp /tmp/salami-ramprobe/artifacts/boot-ramprobe.img "dist/ramprobe/boot-ramprobe-${VERSION}.img"
+          tar -czf "dist/ramprobe/salami-ramprobe-${VERSION}.tar.gz" -C /tmp/salami-ramprobe/artifacts .
+          (
+            cd dist/ramprobe
+            sha256sum -- "boot-ramprobe-${VERSION}.img" "salami-ramprobe-${VERSION}.tar.gz" > "salami-ramprobe-${VERSION}.sha256"
+            sha256sum --strict -c "salami-ramprobe-${VERSION}.sha256"
+          )
+          ls -lh dist/ramprobe
+
+      - name: Upload RAM probe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-ramprobe
+          path: dist/ramprobe
+          retention-days: 30
+          if-no-files-found: error
+
+  package-phosh:
+    name: Package ${{ matrix.variant }} (ARM64)
+    runs-on: ubuntu-24.04-arm
+    needs: plan
+    if: needs.plan.outputs.do_phosh == 'true'
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.plan.outputs.phosh_matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Free runner disk space
+        run: bash scripts/ci/free-runner-space.sh 32
+
+      - name: Initialize required submodule
+        run: git submodule update --init references/oneplus11-mainline-linux
+
+      - name: Install build & QEMU dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev pahole \
+            pkg-config patch python3 openssl dpkg-dev ubuntu-keyring ca-certificates \
+            busybox-static alsa-utils alsa-topology-conf m4 mmdebstrap xz-utils zstd \
+            cpio kmod e2fsprogs fdisk qemu-system-arm udev
+
+      - name: Compute cache keys
+        id: keys
+        run: |
+          src_key=$(grep -E '^(kernel_commit|mkbootimg_commit|avb_commit|audio_commit)=' scripts/build.sh | sha256sum | cut -d' ' -f1)
+          preview_key=$(sha256sum \
+            patches/phosh-keep-window-preview.patch \
+            patches/phoc-thumbnail-render-node.patch \
+            scripts/build-phosh-preview-packages.sh | sha256sum | cut -d' ' -f1)
+          echo "src_key=$src_key" >> "$GITHUB_OUTPUT"
+          echo "preview_key=$preview_key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore upstream source cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/salami-source-cache
+          key: salami-src-phosh-${{ steps.keys.outputs.src_key }}
+
+      - name: Prepare bare upstream source cache
+        run: bash scripts/ci/prepare-source-cache.sh /tmp/salami-source-cache --with-audio
+
+      - name: Restore Phosh preview .deb cache
+        id: preview-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/salami-phosh-preview-cache
+          key: salami-phosh-preview-0.54.0-1-${{ steps.keys.outputs.preview_key }}
+
+      - name: Restore LocalSend ARM64 .deb cache
+        id: localsend-cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/salami-localsend-cache
+          key: salami-localsend-1.19.0-arm64
+
+      - name: Fetch & verify LocalSend ARM64 .deb if uncached
+        if: steps.localsend-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/salami-localsend-cache
+          curl -fsSL --retry 3 -o /tmp/salami-localsend-cache/localsend-arm64.deb \
+            https://github.com/localsend/localsend/releases/download/v1.19.0/LocalSend-1.19.0-linux-arm-64.deb
+          echo "8a54f1dc0f70ef4d9fa3037a29e8713d5580c461675fae9a5ba59b39010513c3  /tmp/salami-localsend-cache/localsend-arm64.deb" | sha256sum --check --strict
+
+      - name: Build ${{ matrix.variant }} image
+        env:
+          VARIANT: ${{ matrix.variant }}
+          ENABLE_CAMERA: ${{ needs.plan.outputs.enable_camera }}
+          ENABLE_NFC: ${{ needs.plan.outputs.enable_nfc }}
+          INCLUDE_ROOTFS: ${{ needs.plan.outputs.include_rootfs }}
+          PREVIEW_HIT: ${{ steps.preview-cache.outputs.cache-hit }}
+          SALAMI_MIN_FREE_GIB: "20"
+        run: |
+          pw_file=$(mktemp)
+          chmod 600 "$pw_file"
+          trap 'rm -f -- "$pw_file"' EXIT
+          if [[ "$INCLUDE_ROOTFS" == "true" ]]; then
+            # Generic public image password; SSH is disabled by default.
+            printf '%s' 'salami' | openssl passwd -6 -stdin > "$pw_file"
+          else
+            # Ephemeral random password; rootfs.tar.xz is NOT uploaded.
+            openssl rand -base64 32 | openssl passwd -6 -stdin > "$pw_file"
+          fi
+
+          salami_server=0
+          [[ "$VARIANT" == "phosh-server" ]] && salami_server=1
+          salami_camera=0
+          [[ "$ENABLE_CAMERA" == "true" ]] && salami_camera=1
+          salami_nfc=0
+          [[ "$ENABLE_NFC" == "true" ]] && salami_nfc=1
+
+          build_dir="/tmp/salami-build-${VARIANT}"
+          sudo rm -rf "$build_dir"
+
+          env_args=(
+            "SALAMI_PASSWORD_HASH_FILE=$pw_file"
+            "SALAMI_SOURCE_CACHE=/tmp/salami-source-cache"
+            "SALAMI_SERVER=$salami_server"
+            "SALAMI_NET_SUITE=1"
+            "SALAMI_CAMERA=$salami_camera"
+            "SALAMI_NFC=$salami_nfc"
+            "SALAMI_LOCALSEND_DEB=/tmp/salami-localsend-cache/localsend-arm64.deb"
+            "SALAMI_MIN_FREE_GIB=$SALAMI_MIN_FREE_GIB"
+            "JOBS=$(nproc)"
+          )
+          if [[ "$PREVIEW_HIT" == "true" && -s /tmp/salami-phosh-preview-cache/SHA256SUMS ]]; then
+            echo "Using cached Phosh/Phoc preview packages"
+            env_args+=("SALAMI_PHOSH_PREVIEW_DIR=/tmp/salami-phosh-preview-cache")
+          fi
+
+          sudo env "${env_args[@]}" bash scripts/build.sh phosh "$build_dir"
+          sudo bash -c 'cd "$1/artifacts" && sha256sum --strict -c SHA256SUMS' bash "$build_dir"
+
+          if [[ "$PREVIEW_HIT" != "true" && -s "$build_dir/work/phosh-preview-packages/SHA256SUMS" ]]; then
+            mkdir -p /tmp/salami-phosh-preview-cache
+            sudo cp -a "$build_dir/work/phosh-preview-packages/." /tmp/salami-phosh-preview-cache/
+            sudo chown -R "$(id -u):$(id -g)" /tmp/salami-phosh-preview-cache
+          fi
+
+      - name: Run ARM64 QEMU verification
+        if: needs.plan.outputs.run_qemu_verify == 'true'
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          build_dir="/tmp/salami-build-${VARIANT}"
+          qa_dir="/tmp/salami-qa-${VARIANT}"
+          rm -rf "$qa_dir"
+          mkdir -p "$qa_dir"
+          sudo bash scripts/verify-phosh.sh "$build_dir" "$qa_dir"
+          sudo chown -R "$(id -u):$(id -g)" "$qa_dir"
+
+      - name: Bundle deliverables
+        env:
+          VARIANT: ${{ matrix.variant }}
+          VERSION: ${{ needs.plan.outputs.version_label }}
+          INCLUDE_ROOTFS: ${{ needs.plan.outputs.include_rootfs }}
+          RUN_QEMU: ${{ needs.plan.outputs.run_qemu_verify }}
+        run: |
+          build_dir="/tmp/salami-build-${VARIANT}"
+          qa_dir="/tmp/salami-qa-${VARIANT}"
+          commit=$(git rev-parse HEAD)
+          out="dist/${VARIANT}"
+          rm -rf "$out"
+          mkdir -p "$out"
+
+          stage="/tmp/salami-bundle-${VARIANT}"
+          sudo rm -rf "$stage"
+          sudo mkdir -p "$stage"
+          sudo cp "$build_dir/artifacts/boot-phosh-usb.img" "$stage/"
+          sudo cp "$build_dir"/artifacts/linux-image-*.deb "$stage/"
+          for optional in \
+            "$build_dir"/artifacts/phosh_*.deb \
+            "$build_dir"/artifacts/phosh-common_*.deb \
+            "$build_dir"/artifacts/phoc_*.deb \
+            "$build_dir"/artifacts/salami-charge-limit_arm64.deb \
+            "$build_dir"/artifacts/kernel.config \
+            "$build_dir"/artifacts/packages.tsv \
+            "$build_dir"/artifacts/server-packages.tsv \
+            "$build_dir"/artifacts/SOURCES.txt \
+            "$build_dir"/artifacts/build-id.txt \
+            "$build_dir"/artifacts/SHA256SUMS \
+            "$build_dir"/artifacts/apparmor-packages.tsv \
+            "$build_dir"/artifacts/apparmor-files.sha256; do
+            if sudo test -f "$optional"; then
+              sudo cp "$optional" "$stage/"
+            fi
+          done
+
+          cat <<EOF | sudo tee "$stage/FIRST-BOOT-README.txt" >/dev/null
+          OnePlus 11 (PHB110 / Salami) Ubuntu 26.04 LTS (${VARIANT})
+          ==========================================================
+          Version : ${VERSION}
+          Commit  : ${commit}
+
+          Public CI Build Notes:
+            - This build does NOT include proprietary ColorOS / ADSP / modem /
+              camera ODM firmware. Prepare matching device firmware locally
+              when building full OTG USB host or cellular/voice images.
+            - Default boot image only accepts an external USB ext4 partition
+              labeled GPT name "salami_phosh_usb" (internal UFS partitions
+              are ignored and kept read-only).
+            - If rootfs.tar.xz is included, the default login account is:
+                username: salami
+                password: salami   (CHANGE IMMEDIATELY on first login!)
+              SSH is disabled by default and password login over SSH is off.
+            - Verify SHA-256 checksums before flashing or booting anything.
+          EOF
+
+          sudo tar -czf "$out/salami-${VARIANT}-kernel-boot-${VERSION}.tar.gz" -C "$stage" .
+
+          if [[ "$INCLUDE_ROOTFS" == "true" ]]; then
+            sudo cp "$build_dir/artifacts/rootfs.tar.xz" "$out/salami-${VARIANT}-rootfs-${VERSION}.tar.xz"
+          fi
+
+          if [[ "$RUN_QEMU" == "true" && -d "$qa_dir" ]]; then
+            tar -czf "$out/salami-${VARIANT}-qa-logs-${VERSION}.tar.gz" -C "$qa_dir" .
+          fi
+
+          sudo chown -R "$(id -u):$(id -g)" "$out"
+          (
+            cd "$out"
+            sha256sum -- * > "salami-${VARIANT}-${VERSION}.sha256"
+            sha256sum --strict -c "salami-${VARIANT}-${VERSION}.sha256"
+          )
+          ls -lh "$out"
+
+      - name: Upload ${{ matrix.variant }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.variant }}
+          path: dist/${{ matrix.variant }}
+          retention-days: 30
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-24.04
+    needs: [plan, package-suites, package-ramprobe, package-phosh]
+    if: |
+      always() &&
+      needs.plan.outputs.create_release == 'true' &&
+      needs.plan.result == 'success' &&
+      contains(fromJSON('["success","skipped"]'), needs.package-suites.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.package-ramprobe.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.package-phosh.result)
+    steps:
+      - name: Download all packaged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: pkg-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate combined checksums and release notes
+        env:
+          VERSION: ${{ needs.plan.outputs.version_label }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          ls -lh release-assets
+          (
+            cd release-assets
+            sha256sum -- * > "RELEASE-SHA256SUMS-${VERSION}.txt"
+            sha256sum --strict -c "RELEASE-SHA256SUMS-${VERSION}.txt"
+          )
+          cat > release-notes.md <<EOF
+          # OnePlus 11 (PHB110 / Salami) Ubuntu 26.04 — ${VERSION}
+
+          来源提交：\`${COMMIT_SHA}\`
+
+          ## 产物说明
+          - \`salami-suites-${VERSION}.tar.gz\`：可复用的用户态服务套件配置与部署脚本（局域网共享、远程桌面、Immich/NPU 部署、相机配置、日常应用与工具）。
+          - \`boot-ramprobe-${VERSION}.img\` / \`salami-ramprobe-${VERSION}.tar.gz\`：纯内存 RAM 诊断启动镜像（180 秒自动回退）。
+          - \`salami-*-kernel-boot-${VERSION}.tar.gz\`：内核、启动镜像、配套内核 \`.deb\`、Phosh 窗口预览修复 \`.deb\` 与构建清单。
+          - \`salami-*-rootfs-${VERSION}.tar.xz\`（如包含）：通用 ARM64 Ubuntu 26.04.1 Phosh 根文件系统归档。
+          - \`salami-*-qa-logs-${VERSION}.tar.gz\`（如开启回归）：ARM64 QEMU 回归校验日志。
+          - \`RELEASE-SHA256SUMS-${VERSION}.txt\`：本次全部发布文件的 SHA-256 校验值。
+
+          ## 安全与固件边界
+          - 公开 CI 产物**不包含**原厂私有 ADSP、基带、相机 ODM 固件或任何个人密码/私钥。
+          - 通用 \`rootfs.tar.xz\` 默认账户与初始密码均为 \`salami\`（SSH 默认关闭且禁止密码登录），首次登录后请立即修改密码。
+          EOF
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version_label }}
+          IS_TAG: ${{ needs.plan.outputs.is_tag }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          args=(--title "PHB110 Ubuntu ${VERSION}" --notes-file release-notes.md)
+          if [[ "$IS_TAG" != "true" ]]; then
+            args+=(--draft --target "$COMMIT_SHA")
+          fi
+          gh release create "$VERSION" "${args[@]}" release-assets/*

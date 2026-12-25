@@ -93,15 +93,28 @@ if [[ $release == *-server ]]; then
     mapfile -t server_packages < <(cut -f1 "$list")
     chroot "$root" dpkg-query -W -f '${db:Status-Status}\t${Package}\t${Version}\n' "${server_packages[@]}" |
         awk -F '\t' '$1 != "installed" {exit 1} {print $2 "\t" $3}' | cmp - "$list"
-    for unit in docker.service containerd.service cockpit.socket; do
-        systemctl --root="$root" is-enabled --quiet "$unit"
-    done
-    for unit in smbd.service nmbd.service; do
-        if systemctl --root="$root" is-enabled --quiet "$unit"; then
-            echo "Unexpected auto-start of $unit" >&2
-            exit 1
-        fi
-    done
+    if [[ -x $root/usr/local/sbin/salami-svc ]]; then
+        for unit in docker.service containerd.service smbd.service avahi-daemon.service \
+            salami-wsdd.service salami-net-guard.service salami-node-identity.service; do
+            systemctl --root="$root" is-enabled --quiet "$unit"
+        done
+        for unit in cockpit.socket nmbd.service nfs-server.service salami-webdav.service salami-vnc.service; do
+            if systemctl --root="$root" is-enabled --quiet "$unit"; then
+                echo "Unexpected auto-start of $unit" >&2
+                exit 1
+            fi
+        done
+    else
+        for unit in docker.service containerd.service cockpit.socket; do
+            systemctl --root="$root" is-enabled --quiet "$unit"
+        done
+        for unit in smbd.service nmbd.service; do
+            if systemctl --root="$root" is-enabled --quiet "$unit"; then
+                echo "Unexpected auto-start of $unit" >&2
+                exit 1
+            fi
+        done
+    fi
     echo 'ARM64 server packages and service defaults verified' | tee -a "$destination/arm64-smoke.txt"
 fi
 if [[ -f $output/artifacts/ADSP-SHA256SUMS ]]; then

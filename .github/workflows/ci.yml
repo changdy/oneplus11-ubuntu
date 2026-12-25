@@ -1,0 +1,197 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-checks:
+    name: Static Checks & Suite Smoke
+    runs-on: ubuntu-24.04
+    outputs:
+      run_probe: ${{ steps.changes.outputs.run_probe }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute metadata
+        id: meta
+        run: echo "short_sha=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Detect whether RAM probe build is needed
+        id: changes
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            echo "run_probe=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base=""
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            base="${{ github.event.pull_request.base.sha }}"
+          else
+            base="${{ github.event.before }}"
+          fi
+          if [[ -z "$base" || "$base" == "0000000000000000000000000000000000000000" ]] ||
+             ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "run_probe=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed=$(git diff --name-only "$base" HEAD)
+          echo "Changed files:"
+          echo "$changed"
+          run_probe=false
+          while IFS= read -r f; do
+            [[ -z "$f" ]] && continue
+            case "$f" in
+              docs/*|*.md|backups/*) ;;
+              *)
+                run_probe=true
+                break
+                ;;
+            esac
+          done <<< "$changed"
+          echo "run_probe=$run_probe" >> "$GITHUB_OUTPUT"
+
+      - name: Check shell script syntax
+        run: |
+          fail=0
+          while IFS= read -r -d '' f; do
+            if ! bash -n "$f"; then
+              echo "Syntax error in $f" >&2
+              fail=1
+            fi
+          done < <(find scripts config -type f -name '*.sh' -print0)
+          for f in scripts/salami-net-suite/salami-hostname scripts/salami-net-suite/salami-passwd scripts/salami-net-suite/salami-svc; do
+            if ! bash -n "$f"; then
+              echo "Syntax error in $f" >&2
+              fail=1
+            fi
+          done
+          exit "$fail"
+
+      - name: Check Python syntax
+        run: |
+          python3 - <<'PY'
+          import pathlib, py_compile, sys
+          roots = ["scripts", "drivers", "tools", "config"]
+          errors = 0
+          count = 0
+          for root in roots:
+              p = pathlib.Path(root)
+              if not p.exists():
+                  continue
+              for f in sorted(p.rglob("*.py")):
+                  count += 1
+                  try:
+                      py_compile.compile(str(f), doraise=True)
+                  except py_compile.PyCompileError as e:
+                      print(f"PY_FAIL: {f}: {e}", file=sys.stderr)
+                      errors += 1
+          print(f"Checked {count} Python files, {errors} errors")
+          sys.exit(1 if errors else 0)
+          PY
+
+      - name: Validate YAML files
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys
+          import yaml
+          files = sorted(list(pathlib.Path(".github/workflows").glob("*.yml")) +
+                         list(pathlib.Path("config").rglob("*.yml")))
+          for f in files:
+              with f.open("r", encoding="utf-8") as fh:
+                  yaml.safe_load(fh)
+              print(f"YAML OK: {f}")
+          PY
+
+      - name: Check for forbidden sensitive files
+        run: |
+          bad=$(git ls-files | grep -E '(\.agekey$|\.password$|\.password\.hash$|(^|/)ssh_ed25519(\.pub)?$|^config/salami-immich/\.env$)' || true)
+          if [[ -n "$bad" ]]; then
+            echo "Forbidden sensitive files tracked in Git:" >&2
+            echo "$bad" >&2
+            exit 1
+          fi
+          echo "No forbidden sensitive files tracked."
+
+      - name: Verify source archive index (main branch)
+        run: python3 scripts/verify-source-archive.py --main-only
+
+      - name: Smoke-test user-space suite packaging
+        run: |
+          bash scripts/ci/package-suites.sh /tmp/salami-suites-smoke ci-smoke
+          ls -lh /tmp/salami-suites-smoke
+
+  build-ramprobe:
+    name: Build RAM Probe (ARM64)
+    runs-on: ubuntu-24.04-arm
+    needs: static-checks
+    if: needs.static-checks.outputs.run_probe == 'true'
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Initialize required submodule
+        run: git submodule update --init references/oneplus11-mainline-linux
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev pahole \
+            pkg-config patch python3 openssl dpkg-dev busybox-static cpio kmod
+
+      - name: Compute source cache key
+        id: pins
+        run: |
+          key=$(grep -E '^(kernel_commit|mkbootimg_commit|avb_commit)=' scripts/build.sh | sha256sum | cut -d' ' -f1)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Restore upstream source cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/salami-source-cache
+          key: salami-src-probe-${{ steps.pins.outputs.key }}
+
+      - name: Prepare bare upstream source cache
+        run: bash scripts/ci/prepare-source-cache.sh /tmp/salami-source-cache
+
+      - name: Verify toolchain & static BusyBox
+        run: |
+          command -v aarch64-linux-gnu-gcc
+          aarch64-linux-gnu-gcc --version | head -n 1
+          readelf -h "$(command -v busybox)" | grep -F AArch64
+
+      - name: Build RAM probe image
+        env:
+          SALAMI_SOURCE_CACHE: /tmp/salami-source-cache
+        run: |
+          bash scripts/build.sh probe /tmp/salami-ramprobe
+          (cd /tmp/salami-ramprobe/artifacts && sha256sum --strict -c SHA256SUMS)
+          mkdir -p dist/ramprobe
+          cp -a /tmp/salami-ramprobe/artifacts/. dist/ramprobe/
+          ls -lh dist/ramprobe
+
+      - name: Upload RAM probe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: salami-ramprobe-${{ needs.static-checks.outputs.short_sha }}
+          path: dist/ramprobe
+          retention-days: 14
+          if-no-files-found: error

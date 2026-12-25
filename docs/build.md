@@ -96,6 +96,14 @@ sudo bash scripts/probes/server/run-qemu.sh "$phosh" "$logs/server"
 
 [通用回归](../scripts/verify-phosh.sh)须拒绝同名非 USB 盘、缺失标记及目录型 init，校验测试盘未变，并从有效 USB 分区到达图形目标或登录提示。[服务器回归](../scripts/probes/server/run-qemu.sh)在临时副本上执行八项功能检查。模拟成功后仍要分别验证手机硬件、实屏和回退。
 
+## GitHub Actions 自动检查与打包
+
+仓库提供两套 GitHub Actions 工作流（均只使用公开上游源码与签名软件源，不包含任何私有原厂固件、设备标识或个人密钥）：
+
+- **[CI](../.github/workflows/ci.yml)**：在推送 `main`、发起 PR 或手动触发时执行。先在 `ubuntu-24.04` 运行脚本/Python/YAML 语法检查、敏感文件防误提交、源码索引校验与套件打包烟测；涉及非文档改动时，自动在 `ubuntu-24.04-arm` 构建并校验 `boot-ramprobe.img` 上传为 14 天构建产物。
+- **[Package & Release](../.github/workflows/package.yml)**：支持手动选择打包目标（`phosh-server`、`phosh`、`probe`、`suites`、`all`），可选开启主摄/NFC、是否随包附带通用 `rootfs.tar.xz`（初始账户与密码均为 `salami`，SSH 默认关闭）、是否运行 ARM64 QEMU 回归（`verify-phosh.sh`）以及是否生成 Draft Release。推送 `v*` 或 `phb110-release-*` 标签时自动执行全量打包、QEMU 回归并创建正式 GitHub Release（附统一 SHA-256 校验清单）。
+- 辅助脚本位于 `scripts/ci/`：[`prepare-source-cache.sh`](../scripts/ci/prepare-source-cache.sh) 按 `scripts/build.sh` 固定提交预热 bare 源码缓存，[`free-runner-space.sh`](../scripts/ci/free-runner-space.sh) 在构建前保障 runner 磁盘空间，[`package-suites.sh`](../scripts/ci/package-suites.sh) 打包可复用的用户态服务套件。
+
 ## 系统配置与连接
 
 Phosh 构建会同时安装 [日常应用清单](../config/phosh-apps.txt) 中的 Ubuntu 软件包、Mozilla 签名源的 ARM64 Firefox，以及校验过发布方 SHA-256 的 LocalSend 1.19.0。已运行 Ubuntu 的 ARM64 手机可从仓库根目录执行 `sudo bash scripts/install-phosh-apps.sh` 安装同一套应用。Firefox 和 LocalSend 也会在 Phosh 的手机适配筛选下显示。GNOME Camera 随镜像安装，摄像头拍照和录像另行验收。[Mozilla 安装说明](https://support.mozilla.org/en-US/kb/install-firefox-linux) · [LocalSend 发布校验值](https://github.com/localsend/localsend/releases/expanded_assets/v1.19.0)
