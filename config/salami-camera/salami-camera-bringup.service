@@ -1,0 +1,13 @@
+[Unit]
+Description=Bring up PHB110 camera subsystem after graphical login
+ConditionPathExists=/sys/bus/platform/devices/acb7000.isp
+After=multi-user.target ssh.service greetd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -ec 'modprobe system_heap && modprobe cma_heap && modprobe i2c-qcom-cci && modprobe imx890 && modprobe phb110-aux && modprobe phb110-vcm && modprobe qcom-camss && ln -sf system /dev/dma_heap/linux,cma && udevadm trigger --subsystem-match=dma_heap --subsystem-match=media --subsystem-match=video4linux && udevadm settle -t 5'
+ExecStartPost=/usr/local/lib/salami/refresh-wireplumber-cameras.sh
+
+[Install]
+WantedBy=multi-user.target

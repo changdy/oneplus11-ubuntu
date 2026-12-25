@@ -1,0 +1,127 @@
+From: OnePlus 11 Ubuntu Port <salami@localhost>
+Subject: [PATCH 1/2] libcamera: add PHB110 sensor properties and helpers
+
+Add static sensor properties (unitCellSize, sensorDelays) and
+CameraSensorHelper entries (verified black level and analogue gain curves)
+for OnePlus 11 (PHB110) cameras: imx890, imx581, imx709, s5k3p9.
+
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp	2026-12-25 02:07:41.910162314 +0800
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp	2026-12-25 02:07:41.952482806 +0800
+@@ -319,6 +319,36 @@
+ 				.hblankDelay = 3
+ 			},
+ 		} },
++		{ "imx581", {
++			.unitCellSize = { 800, 800 },
++			.testPatternModes = {},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 3,
++				.hblankDelay = 3
++			},
++		} },
++		{ "imx709", {
++			.unitCellSize = { 800, 800 },
++			.testPatternModes = {},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 3,
++				.hblankDelay = 3
++			},
++		} },
++		{ "imx890", {
++			.unitCellSize = { 1000, 1000 },
++			.testPatternModes = {},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 3,
++				.hblankDelay = 3
++			},
++		} },
+ 		{ "imx708", {
+ 			.unitCellSize = { 1400, 1400 },
+ 			.testPatternModes = {
+@@ -516,6 +546,16 @@
+ 			.sensorDelays = {
+ 				.exposureDelay = 2,
+ 				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
++		{ "s5k3p9", {
++			.unitCellSize = { 1000, 1000 },
++			.testPatternModes = {},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
+ 				.vblankDelay = 2,
+ 				.hblankDelay = 2
+ 			},
+--- a/src/ipa/libipa/camera_sensor_helper.cpp	2026-12-25 02:07:41.911077148 +0800
++++ b/src/ipa/libipa/camera_sensor_helper.cpp	2026-12-25 02:07:41.952692516 +0800
+@@ -642,6 +642,42 @@
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx477", CameraSensorHelperImx477)
+ 
++class CameraSensorHelperImx581 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx581()
++	{
++		/* Verified on PHB110: 64 at 10-bit, gain = 1024 / (1024 - code). */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx581", CameraSensorHelperImx581)
++
++class CameraSensorHelperImx709 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx709()
++	{
++		/* Verified on PHB110: 64 at 10-bit, gain = 16384 / (16384 - code). */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 0, 16384, -1, 16384 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx709", CameraSensorHelperImx709)
++
++class CameraSensorHelperImx890 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperImx890()
++	{
++		/* Verified on PHB110: 64 at 10-bit, gain = 16384 / (16384 - code). */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 0, 16384, -1, 16384 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("imx890", CameraSensorHelperImx890)
++
+ class CameraSensorHelperImx708 : public CameraSensorHelper
+ {
+ public:
+@@ -789,6 +825,18 @@
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("ov13858", CameraSensorHelperOv13858)
+ 
++class CameraSensorHelperS5k3p9 : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5k3p9()
++	{
++		/* Verified on PHB110: 64 at 10-bit, gain = code / 32. */
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5k3p9", CameraSensorHelperS5k3p9)
++
+ class CameraSensorHelperVd55g1 : public CameraSensorHelper
+ {
+ public:

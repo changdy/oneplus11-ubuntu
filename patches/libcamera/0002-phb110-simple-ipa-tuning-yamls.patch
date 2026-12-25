@@ -1,0 +1,106 @@
+From: OnePlus 11 Ubuntu Port <salami@localhost>
+Subject: [PATCH 2/2] ipa: simple: add PHB110 tuning YAMLs for all four cameras
+
+Provide per-sensor Simple IPA tuning files for imx890, imx581, imx709,
+and s5k3p9 with pinned hardware black level (4096 = 64 << 6 from dark
+RAW10 captures), AWB, Adjust, AGC, and rear-camera Af tuning parameters.
+
+Note: Aggressive uncalibrated D65 CCM matrices caused clipped sunlight
+and lamp highlights to turn magenta (G channel compressed below 1.0 before
+clamp). Keep CCM disabled until ColorChecker-measured matrices with
+highlight-safe handling are calibrated.
+
+--- a/src/ipa/simple/data/meson.build
++++ b/src/ipa/simple/data/meson.build
+@@ -1,6 +1,10 @@
+ # SPDX-License-Identifier: CC0-1.0
+ 
+ conf_files = files([
++    'imx581.yaml',
++    'imx709.yaml',
++    'imx890.yaml',
++    's5k3p9.yaml',
+     'uncalibrated.yaml',
+ ])
+ 
+--- /dev/null
++++ b/src/ipa/simple/data/imx890.yaml
+@@ -0,0 +1,19 @@
++# SPDX-License-Identifier: CC0-1.0
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++      # Verified 10-bit hardware black level 64 (64 << 6 = 4096) on PHB110.
++      blackLevel: 4096
++  - Awb:
++  - Adjust:
++  - Agc:
++  - Af:
++      hyperfocal: 220
++      coarseMin: 80
++      coarseMax: 720
++      coarseStep: 64
++      fineStep: 16
++      minContrast: 0.15
++...
+--- /dev/null
++++ b/src/ipa/simple/data/imx581.yaml
+@@ -0,0 +1,19 @@
++# SPDX-License-Identifier: CC0-1.0
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++      # Verified 10-bit hardware black level 64 (64 << 6 = 4096) on PHB110.
++      blackLevel: 4096
++  - Awb:
++  - Adjust:
++  - Agc:
++  - Af:
++      hyperfocal: 300
++      coarseMin: 100
++      coarseMax: 780
++      coarseStep: 68
++      fineStep: 16
++      minContrast: 0.15
++...
+--- /dev/null
++++ b/src/ipa/simple/data/imx709.yaml
+@@ -0,0 +1,19 @@
++# SPDX-License-Identifier: CC0-1.0
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++      # Verified 10-bit hardware black level 64 (64 << 6 = 4096) on PHB110.
++      blackLevel: 4096
++  - Awb:
++  - Adjust:
++  - Agc:
++  - Af:
++      hyperfocal: 350
++      coarseMin: 120
++      coarseMax: 780
++      coarseStep: 66
++      fineStep: 16
++      minContrast: 0.15
++...
+--- /dev/null
++++ b/src/ipa/simple/data/s5k3p9.yaml
+@@ -0,0 +1,11 @@
++# SPDX-License-Identifier: CC0-1.0
++%YAML 1.1
++---
++version: 1
++algorithms:
++  - BlackLevel:
++      # Verified 10-bit hardware black level 64 (64 << 6 = 4096) on PHB110.
++      blackLevel: 4096
++  - Awb:
++  - Adjust:
++  - Agc:
++...

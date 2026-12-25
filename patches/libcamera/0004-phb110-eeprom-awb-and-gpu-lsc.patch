@@ -1,0 +1,278 @@
+--- a/src/ipa/simple/algorithms/awb.cpp	2026-01-29 20:17:26.000000000 +0800
++++ b/src/ipa/simple/algorithms/awb.cpp	2026-12-25 10:01:22.788027562 +0800
+@@ -7,6 +7,7 @@
+ 
+ #include "awb.h"
+ 
++#include <algorithm>
+ #include <numeric>
+ #include <stdint.h>
+ 
+@@ -25,11 +26,32 @@
+ 
+ namespace ipa::soft::algorithms {
+ 
++int Awb::init([[maybe_unused]] IPAContext &context, const YamlObject &tuningData)
++{
++	d50GainR_ = tuningData["d50GainR"].get<float>(1.0f);
++	d50GainB_ = tuningData["d50GainB"].get<float>(1.0f);
++	aGainR_ = tuningData["aGainR"].get<float>(d50GainR_);
++	aGainB_ = tuningData["aGainB"].get<float>(d50GainB_);
++
++	if (d50GainR_ > 1.01f && d50GainB_ > 1.01f) {
++		hasCal_ = true;
++		minGainR_ = std::min(d50GainR_, aGainR_) * 0.72f;
++		maxGainR_ = std::max(d50GainR_, aGainR_) * 1.28f;
++		minGainB_ = std::min(d50GainB_, aGainB_) * 0.65f;
++		maxGainB_ = std::max(d50GainB_, aGainB_) * 1.30f;
++		LOG(IPASoftAwb, Info)
++			<< "EEPROM AWB cal D50=(" << d50GainR_ << "," << d50GainB_
++			<< ") A=(" << aGainR_ << "," << aGainB_ << ")";
++	}
++	return 0;
++}
++
+ int Awb::configure(IPAContext &context,
+ 		   [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
+ 	auto &gains = context.activeState.awb.gains;
+-	gains = { { 1.0, 1.0, 1.0 } };
++	gains = hasCal_ ? RGB<float>{ { d50GainR_, 1.0f, d50GainB_ } }
++			: RGB<float>{ { 1.0f, 1.0f, 1.0f } };
+ 
+ 	return 0;
+ }
+@@ -89,12 +111,27 @@
+ 	 * Calculate red and blue gains for AWB.
+ 	 * Clamp max gain at 4.0, this also avoids 0 division.
+ 	 */
++	float gainR = sum.r() <= sum.g() / 4 ? 4.0f : static_cast<float>(sum.g()) / sum.r();
++	float gainB = sum.b() <= sum.g() / 4 ? 4.0f : static_cast<float>(sum.g()) / sum.b();
++
++	if (hasCal_) {
++		gainR = std::clamp(gainR, minGainR_, maxGainR_);
++		gainB = std::clamp(gainB, minGainB_, maxGainB_);
++		/* Lightly regularize toward the module's factory 3100K->5100K Planckian line. */
++		float dx = d50GainR_ - aGainR_;
++		float dy = d50GainB_ - aGainB_;
++		float len2 = dx * dx + dy * dy;
++		if (len2 > 1e-4f) {
++			float t = std::clamp(((gainR - aGainR_) * dx + (gainB - aGainB_) * dy) / len2, -0.3f, 1.3f);
++			float projR = aGainR_ + t * dx;
++			float projB = aGainB_ + t * dy;
++			gainR = 0.85f * gainR + 0.15f * projR;
++			gainB = 0.85f * gainB + 0.15f * projB;
++		}
++	}
++
+ 	auto &gains = context.activeState.awb.gains;
+-	gains = { {
+-		sum.r() <= sum.g() / 4 ? 4.0f : static_cast<float>(sum.g()) / sum.r(),
+-		1.0,
+-		sum.b() <= sum.g() / 4 ? 4.0f : static_cast<float>(sum.g()) / sum.b(),
+-	} };
++	gains = { { gainR, 1.0f, gainB } };
+ 
+ 	RGB<double> rgbGains{ { 1 / gains.r(), 1 / gains.g(), 1 / gains.b() } };
+ 	context.activeState.awb.temperatureK = estimateCCT(rgbGains);
+
+--- a/src/ipa/simple/algorithms/awb.h	2026-01-29 20:17:26.000000000 +0800
++++ b/src/ipa/simple/algorithms/awb.h	2026-12-25 10:01:22.785886330 +0800
+@@ -19,6 +19,7 @@
+ 	Awb() = default;
+ 	~Awb() = default;
+ 
++	int init(IPAContext &context, const YamlObject &tuningData) override;
+ 	int configure(IPAContext &context, const IPAConfigInfo &configInfo) override;
+ 	void prepare(IPAContext &context,
+ 		     const uint32_t frame,
+@@ -29,6 +30,17 @@
+ 		     IPAFrameContext &frameContext,
+ 		     const SwIspStats *stats,
+ 		     ControlList &metadata) override;
++
++private:
++	bool hasCal_ = false;
++	float d50GainR_ = 1.0f;
++	float d50GainB_ = 1.0f;
++	float aGainR_ = 1.0f;
++	float aGainB_ = 1.0f;
++	float minGainR_ = 0.5f;
++	float maxGainR_ = 4.0f;
++	float minGainB_ = 0.5f;
++	float maxGainB_ = 4.0f;
+ };
+ 
+ } /* namespace ipa::soft::algorithms */
+
+--- a/src/libcamera/shaders/bayer_1x_packed.frag	2026-01-29 20:17:26.000000000 +0800
++++ b/src/libcamera/shaders/bayer_1x_packed.frag	2026-12-25 10:01:22.791008247 +0800
+@@ -65,6 +65,7 @@
+ uniform vec2 tex_bayer_first_red;
+ 
+ uniform sampler2D tex_y;
++uniform sampler2D tex_lsc;
+ uniform mat3 ccm;
+ uniform vec3 blacklevel;
+ uniform float gamma;
+@@ -225,7 +226,13 @@
+ 			vec3(patterns.y, C, patterns.x) :
+ 			vec3(patterns.wz, C));
+ 
+-	rgb = rgb - blacklevel;
++	rgb = max(rgb - blacklevel, vec3(0.0));
++
++	/* Highlight-safe bilinear per-module EEPROM lens shading compensation */
++	vec2 lsc_uv = clamp((center_pixel + vec2(0.5)) / tex_size, 0.0, 1.0);
++	vec3 lsc_gain = texture2D(tex_lsc, lsc_uv).rgb * (255.0 / 64.0);
++	float hi_roll = 1.0 - smoothstep(0.76, 0.90, max(rgb.r, max(rgb.g, rgb.b)));
++	rgb *= mix(vec3(1.0), lsc_gain, hi_roll);
+ 
+ 	/*
+ 	 *   CCM is a 3x3 in the format
+@@ -275,6 +282,11 @@
+ 	 * Contrast
+ 	 * contrastExp 0..2 contrast to 0..infinity; avoid actual infinity at tan(pi/2)
+ 	 */
++	/* Smooth highlight neutralizer prevents magenta clipping under strong WB gains */
++	float raw_peak = max(rin, max(gin, bin));
++	float whiten = smoothstep(0.84, 0.93, raw_peak);
++	float out_peak = max(rgb.r, max(rgb.g, rgb.b));
++	rgb = mix(rgb, vec3(out_peak), whiten);
+ 	rgb = clamp(rgb, 0.0, 1.0);
+ 	rgb.r = apply_contrast(rgb.r);
+ 	rgb.g = apply_contrast(rgb.g);
+
+--- a/src/libcamera/software_isp/debayer_egl.cpp	2026-01-29 20:17:26.000000000 +0800
++++ b/src/libcamera/software_isp/debayer_egl.cpp	2026-12-25 10:01:22.800236836 +0800
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include "debayer_egl.h"
++#include <fstream>
+ 
+ #include <cmath>
+ #include <stdlib.h>
+@@ -34,8 +35,9 @@
+  * \param[in] stats Statistics processing object
+  * \param[in] configuration Global configuration reference
+  */
+-DebayerEGL::DebayerEGL(std::unique_ptr<SwStatsCpu> stats, const GlobalConfiguration &configuration)
+-	: Debayer(configuration), stats_(std::move(stats))
++DebayerEGL::DebayerEGL(std::unique_ptr<SwStatsCpu> stats, const GlobalConfiguration &configuration,
++		       const std::string &sensorModel)
++	: Debayer(configuration), stats_(std::move(stats)), sensorModel_(sensorModel)
+ {
+ }
+ 
+@@ -100,6 +102,7 @@
+ 	attributeTexture_ = glGetAttribLocation(programId_, "textureIn");
+ 
+ 	textureUniformBayerDataIn_ = glGetUniformLocation(programId_, "tex_y");
++	textureUniformLsc_ = glGetUniformLocation(programId_, "tex_lsc");
+ 	ccmUniformDataIn_ = glGetUniformLocation(programId_, "ccm");
+ 	blackLevelUniformDataIn_ = glGetUniformLocation(programId_, "blacklevel");
+ 	gammaUniformDataIn_ = glGetUniformLocation(programId_, "gamma");
+@@ -439,6 +442,12 @@
+ 	 * texture units
+ 	 */
+ 	glUniform1i(textureUniformBayerDataIn_, eglImageBayerIn_->texture_unit_uniform_id_);
++	if (textureUniformLsc_ >= 0 && lscTexture_) {
++		glActiveTexture(GL_TEXTURE3);
++		glBindTexture(GL_TEXTURE_2D, lscTexture_);
++		glUniform1i(textureUniformLsc_, 3);
++		glActiveTexture(GL_TEXTURE0);
++	}
+ 
+ 	/*
+ 	 * These values are:
+@@ -597,11 +606,46 @@
+ 	if (initBayerShaders(inputPixelFormat_, outputPixelFormat_))
+ 		return -EINVAL;
+ 
++	/* Load optional 17x13 RGBA8 factory EEPROM LSC table (byte 64 == 1.00x); else 1x1 identity. */
++	constexpr int kLscW = 17, kLscH = 13;
++	constexpr size_t kLscBytes = kLscW * kLscH * 4;
++	std::vector<uint8_t> lscData;
++	bool loadedLsc = false;
++	if (!sensorModel_.empty()) {
++		std::string path = "/etc/salami/camera-eeprom/" + sensorModel_ + ".lsc";
++		std::ifstream ifs(path, std::ios::binary);
++		if (ifs) {
++			lscData.assign(std::istreambuf_iterator<char>(ifs),
++				       std::istreambuf_iterator<char>());
++			loadedLsc = (lscData.size() == kLscBytes);
++		}
++	}
++	glActiveTexture(GL_TEXTURE3);
++	glGenTextures(1, &lscTexture_);
++	glBindTexture(GL_TEXTURE_2D, lscTexture_);
++	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++	if (loadedLsc) {
++		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, kLscW, kLscH, 0, GL_RGBA, GL_UNSIGNED_BYTE, lscData.data());
++		LOG(Debayer, Info) << "Loaded EEPROM LSC 17x13 for " << sensorModel_;
++	} else {
++		static const uint8_t identity[4] = { 64, 64, 64, 255 };
++		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, identity);
++	}
++	glActiveTexture(GL_TEXTURE0);
++
+ 	return 0;
+ }
+ 
+ void DebayerEGL::stop()
+ {
++	if (lscTexture_) {
++		glDeleteTextures(1, &lscTexture_);
++		lscTexture_ = 0;
++	}
++
+ 	eglImageBayerOut_.reset();
+ 	eglImageBayerIn_.reset();
+ 
+
+--- a/src/libcamera/software_isp/debayer_egl.h	2026-01-29 20:17:26.000000000 +0800
++++ b/src/libcamera/software_isp/debayer_egl.h	2026-12-25 10:01:22.798644837 +0800
+@@ -11,6 +11,7 @@
+ 
+ #include <memory>
+ #include <stdint.h>
++#include <string>
+ #include <vector>
+ 
+ #define GL_GLEXT_PROTOTYPES
+@@ -38,7 +39,8 @@
+ class DebayerEGL : public Debayer
+ {
+ public:
+-	DebayerEGL(std::unique_ptr<SwStatsCpu> stats, const GlobalConfiguration &configuration);
++	DebayerEGL(std::unique_ptr<SwStatsCpu> stats, const GlobalConfiguration &configuration,
++		   const std::string &sensorModel = {});
+ 	~DebayerEGL();
+ 
+ 	int configure(const StreamConfiguration &inputCfg,
+@@ -97,6 +99,9 @@
+ 	GLint textureUniformProjMatrix_;
+ 
+ 	GLint textureUniformBayerDataIn_;
++	GLint textureUniformLsc_ = -1;
++	GLuint lscTexture_ = 0;
++	std::string sensorModel_;
+ 
+ 	/* Represent per-frame CCM as a uniform vector of floats 3 x 3 */
+ 	GLint ccmUniformDataIn_;
+
+--- a/src/libcamera/software_isp/software_isp.cpp	2026-12-25 10:01:22.440829036 +0800
++++ b/src/libcamera/software_isp/software_isp.cpp	2026-12-25 10:01:22.800494198 +0800
+@@ -116,7 +116,7 @@
+ 	}
+ 
+ 	if (!softISPMode || softISPMode == "gpu")
+-		debayer_ = std::make_unique<DebayerEGL>(std::move(stats), configuration);
++		debayer_ = std::make_unique<DebayerEGL>(std::move(stats), configuration, sensor->model());
+ 
+ #endif
+ 	if (!debayer_)

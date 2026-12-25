@@ -2,6 +2,21 @@
 
 2026 年 12 月 15 日，国行一加 11 PHB110（22811），ColorOS 15 `PHB110_15.0.0.831(CN01)` 底包，Linux 7.3.5。**四颗镜头依次开流，每颗连续出队 300 帧，实测 29.90 至 30.27 帧/秒。** 仍为临时 RAM 验证，未集成到内置 Ubuntu。
 
+## 2026 年 12 月 25 日 `libcamera +salami2` 自动对焦闭环与硬件编码录像
+
+在内置 `unified-v2`（`boot_a` `6bfd4116...` 未改）上将用户态 `libcamera` 升至 `0.7.0-1ubuntu2+salami2`（新增 Simple IPA 水平梯度对比度统计、`soft.mojom` 镜头接口及 `Af` 状态机，保留 `+salami1` 与原版 `.deb` 回退），并修复 `salami-camera-bringup.service` 冷启动 WirePlumber 竞态：
+
+- **对焦与切换**：三颗后摄手动屈光度 `0.0 / 4.0 / 7.0` 精准写入 VCM `0 / 409 / 716`（重启复测 `5.0 → 512`）；连续 CDAF 80 帧 `RC=0` 无抽焦（暗场 `luma≈79.9`、`score=0.4066→0.4907`，按 `minContrast=12.0` 安全停靠 `hyperfocal`）；前摄 `s5k3p9` `WARNS=0`；GPU SoftISP 12/12 切换 `PASS=12/12 FAIL=0`。
+- **硬件编码录像**：1080p30 H.264/AAC（137 帧 / 4.25s；冷重启后复测 112 帧 / 3.73s = **30.01 fps**）、720p30 H.265/Opus（4.82s）及 GNOME Snapshot 同款 `encodebin`（自动选通 `v4l2h264enc0` + `lamemp3enc0`，134 帧 / 4.47s = **30.00 fps**）全部解码零错；闪光灯安全脉冲 `32 → 0` 无故障。详细日志见[验证记录](validation.md#12-月-25-日相机自动对焦salami2硬件编码录像与开机竞态修复)。
+
+## 2026 年 12 月 25 日 `libcamera 0.7.0-1ubuntu2+salami1` 与 GPU SoftISP
+
+在内置 `split-cam1` 上仅升级用户态 `libcamera0.7`、`libcamera-ipa` 与 `gstreamer1.0-libcamera` 至 `0.7.0-1ubuntu2+salami1`（原版 `0.7.0-1ubuntu2` 备份于 `build/camera-opt-20261225/stock-debs/`），补齐四摄 `CameraSensorProperties`、`CameraSensorHelper`（`blackLevel_=4096` 与各自硬件模拟增益曲线）及 Simple IPA 调优 YAML（锁定黑电平、AWB、初始保中性 D65 `Ccm`、Adjust、AGC）。
+
+- **警告清零与黑电平锁定**：`640×480`、`1280×960`、`1920×1080` × 四摄 × `cpu`/`gpu` 共 24 组 30 帧基准全部 **`warns=0`**；暗光黑电平从误猜的 `12/255` 锁定为硬件值 `16/255`（`0.0627451`），暗场 `luma_p50` 由 `38.4` 降至 `1.7–8.1`。
+- **GPU vs CPU SoftISP**：启用 `Ccm` 后，`imx581 cpu 1280×960` 异常退出（`rc=134`）且多颗镜头暗光通道失衡；**Adreno GPU eGL SoftISP 12/12 基准全部 `rc=0`** 且三色比例稳定（`r/g 1.12–1.43`、`b/g 1.07–1.37`）。已将 `/etc/systemd/user/wireplumber.service.d/99-salami-camera.conf` 默认设为 `LIBCAMERA_SOFTISP_MODE=gpu`。
+- **切换压测与冷重启**：`gpu`/`cpu` 各自 12/12 切换均 `PASS=12/12 FAIL=0`（零真实内核错误）；冷重启复验时捕获既有偶发 `salami-prepare-gpu.service` 延迟探测超时，重启该服务与 PipeWire 后 **`failed_units=0`**、枚举 4 路 `[libcamera]`、`POST_BOOT_PIPEWIRE_GPU=PASS`、**`POST_GPU_RETRY_SWITCH PASS=12/12 FAIL=0 WARNS=0`**。完整记录与日志索引见[验证记录](validation.md#12-月-25-日摄像头校准升级libcamera-salami1-gpu-softisp与-immich-原生-npu-常驻落地)；实屏目视与亮场色卡精调待机主复核。
+
 ## cam26
 
 [采集明细](../build/camera-20261215/cam26/camera.txt) · [接收端](../build/camera-20261215/cam26/active.txt) · [卸载后](../build/camera-20261215/cam26/drivers.txt) · [校验报告](../build/camera-20261215/cam26/report.txt)
@@ -138,3 +153,10 @@ python3 -B scripts/probes/report-salami-perf.py build/camera-20261215/cam26
 - **根因与补丁**：[`patches/phb110-cci-fix.patch`](../patches/phb110-cci-fix.patch) 增加 CCI 互斥锁与 `last_master` 跟踪，在 `cci_resume_runtime()` 及跨 master 切换时调用 `cci_reset()`；新增 [`patches/phb110-camss-unwind.patch`](../patches/phb110-camss-unwind.patch) 在 `video_start_streaming()` 失败时逆序调用已开启子设备的 `s_stream(0)`。
 - **临时启动 `cam-app7`（`12a81330dca770a17dc4df86dafedd4b81246c3c6a67387dbf952c72c7e300a3`）**：真机运行 `stress-switch.sh`（`cam` CLI）完成 12 轮四摄切换（含背靠背及 2.2s 自动挂起后的 `imx581`↔`imx890`），**`PASS=12/12 FAIL=0 GST_RC=0`**（0.468s），0 CCI `-110` 超时、0 内核警告、0 ECC/CRC/溢出/SMMU 错误。
 - **内置常驻 `split-cam1`（`15a77e4333e4a8c9e8f0fdd7e4dfa0b0d896795bab23a445894d3a75e75463b7`）**：由 [`scripts/peripherals/build-phb110-split-camera.sh`](../scripts/peripherals/build-phb110-split-camera.sh) 构建，通过 ARM64 QEMU 可读写 + 磁盘 1–5 零写入 + `split1` 回退启动回归；仅安装官方签名 `libcamera-ipa` 与 `libspa-0.2-libcamera`（复用已有 `libcamera0.7`），并同步更新 `phb110-dockerd`、`salami-audio-fix/apply` 与 `salami-ssc-display/bin/boards`。先经临时 `fastboot boot` 演练通过（`ALL_VERIFY_TRIAL_PASS`），再原子写入 `boot_a` 并完成 192 MiB `O_DIRECT` 回读验证；普通重启后 **`ALL_VERIFY_INSTALLED_PASS`**（`SYS_STATE=running`、零失败单元、PipeWire 冷启动自动枚举 4 路 `[libcamera]`、GStreamer `libcamerasrc` 12/12 切换 0.25–0.48s、`ZERO_NEW_ERRORS`）。回退基线保留 `split1`（`295225e1...`）与 `k2`（`8bfc017f...`）。详见 [验证记录](validation.md#12-月-24-日四摄切换卡死修复与内置常驻集成split-cam1)。重启后实屏目视待机主确认。
+
+## 2026 年 12 月 25 日用户态 `libcamera +salami3`（单机 EEPROM 校准、GPU LSC 与端到端声画/相机应用闭环）
+
+在 `unified-v2`（`boot_a=6bfd4116...` 未改写）上完成三轮纯用户态迭代并保留 `+salami2`、`+salami1` 与原版 `0.7.0-1ubuntu2` `.deb` 回退包：
+
+- **`+salami3` 关键指标**：只读提取四摄出厂 EEPROM OTP（跳过序列号 `0x00A0..0x00CD`）并接入 `17×13` GPU `DebayerEGL` LSC 与 `3100K/5100K` AWB 锚点，移除激进未标定 CCM 并加入高光中性化。`imx581` 四角均值 `72.7→80.1`（`+10.2%`，中心 `139.7→139.8`），`imx890` 四角均值 `112.0→130.6`（`+16.6%`，中心 `230.8→230.8`），两摄高光洋红裁切比例均降至 **`0.00%`**；`imx890` AF 精扫锁定于 `bestPos=918`（突破旧 `720` 上限）；GPU SoftISP 12/12 四摄切换 **`PASS=12/12 FAIL=0`**、`ZERO_NEW_ERRORS`。
+- **PipeWire 桌面与声画闭环**：中文命名四摄并隐藏内部 `qcom-camss`/`video-codec` V4L2 节点；修复 `dma_heap` POSIX ACL（`group::rw-`）使非席位 SSH/VNC 会话正常跑通 GPU SoftISP；默认开启 Snapshot 硬件编码。10 秒扬声器→麦克风声画回环 + `720p30` H.264/AAC MP4 达 **`483` 帧 / `16.10s`（30.00 fps）**、`AV_DECODE=PASS`、`MEAN_LUMA=195.36`、Goertzel 三音调 SNR `64.7–69.3 dB`；GNOME Snapshot 50.0 真实 GUI 成功枚举四摄、配置硬编并进入实时取景画面。详见 [验证记录](validation.md#12-月-25-日单机模组-eeprom-出厂校准salami3暗角与高光紫边修复及声画相机应用闭环验收)。
