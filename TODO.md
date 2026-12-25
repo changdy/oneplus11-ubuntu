@@ -7,7 +7,7 @@
 | 常问的问题 | 已有证据 | 还差什么 |
 | --- | --- | --- |
 | Docker NAT 修好了吗？ | [k2 内置版](docs/server.md#内置版容器网络)通过 IPv4 出站、端口映射和容器 DNS。[split1](docs/phb110-irq-2026-12-16.md) 重启后默认桥恢复，隔离实例通过双栈 NAT | 用常驻 Compose 服务从另一台局域网设备验证访问、重启及重连 |
-| Immich 用上 NPU 了吗？ | [HTP 独立模型](docs/htp.md)有硬件执行记录，常驻服务仍用 CPU | 真实照片经 `/predict` 完成整条人脸链路。智能搜索单独验 |
+| Immich 用上 NPU 了吗？ | **已打通并常驻启用 `salami-cdsp-npu.service`（[htp.md](docs/htp.md)）**。原版 `immich-machine-learning:qnn` 跑通人脸检测/识别（**10.4×**，`cos=0.99996`）与 CLIP 图/文（**3.1–3.2×**，`cos≥0.99997`），冷重启复验通过 | 按需启动 `docker-compose.immich-ml-npu.yml` 接入正式 Immich 主服务与整库批量索引 |
 | 能跑硬件虚拟机吗？ | [原厂启动链](docs/kvm-el2-2026-12-11.md)下 Linux 运行于 EL1，缺少 `/dev/kvm` | KVM 受阻。优先验证共享内核的系统容器 |
 | 八项服务器功能已装好了吗？ | [k1 联合版](docs/phb110-split-server-2026-12-16.md)在同一次真机临时启动中全部通过，随后自动回到 A 槽原版 split1 | 新增功能未持久化。**k1 带强制重启计时器，禁止刷入** |
 
@@ -50,8 +50,8 @@
 
 | 任务 | 优先级 / 难度 | 已有进展 | 完成条件 |
 | --- | --- | --- | --- |
-| Immich 人脸检测和识别 | P1 / 高 | [k2](docs/full-2026-12-15.md#真机结果) 上 QNN 分配 120 / 133 个算子，识别向量与 CPU 余弦相似度 0.99994138。[预处理部分移回 CPU](docs/htp.md) | CDSP 随服务初始化，真实请求完成检测、裁剪、识别。核对硬件事件、框与向量，异常能回退 CPU，重启后批量处理仍通过 |
-| Immich 智能搜索 | P1 / 高 | CLIP 尚无端到端证据 | 验证图像和文本编码、算子兼容及召回排序，对照 CPU 记录吞吐、功耗和准确性 |
+| Immich 人脸检测和识别 | P1 / 高 | **2026-12-25 已跑通原生 Ubuntu Hexagon v73 HTP（[htp.md](docs/htp.md#immich-原生-npu-端到端落地2026-12-25)）**：`salami-cdsp-npu.service` 冷重启自启；`buffalo_l` v2 检测 120 节点、识别 133 节点，合并 `/predict` 热身 **58.0 ms vs CPU 605.3 ms（10.4×）**、`box_delta=0.0 px`、`cosine=0.99996335`，无 CDSP 自动回退 CPU | 接入正式 Immich 主服务并验证大批量照片持续索引与重启恢复 |
+| Immich 智能搜索 | P1 / 高 | **2026-12-25 已跑通原生 Ubuntu Hexagon v73 HTP**：`ViT-B-32__openai` v2 图像（266 节点，**48.3 ms vs 151.4 ms，3.1×**，`cos=0.99997015`）与文本（266 节点，**31.0 ms vs 100.2 ms，3.2×**，`cos=0.99999533–95`，Top-1 排序一致），冷重启复验通过 | 接入正式 Immich 主服务验证多语言/大图库召回与功耗 |
 | Iris 与 FFmpeg | P1 / 高 | 12 月 24 日已在内置 PHB110 部署 [`+salami1` 四包补丁](docs/iris-ffmpeg.md)：H.264/HEVC 硬编通过 720p/1080p/竖屏/`854×480`/4K（4.7–35.1×，PSNR 38.6–41.6 dB）与 40/40 压测；1080p HEVC→H.264 全硬件转码 13.3×；新增 `av1_v4l2m2m` 硬解 MP4/WebM 与 `libdav1d` 逐像素一致（PSNR `inf`） | 接入 Immich/Jellyfin 验证容器权限、长片音画同步与温升，并跟踪 `hevc_v4l2m2m` 偶发 `ffmpeg_dec.c:755` 断言 |
 | Immich 视频与 Jellyfin | P2 / 高 | 应用转码未验 | 分别提交真实转码任务，确认容器权限、硬件占用、输出可播放及不支持格式的软解回退 |
 | Vulkan 计算与本地模型 | P2 / 中 | Adreno 图形渲染已验，计算负载待测 | 运行计算样例和小模型，核对结果、峰值内存、持续速度和每次任务耗电 |
@@ -92,9 +92,9 @@
 | [手电筒](docs/validation.md#12-月-6-日-phosh-手电筒快捷设置回归) | P2 / 低 | 曾用后置光感测到亮灭，旧版出现过 PMIC 通道故障 | 在交付版反复点按快捷开关，确认亮度、关闭和异常后复位 |
 | [GNSS](docs/gnss.md) | P2 / 高 | 能搜星和跟踪，尚无真实定位 | 开阔处验证首次有效定位、连续轨迹和停止后释放。单列北斗参与情况 |
 | [NFC](docs/firmware.md#拨杆和-nfc-的-ram-探针) | P2 / 中 | 真机注册并轮询，模拟标签通过 | 用实体测试标签验证识别、NDEF 读取、无卡超时和射频关闭 |
-| [四颗摄像头](docs/validation.md#12-月-24-日四摄切换卡死修复与内置常驻集成split-cam1) | P2 / 高 | 2026-12-24 已修复 `imx581`→`imx890` 同总线切换卡死（`cam-app7` `cam` 12/12 通过）并将四摄常驻集成至内置 `boot_a`（`split-cam1`，`15a77e43...`）；普通重启零失败单元、PipeWire 冷启动自动枚举 4 路 `[libcamera]`、GStreamer 12/12 切换零错，兼容音频修复、光感/旋转与 Docker | 重启后实屏目视确认“相机”应用预览与切换；#1 色彩/亮度校准（`CameraSensorHelper` 与校准 YAML）按机主选择暂缓；后续再验 OIS（`bu63169`）、光学对焦与录像 |
+| [四颗摄像头](docs/validation.md#12-月-25-日单机模组-eeprom-出厂校准salami3暗角与高光紫边修复及声画相机应用闭环验收) | P2 / 高 | 2026-12-25 已部署 `libcamera 0.7.0-1ubuntu2+salami3`（单机出厂 EEPROM OTP 双色温白平衡/`17×13` GPU 暗角补偿/三后摄 AF 行程、跳过序列号）与桌面收口（中文命名、隐藏原始节点、`dma_heap` ACL 修复、Snapshot 默认硬编）：`imx581`/`imx890` 四角提亮 `+10.2%`/`+16.6%`、高光紫边 `0.00%`、`imx890` AF 锁定 `bestPos=918`、GPU 12/12 切换零错；10s 扬声器→麦克风 `720p30` H.264/AAC 回环（SNR `64.7–69.3 dB`）与 Snapshot 50.0 实时取景 GUI 验收通过 | 机主方便时可选复核室外日光色感与手持近/远景对焦观感；后续做色卡矩阵精调、OIS（`bu63169` + `0x58` EEPROM）与多帧 HDR |
 | 屏下指纹 | P3 / 高 | 无录入或认证通过记录 | 先确认驱动与可用认证接口，再评估录入、识别和失败回退 |
-| [桌面与应用](docs/validation.md#12-月-7-日窗口预览候选构建与复测) | P2 / 中 | 缩略图修复仅过 QEMU，[Firefox WebGL](docs/archive.md#firefox-与-webgl) 曾在虚拟显示崩溃 | 真机验证返回抽屉后预览仍更新、浏览器硬件加速和唤醒后交互 |
+| [桌面与应用](docs/validation.md#12-月-25-日-firefox-webgl-与-mesa-llvmpipe-sve-非法指令崩溃修复mesa-salami1) | P2 / 中 | 缩略图修复仅过 QEMU；**2026-12-25 已安装 `mesa +salami1` 修复 Firefox WebGL / `llvmpipe` SVE `SIGILL` 崩溃**，软件虚拟显示与 Adreno FD740 硬件 WebGL 1/2 3D 均真机通过 | 真机验证返回抽屉后预览仍更新、实屏浏览 3D 网页观感及唤醒后交互 |
 
 ## 虚拟化
 

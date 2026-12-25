@@ -1,5 +1,131 @@
 # 验证记录
 
+## 12 月 25 日 Firefox WebGL 与 Mesa llvmpipe SVE 非法指令崩溃修复（`mesa +salami1`）
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64（`phb110-ubuntu-userdata-20261205T050700Z`）、Linux `7.3.5-salami-phosh-adsp-rpmh-trial`（`unified-v2`）。仅更新用户态 Mesa 7 包闭环，未改动 `boot_a`/`boot_b`/GPT，未重启手机。
+
+- **根因定位**：
+  - PHB110（骁龙 8 Gen 2 / SM8550）在固件中关闭了 SVE：`/proc/cpuinfo` 无 `sve` 特性，`libLLVM.so.22.1` 的 `LLVMGetHostCPUName()` 返回 `cortex-x3`，而 `LLVMGetHostCPUFeatures()` 返回 `+fp-armv8,+sha2,+lse,+neon,+sm4,+sha3,+crc,+aes,-sve,-rand`。
+  - Ubuntu 26.04（`resolute-updates`）当前提供的 Mesa `26.2.4-1ubuntu1~26.04.1` 中，`src/gallium/auxiliary/gallivm/lp_bld_misc.cpp` 的 `llvm::sys::getHostCPUFeatures()` 调用仅在 `#if DETECT_ARCH_ARM`（32 位 ARM）下启用。在 `aarch64` 上 LLVM 仅按 `cortex-x3` 名称生成代码，在 `llvmpipe` 着色器 JIT 中发出 SVE 指令 `ptrue p0.s`（`0x2598e3e0`，经 `ptrace` + `objdump` 在 PHB110 上实锤），触发 `SIGILL`（退出码 `132` / Firefox `status 4`）。
+  - 这同时解释了 2026-12-14 Firefox 161.0.1 在无 `dmabuf` 的独立虚拟显示（`headless-pixman` 回退 `llvmpipe`）中崩溃，以及[项目档案](archive.md#firefox-与-webgl)中记录的独立绘制程序 SVE 异常。而在实机 Adreno FD740（`/dev/dri/renderD128`）硬件路径上，Firefox 原本即可正常跑通 WebGL 1/2。
+- **补丁与构建**（[`patches/mesa-salami-aarch64-cpu-features.patch`](../patches/mesa-salami-aarch64-cpu-features.patch)、[`scripts/peripherals/build-phb110-mesa.sh`](../scripts/peripherals/build-phb110-mesa.sh)，产物 `build/mesa-salami-20261225/artifacts/`）：
+  - 回移上游 Mesa 26.2.5 提交 `0e230a5ffcf2b05598ace6662374b351533cf523`（主干 `65b4a553b3f54f62f0732c7c249a8da56d3b27fa`），将两处 `#if DETECT_ARCH_ARM` 扩展为 `#if DETECT_ARCH_ARM || DETECT_ARCH_AARCH64`。
+  - 在 `/opt/salami-build/ffmpeg-iris-20261224/chroot` 叠加层（不改动原 chroot）中，保留 `VERSION=26.2.4-1ubuntu1~26.04.1` 以维持 SONAME，仅重编 `libgallium-26.2.4-1ubuntu1~26.04.1.so`（`f435f0153d8708fad1d598ef0d2d5ea45949001495ae3f154f1fbb10185c1c24`，`-Dgallium-drivers=freedreno,llvmpipe,softpipe,zink,virgl -Dgallium-va=disabled`，省略未使用的 5 个非高通 `*_drv_video.so` 链接）与 `libvulkan_lvp.so`（`e2268da0ae7fa9f034977533e4fbc9f89f71cf830ac1beb5b3cbce678855360e`）。`mesa-vulkan-drivers` 中的 `libvulkan_freedreno.so` 与其余 ICD 保持原版。
+  - 按 `=` 依赖闭环重打包 7 个 `26.2.4-1ubuntu1~26.04.1+salami1` 包（SHA-256 见 `build/mesa-salami-20261225/artifacts/SHA256SUMS`）：`mesa-libgallium`（`7a4f644d...`）、`mesa-vulkan-drivers`（`4a37431a...`）、`libegl-mesa0`（`93308d39...`）、`libgbm1`（`bcabdcdc...`）、`libgbm-dev`（`5437b002...`）、`libgl1-mesa-dri`（`822b8cf1...`）、`libglx-mesa0`（`45ded166...`）；同目录 `orig/` 完整保留原版 7 包用于一键回退。
+  - **ABI 核验**：两个 `.so` 均已导入 `_ZN4llvm3sys18getHostCPUFeaturesEv@LLVM_22.1`，SONAME 与原版一致；原版消费端依赖的 `@libgallium-26.2.4-1ubuntu1~26.04.1.so` 符号 100% 满足（`libEGL_mesa.so.0.0.0` `68/68`、`dri_gbm.so` `17/17`、`libGLX_mesa.so.0.0.0` `48/48`）。
+- **ARM64 QEMU chroot 回归**（`build/mesa-salami-20261225/qemu-verify.log`）：
+  - 原版安装 → `+salami1` 升级 → `dpkg --audit`/`dpkg --verify`/`apt-get check` 全通过 → `LIBGL_ALWAYS_SOFTWARE=1 MESA_SHADER_CACHE_DISABLE=1` 离屏 EGL/GLES2 着色器绘制 `PIXEL=0,255,128,255 ERR=0` → 降级回退至 `orig/` → 再次升级至 `+salami1`，结论 `QEMU_VERIFY_PASS`。
+- **PHB110 真机安装与验证**（`build/mesa-salami-20261225/device-verify.log`）：
+  - 校验 7 包 SHA-256 后经 `dpkg -i` 安装，`dpkg --audit` 为空、`apt-get check` 通过，`libegl1-mesa-dev`/`libgles2-mesa-dev` 保持原版已安装。
+  - **Check A / A2（`llvmpipe` 软件渲染，禁用缓存，含绑核 Cortex-X3 CPU7）**：均返回 `0`（修前为 `SIGILL`/`132`），`PIXEL=0,255,128,255 ERR=0`。
+  - **Check B（Adreno FD740 硬件渲染）**：返回 `0`，`RENDERER=FD740`，`PIXEL=0,255,128,255 ERR=0`。
+  - **Check C（Vulkan）**：Turnip `Adreno (TM) 740` 与 Lavapipe `llvmpipe` 均通过 `vkCreateDevice=0`、`submit=0`、`wait=0`。
+  - **Check D / D2（Firefox 161.0.1，`headless-pixman` 复现环境）**：WebGL 1 与 WebGL 2 均不再崩溃（`ff_rc_before_term=None`，`reports=1`，`pixel=[0,255,128,255]`，`glError=0`）；30 帧 3D 纹理+深度 WebGL 2 通过（`frames=30`，`pixel=[127,127,97,255]`，`err=0`）。
+  - **Check E（Firefox 161.0.1，`headless-gles2-drm` Adreno FD740）**：30 帧 3D 纹理+深度 WebGL 2 通过（`frames=30`，`pixel=[127,127,96,255]`，`err=0`，`unmaskedVendor=freedreno`）。
+  - **Check F（系统与相机回归）**：`systemctl is-system-running` 为 `running`（零失败单元），`dmesg` 零 GPU/SMMU/非法指令报错，PipeWire 四摄在位，`LIBCAMERA_SOFTISP_MODE=gpu` 下 `gst-launch-1.0 libcamerasrc` 出流返回 `0`（`debayer_egl.cpp`），`/tmp` 已清理。
+- **回退与待确认**：随时可在本机用 `sudo dpkg -i build/mesa-salami-20261225/artifacts/orig/*.deb` 一键回退至原版 Ubuntu `26.2.4-1ubuntu1~26.04.1`。本轮未操作实屏，Firefox 实体屏幕上的 3D 网页视觉效果待机主按需复核。
+
+## 12 月 25 日单机模组 EEPROM 出厂校准（`+salami3`）、暗角与高光紫边修复及声画/相机应用闭环验收
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64、`unified-v2`（`boot_a` `6bfd4116507f021fe8d11588608c6ee659eb46658c585655772a440acf905b6e`、`boot_b` `82f663277cbf149304943cebdec8f21e75c9366d906f88799950c21209d373ad` 均未改动，纯用户态升级）。归档 `build/libcamera-salami-20261225-eeprom/`，保留 `+salami2`（`build/libcamera-salami-20261225-af/`）、`+salami1`（`build/libcamera-salami-20261225/`）与原版 `0.7.0-1ubuntu2`（`build/camera-opt-20261225/stock-debs/`）供回退。
+
+- **单机出厂 EEPROM OTP 读取与隐私保护**（[`scripts/peripherals/calibrate-phb110-eeprom.py`](../scripts/peripherals/calibrate-phb110-eeprom.py)，安装为 `/usr/local/sbin/salami-camera-eeprom-cal`，输出摘要见 `field/eeprom-summary.json`）：
+  - 以 8 字节 `I2C_RDWR` 分块只读四颗模组存储（`imx890` `i2c-3 0x50`、`imx581` `i2c-4 0x50`、`imx709` `i2c-5 0x50`、`s5k3p9` `i2c-6 0x54`），严格跳过序列号区间 `0x00A0..0x00CD`。`i2c-3 0x58` 确认为 OIS 校准 EEPROM，留待后续 OIS 驱动解析。
+  - **AWB 双色温锚点**（D50 `5100K` 与 A 光 `3100K`）：实测单机相对金样差异（如 `imx709` R `+3.2%`、`s5k3p9` B `+4.2%`）。
+  - **Paged-255 `17×13` 打包 10-bit LSC 暗角表**（`0x00D0..0x0525`，剥离 `0x1CF/0x2CF/0x3CF/0x4CF` 四处 `0xFF` 标记得到 `1105` B）：四摄中心均 `1023.0`，四角高度对称（`<2%` 差异）；按保守强度 `0.30`、上限 `1.65×` 生成 `/etc/salami/camera-eeprom/{imx890,imx581,imx709,s5k3p9}.lsc`（各 `884` B）。
+  - **VCM 马达出厂端点**（后摄三颗）：`imx890`（12-bit 右移 2 位）`coarse=86..903, hyperfocal=256`；`imx581` `136..860, hyperfocal=223`；`imx709` `296..772, hyperfocal=524`。
+- **`libcamera 0.7.0-1ubuntu2+salami3` 构建、画质与切换验收**（[`patches/libcamera/0004-phb110-eeprom-awb-and-gpu-lsc.patch`](../patches/libcamera/0004-phb110-eeprom-awb-and-gpu-lsc.patch) + 更新 [`0002-phb110-simple-ipa-tuning-yamls.patch`](../patches/libcamera/0002-phb110-simple-ipa-tuning-yamls.patch)，`ipa_verify` 签名全过，记录 `field/salami3-verify.txt`）：
+  - Simple IPA AWB 引入单机 `3100K/5100K` 双锚点与普朗克曲线 15% 混合；`DebayerEGL` GPU SoftISP 挂载 `GL_TEXTURE3` `17×13` LSC 双线性增益（带高光滚降）；移除激进未标定 D65 CCM 并加入平滑高光中性化，消除高光洋红/紫边裁切。
+  - **暗角与紫边对照**：`imx581` 中心亮度 `139.7→139.8`、四角均值 `72.7→80.1`（**`+10.2%`**，`c/ctr 0.520→0.573`），高光洋红比例 **`0.00%`**；`imx890` 中心 `230.8→230.8`、四角均值 `112.0→130.6`（**`+16.6%`**，`c/ctr 0.485→0.566`），高光洋红 **`0.00%`**。目视复核样张确认白点纯净无紫偏、木纹及塑料色泽自然、四角明显提亮（临时样张已删除）。
+  - **单机对焦行程与稳定性**：`imx890` 自动对焦精扫并锁定在 **`bestPos=918`**（`bestScore=0.463156`，超出旧版 `720` 上限）；GPU SoftISP 12/12 四摄切换压测 **`PASS=12/12 FAIL=0`**、`ZERO_NEW_ERRORS`。
+- **桌面、PipeWire 与权限收口**：
+  - [`config/salami-camera/50-salami-cameras.conf`](../config/salami-camera/50-salami-cameras.conf)：统一四摄中文名称与优先级（`2000 后置主摄 (1x)` 默认 `*`、`1900 后置超广角 (0.6x)`、`1800 后置长焦 (2x)`、`1700 前置摄像头`），并在 `monitor.v4l2.rules` 中禁用内部 `acb7000.isp*` 与 `aa00000.video-codec*` 原始节点（不影响外置 UVC 与硬编 `v4l2h264enc`）。
+  - [`config/salami-camera/65-salami-camera-perms.rules`](../config/salami-camera/65-salami-camera-perms.rules)：`media`/`video4linux`/`dma_heap` 设 `GROUP="video", MODE="0660", TAG+="uaccess"` 并对 `dma_heap` 执行 `setfacl -m g::rw %N`（修复既有 POSIX ACL 残留 `group::---` 导致非席位 SSH/VNC 会话 `DmaBufAllocator` 失败）；`salami` 加入 `audio,video,render` 并刷新 GStreamer 缓存。
+  - [`config/salami-camera/92-salami-snapshot.gschema.override`](../config/salami-camera/92-salami-snapshot.gschema.override)：默认开启 `enable-hardware-encoding=true` 与 `enable-audio-recording=true`。
+- **10 秒扬声器→麦克风声画回环与 `720p30` 硬编录像**（`field/av-sync-loopback.txt`）：
+  - 在 `salami` PipeWire 会话经 `pipewiresrc`（`后置主摄 (1x)`）+ `pulsesrc` + `v4l2h264enc` + `voaacenc` + `mp4mux` 实录：`h264 1280×720 30/1`（`483` 帧 / `16.10s`，**30.00 fps**）+ `aac 48000 Hz mono`（`735` 帧 / `15.68s`），**`AV_DECODE=PASS`**，中段视频帧 `MEAN_LUMA=195.36`；Goertzel 清晰检出三段声学回环音调：`1000 Hz`（`7.4s`, **SNR `64.7 dB`**）、`1500 Hz`（`9.9s`, **`69.3 dB`**）、`2000 Hz`（`12.9s`, **`68.9 dB`**），间隔 `d1=2.50s`、`d2=3.00s`（注：等待中文日志 `设置播放管道` 导致前置多录约 5s）。
+- **GNOME Snapshot 50.0 真实 GUI 实时取景验证**（`field/av-and-snapshot-verify.txt`）：
+  - 排查并确认两点：(1) 独立 `dbus-run-session` 会将 `xdg-desktop-portal` 与 `wireplumber` 隔离到不同总线导致显示 `No Camera Found`；(2) 无头会话需向 `systemd --user` 同步 `DISPLAY`/`XDG_SESSION_TYPE` 后再拉起门户。在 `salami` 真实用户总线 + `Xtigervnc :2` + `openbox` 下启动 `/usr/bin/snapshot`，0.25s 内成功发现全部四颗中文命名摄像头（`target-object` 按 `2000..1700` 排序）、配置 `h264/mp4 profile with hw acceleration` 并拉起 `camerabin`。目视复核截图确认实时取景画面清晰、无紫边/偏色，快门、相册缩略图、镜头切换及拍照/录像/扫码栏完整渲染（截图已从手机与本机立即删除）。
+- **最终整机健康核验**（`field/final-health-check.txt`）：`FINAL_HEALTH_CHECK=PASS`、`SYS_STATE=running`、零失败单元、`BOOT_A`/`BOOT_B` 摘要不变、`PSTORE=0`、`SEVERE_DMESG=0`、`APM_TIMEOUT=0`、`GPR_UNREG=0`、`FLASH_BRIGHTNESS=0`、无残留测试进程与 `/tmp` 文件、`_greetd` 与 `salami` 双会话均仅显示 4 路 `[libcamera]` 摄像头；网络套件默认状态不变、`libcamera*` = `+salami3`、`libavcodec62=+salami1`、`dbus-daemon` 保留且无 `dbus-broker`。
+- **待机主方便时可选复核**：室外日光色感偏好、手持近/远景自动对焦及成片观感、实体三档拨杆与外放/录音实听。
+
+## 12 月 25 日 GNSS 原厂板级线索补验与分频段诊断
+
+目标为 PHB110 / 22811、COS15 831、内置 `unified-v2`（`modem.mdt` `c5ca97e5...`，`modemmanager 1.25.95-1ubuntu1+salami3`，无 SIM 卡插入）。无系统或分区改动，日志归档 `build/phb110-gnss-board-recheck-20261225/`，详见[板级排查与补验](phb110-gnss-board-2026-12-14.md#2026-12-25-补验结果unified-v2)。
+
+- **两处原厂线索核对**：`oplus,rf_cable`（GPIO 51 / SMEM 136）仅做上拉输入读取，基带镜像无 `rf_cable`/`rfcable`/`ldob8` 引用（外置 LNA 由基带内部 `gnss_elna_en0`/`en1` 管理）；`L8B` 仅接过流监测、`sdhc_2` SDIO 和 `zeku,explorer`（一加 11 未配备），Linux 未声明（VRM 托管寄存器对 APPS 返回 `XX`），而 `salami-l15b` 保持 `1800 mV`（`enable=7, use=7`）。搜星中与空闲的 GPIO/pinctrl/regulator 读数完全一致（`IDENTICAL`）。
+- **分频段诊断与收尾**：`scripts/probes/compare-salami-gnss.py` 补充无卡空闲支持（`u 0`/`u 9`，WSL `9/9` + 助手 `10/10` 单测通过）。刷新过期 XTRA 至 `2027-01-01T02:00:00Z`（62 块）后执行 100 秒诊断（退出码 `2`）：`fixes=0`、`max_unique=1`，仅 `GPS/L1CA` 有 77 条跟踪（24.3–27.9 dB-Hz，`fresh_known_ms=59`），其余 8 个信号组均 0 行，`band1_gain_db=[0, 2]`、`band5_gain_db=[6, 6]`、无干扰置位。收尾确认引擎锁回到 `all`、服务零重启、无残留进程。
+- **自动辅助定位修复与前后对照**：升级 `scripts/salami-gnss.py` 并部署至 `/usr/lib/salami/gnss`（备份 `/var/lib/salami/gnss.bak-20261225`，WSL `14/14` + `9/9` 单测通过），新增基于 NTP `Root distance` 的精准授时（25–500 ms）、按需 XTRA 静默刷新与本地 `0600` 粗略位置缓存/注入（`0x39`，无坐标日志/不入库）。同位 100 秒 root 对照（`compare-100s-assisted.log`，退出码 `2`）：引擎时钟不确定度收敛至 `0.033–60.41 ms`，`max_listed` 达 `BDS: 21, GPS: 14, GAL: 11, GLO: 7, QZSS: 3`，同时去重跟踪由 `1` 颗跃升至 **`5` 颗**（83/98 份报告），`peak_cn0` 从 `27.9` 升至 **`39.4 dB-Hz`**，并实测跟踪 **`GPS/L5Q`（39.4）、`QZSS/L5Q`（34.7）、`BDS/B2aQ`（32.6）、`BDS/B1I`（24.4）** 与 `GPS/L1CA`/`QZSS/L1CA`，证实双频前端链路均正常。收尾核验引擎锁回到 `all`、零重启、无残留进程。下一步为室外开阔处验收首次定位。
+
+## 12 月 25 日相机自动对焦（`+salami2`）、硬件编码录像与开机竞态修复
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64、`unified-v2`（`boot_a` SHA-256 保持 `6bfd4116507f021fe8d11588608c6ee659eb46658c585655772a440acf905b6e` 未改动，纯用户态升级）。
+
+- **`libcamera 0.7.0-1ubuntu2+salami2` 自动对焦闭环**（[`patches/libcamera/0003-phb110-simple-ipa-autofocus.patch`](../patches/libcamera/0003-phb110-simple-ipa-autofocus.patch)、[`0002-phb110-simple-ipa-tuning-yamls.patch`](../patches/libcamera/0002-phb110-simple-ipa-tuning-yamls.patch)、[`scripts/peripherals/build-phb110-libcamera.sh`](../scripts/peripherals/build-phb110-libcamera.sh)，归档 `build/libcamera-salami-20261225-af/`，保留 `+salami1` 归档 `build/libcamera-salami-20261225/` 与原版 `build/camera-opt-20261225/stock-debs/` 供回退）：
+  - 在 `SwIspStats` 中加入低开销水平亮度梯度对比度统计（`contrastSum`/`lumaSum`/`contrastSamples`），扩展 `soft.mojom`、`SoftwareIsp` 与 `SimpleCameraData` 透传 `lensControls` 和 `setLensPosition` 到 V4L2 `CameraLens`（`V4L2_CID_FOCUS_ABSOLUTE`）。
+  - 新增 Simple IPA `Af` 算法（支持 `AfModeManual`、`AfModeAuto`、`AfModeContinuous`、`AfTrigger`、`AfPause` 与 `LensPosition` 线性屈光度映射；暗/平坦场景自动停靠 `hyperfocal` 避免拉风箱）。前摄 `s5k3p9` 无马达自动跳过。
+  - WSL ARM64 构建确认 `SoftISP support : true`、`SoftISP GPU acceleration : true`，`ipa_verify` 校验 `ipa_soft_simple.so` 签名有效。
+  - 实机部署仅更新 `libcamera0.7`、`libcamera-ipa`、`gstreamer1.0-libcamera`（`dbus-daemon`、`libavcodec62=7:8.0.1-3ubuntu2+salami1` 未受影响），验证记录见 `build/libcamera-salami-20261225-af/field/`：
+    - **手动对焦**：`imx890`（`ak7377 3-000c`）、`imx581`（`ak7377 4-0074`）、`imx709`（`dw9800s 5-000c`）下发 `lens-position` `0.0 / 4.0 / 7.0`，读回物理寄存器分别为 **`0 / 409 / 716`**（重启后复测 `5.0` → **`512`**）。
+    - **连续自动对焦（CDAF）**：三颗后摄 80 帧实测均 `RC=0`、无 NaN/除零、无反复抽焦；`imx890` 实测抓到 11 档完整粗扫曲线（暗场 `luma≈79.9`，`score=0.4066→0.4907`，ratio `1.21`），因保守阈值 `minContrast=12.0` 安全回落停靠 `hyperfocal`（`220 / 300 / 350`）。后续亮场复核只需微调 `/usr/share/libcamera/ipa/simple/*.yaml` 中 `minContrast` 即可，无需重编。
+    - **前摄与切换**：`s5k3p9` `FRONT_RC=0 LENS_LINES=0 WARNS=0`；GPU SoftISP 12/12 切换压测 **`PASS=12/12 FAIL=0`**，无 CCI/VCM/SMMU 错误。
+- **硬件编码录像与闪光灯校验**（`recording-verify-pre-af.txt`）：
+  - **1080p30 H.264 + AAC MP4**（`libcamerasrc` GPU SoftISP → `v4l2h264enc` + `pulsesrc` → `voaacenc` → `mp4mux`）：`1920x1080 h264` 137 帧 / 4.25s + `aac` 204 帧 / 4.35s（4.4 MB），`ffmpeg` 解码零错。
+  - **720p30 H.265/HEVC + Opus MKV**（`v4l2h265enc` + `opusenc`）：`1280x720 hevc 30/1` + `opus`（4.82s，2.5 MB），解码零错。
+  - **GNOME Snapshot 同款 `encodebin`（`video/quicktime:video/x-h264:audio/mpeg` 经 PipeWire `imx890`）**：`v4l2h264enc` 优先级（`primary + 1 = 257`）高于 `openh264enc`（`64`），显式 `framerate=30/1` 时自动选通 `v4l2h264enc0` + `lamemp3enc0`，产出 `1280x720 h264 30/1`（134 帧 / 4.47s = **30.00 fps**）+ `mp3`（158 帧 / 4.13s，12 MB），解码零错。
+  - **闪光灯/手电筒**：`/sys/class/leds/white:flash/brightness` 安全脉冲 `32 → 0`（0.3s），`flash_fault=''`、无新 PMIC/LED 错误。
+- **冷启动 WirePlumber 相机识别竞态修复与冷重启复验**（[`config/salami-camera/salami-camera-bringup.service`](../config/salami-camera/salami-camera-bringup.service)、[`scripts/peripherals/refresh-wireplumber-cameras.sh`](../scripts/peripherals/refresh-wireplumber-cameras.sh)，日志 `cold-boot-verify.txt`）：
+  - `salami-camera-bringup.service` 增加 `ExecStartPost` 刷新未识别 `[libcamera]` 的活跃用户 WirePlumber 会话。
+  - 冷重启后 `SYS_STATE=running`、**失败单元 `0` 个**、`PSTORE=0`、`SEVERE_DMESG=0`、`BOOT_A`/`BOOT_B` 未变、9 项核心服务全部 `active`、`zram0=2G`；`_greetd`（`seat0`）冷启动自动枚举全部 **4 路 `[libcamera]`**；复测 `imx890` `lp=5.0 -> 512`、四路 `libcamerasrc` 均 `rc=0 eos=1`、`1920x1080` H.264 硬编 112 帧 / 3.73s（**30.01 fps**）、解码零错。
+- **待机主现场确认**：实屏预览与切换体验、亮场近/远景自动对焦（含按实景 `score` 微调 `minContrast` YAML）、录一段 10 秒带声视频回放、闪光灯实际亮度和色彩校准矩阵精调。
+
+## 12 月 25 日统一内置升级（`unified-v2` 与网络/共享/远程桌面套件）
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64（`phb110-ubuntu-userdata-20261205T050700Z`）、Linux `7.3.5-salami-phosh-adsp-rpmh-trial`。机主于 2026-12-25 明确授权无人值守完成本次无损原位统一升级。
+
+- **候选镜像与配套摘要（`unified-v2`，清单 [`config/phb110-unified-20261224.sha256`](../config/phb110-unified-20261224.sha256)）**：
+  - `boot.img`：`6bfd4116507f021fe8d11588608c6ee659eb46658c585655772a440acf905b6e`（`201326592` 字节，AVB 验证通过）
+  - `kernel.notes`：`631024ee5bddea5339e486e913930746f4f59e940fe7c94b800504aec686e8b0`
+  - `combined/runtime.sha256`：`e170fdf9edba165d0b6e6b84e09e6dafefb3ecefec72175b6e41c129bc04d01a`
+  - 说明：`v1`（`b71016cf...`）临时试启动时捕获 `voice/mounted.sha256` 未同步更新导致 `salami-voice-prepare.service` 校验失败；已在 `scripts/peripherals/build-phb110-unified.sh` 修复并重打包为 `unified-v2`（`v1` 归档为 `build/unified-20261224-01/boot-v1-superseded.img`）。
+  - 保留回退基线：`split-cam1`（`15a77e4333e4a8c9e8f0fdd7e4dfa0b0d896795bab23a445894d3a75e75463b7`）、`split1`（`295225e10b806e48ffc9ac9b4d432e9b8a541e752c853c0932104f6d9e233c3e`）、`k2`（`8bfc017f64f4f98782a3b004d151fe4f78ef37579fad7cfd2db30d1b321acd46`）；原 `.bak-pre-unified` 备份与 `/var/lib/salami-hall-backup-pre-unified` 完整保留。
+- **试启动、刷写与持久启动验收（`build/unified-20261224-01/field/`）**：
+  1. 推送 `v2` 兼容校验（`salami-audio-fix/apply`、`salami-ssc-display` 4 行 `boards` 与 `early.sha256`、`phb110-dockerd`），`fastboot boot` 临时启动 `unified-v2`（`fastboot-trial-v2.log`）：`verify_unified.py trial` 全过（`trial-verify.txt`）——`ALL_VERIFY_TRIAL_PASS`，`salami-voice-prepare`/`router` 均为 `active`、`PCM_COUNT=5`、`APM_TIMEOUT=0`、`GPR_UNREG=0`、`SPF ready before APM registration=1`、四摄 12/12 切换 **`PASS=12/12 FAIL=0 GST_RC=0`**、`ZERO_NEW_ERRORS`、17/17 扩展模块就绪、IRQ14→CPU1 / IRQ163→CPU2、`PSTORE 0`、`SEVERE_DMESG=0`。
+  2. 更新重建后的霍尔三档拨杆模块（含 90s/30s 超时）后，执行 `flash_boot_a.py` 原子写入 `boot_a`（`sde13`）：`BOOT-GUARDS-VALID`、`BACKUP-VERIFIED`、`WRITE-AND-READBACK-VERIFIED 6bfd4116...`、`BOOT_B_VERIFIED 82f66327...`、`SIX_LUN_GPT_VERIFIED`、`ALL-READ-ONLY`（`flash-log.txt`）。
+  3. 普通重启后验收（`installed-verify.txt`）：`SYS_STATE=running`、**失败单元 `0` 个**、`TRIAL=no`、`BOOT_A=6bfd4116...`、`BOOT_B=82f66327...`、`SIX_LUN_GPT_OK`；`salami-ssc-display.service` 成功退出（`status=0/SUCCESS`）且 `iio-sensor-proxy` 实时输出加速度、光感（36 lux）、距离（`near: 0`）与指南针航向；`salami-hall-slider.service=active`、`/dev/input/salami-alert-slider` 在位并读到初始档位 `2`；`salami-charge-limit.service` 校验 `75/80` 后成功退出。注：`imx581` 在 CPU SoftISP 下复现 1/12 及单测 1/3 偶发上游 `libcamera` `std::array<double, 1024>` 断言（内核 `ZERO_NEW_ERRORS`）。
+- **用户态网络/共享/远程桌面套件部署与冷重启验收**：
+  - 通过 `scripts/deploy-salami-net-suite.sh` 以 `--no-install-recommends` 安装（`dbus-daemon=1.16.2-2ubuntu4.1` 保留、`dbus-broker` 未安装、`libavcodec62=7:8.0.1-3ubuntu2+salami1` 与 `libcamera0.7=0.7.0-1ubuntu2+salami1` 保留、`nfs-ganesha=6.5-8` 保持 `disabled`/`inactive`）。初始随机 16 位密码仅保存在本机 `/etc/salami/secrets/initial-password`（`0600 root:root`），未在任何日志或回复中打印。
+  - 冷重启全链路实测（`final-live-verify.txt`、`final-live-verify-fix.txt`）：
+    - 节点身份与安全：`HOSTNAME=node-bf3d`（持久化于 `/etc/salami/hostname`），`apparmor=active`（179 profiles），`/dev/zram0` = `2G lz4` swap，`inet salami_net_guard` 阻止 `rmnet*`/`wwan*` 访问共享/发现/远程桌面端口，`docker0`（`172.17.0.1/16`）与 NAT 完整保留。
+    - 默认状态：`smbd`、`salami-wsdd`、`avahi-daemon`、`salami-net-guard`、`apparmor`、`salami-node-identity` 均 `active`/`enabled`；`nfs-server`、`nfs-ganesha`、`salami-webdav`、`salami-vnc`、`cockpit.socket` 均 `inactive`/`disabled`（`apache2` 屏蔽/未装）；Avahi 广播仅含 `salami-smb.service` 与 `salami-ssh.service`。
+    - 跨协议烟测：SMB3 拒绝匿名、认证 CIFS 读写 `1000:1000` 通过；NFSv4 启用后读取 SMB 文件并写入 `1000:1000` 文件、关闭后移除广播；WebDAV 启用后 HTTP `8085` / HTTPS `8443` 匿名均 `401`、认证读取 NFS 文件与 PUT(`201`)/DELETE(`204`) 通过、关闭后移除广播；VNC 启用后 `:5901` 返回 `RFB 003.008 SEC_TYPES=[2]`（VncAuth）及 `1920x1080`、关闭后干净停止；Cockpit 启用后 `:9090` 返回 `200`、关闭后停用；测试文件已清理。
+    - 实机捕获并当场修复 3 项细节（已同步回仓库）：(1) `config/salami-net-suite/salami-wsdd.sh` 去掉互斥参数 `-4 -6` 恢复双栈监听；(2) `config/salami-net-suite/salami-vnc.service` 增加 `SuccessExitStatus=0 15 143` 消除停服误报 `failed`；(3) `config/salami-net-suite/avahi-daemon-salami.conf` 在 `deny-interfaces` 中排除 `docker0`，使 `node-bf3d.local` 正确解析到局域网/USB 地址（`192.168.77.2`）。
+    - 冷重启硬件基线：`SYS_STATE=running`、零失败单元、`PSTORE=0`、`SEVERE_DMESG=0`、`IRQ 14 apps_rsc -> CPU1`、`IRQ 163 ufshcd -> CPU2`、`APM_TIMEOUT=0`、`GPR_UNREG=0`、`PCM_COUNT=5`、语音双服务 `active`、`HALL_SVC=active DEV=PRESENT`、`SENSOR_SVC=active`、`WIFI_CARRIER=1`、`USB_SPEED=high-speed`、`BT_POWERED=yes`、`CHARGE=75/80`；四路 `libcamerasrc` 实测均 `rc=0 eos=1`（注：本次冷重启后 `_greetd` 的 `wpctl status` 显示 `[v4l2]` 节点、`gst-device-monitor-1.0` 计数为 `0`，建议机主在打开相机 App 时顺手复核）。
+- **未目视/现场确认项**：无人值守运行，实屏显示与登录界面、实体三档拨杆手感与振动反馈、外放/录音实听、相机 App 实时取景（含 `imx581` GPU SoftISP 体验）及实机蓝牙配对均列为待机主确认。
+
+## 12 月 25 日摄像头校准升级（`libcamera +salami1` GPU SoftISP）与 Immich 原生 NPU 常驻落地
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64（`phb110-ubuntu-userdata-20261205T050700Z`）、Linux 7.3.5 `split-cam1`（`boot_a` SHA-256 保持 `15a77e4333e4a8c9e8f0fdd7e4dfa0b0d896795bab23a445894d3a75e75463b7` 未改写；未改动 `build/unified-20261224-01/`）。
+
+- **摄像头 `libcamera 0.7.0-1ubuntu2+salami1` 与 GPU SoftISP**（[`patches/libcamera/`](../patches/libcamera/)、[`scripts/peripherals/build-phb110-libcamera.sh`](../scripts/peripherals/build-phb110-libcamera.sh)，产物 `build/libcamera-salami-20261225/`，原版 `0.7.0-1ubuntu2` `.deb` 备份于 `build/camera-opt-20261225/stock-debs/`）：
+  - 在 Ubuntu `resolute` 源包上补入四颗传感器（`imx890`、`imx581`、`imx709`、`s5k3p9`）的 `CameraSensorProperties`、`CameraSensorHelper`（实测验证 10-bit 黑电平 `64` / `4096` 与各自硬件模拟增益曲线）与 Simple IPA 调优 YAML（锁定 `blackLevel: 4096` + `Awb` + 初始保中性 D65 `Ccm` 矩阵（行和 `1.000`，待亮场色卡精调）+ `Adjust` + `Agc`）。
+  - WSL ARM64 构建确认 `SoftISP support : true`、`SoftISP GPU acceleration : true`，5 个 IPA 模块均通过 `ipa_verify` 签名校验。
+  - 部署至 PHB110 后，24 组多分辨率（`640×480`、`1280×960`、`1920×1080`）× 四摄 × `cpu`/`gpu` 基准全部 **`warns=0`**（消除全部 `No static properties available`、`uncalibrated.yaml`、`Failed to create camera sensor helper` 与签名警告）；暗光下黑电平从误猜的 `12/255` 锁定为硬件值 `16/255`（`0.0627451`），暗场 `luma_p50` 由 `38.4` 降至 `1.7–8.1`。
+  - 关键对照：启用 `Ccm` 后，`imx581 cpu 1280×960` 异常退出（`rc=134`）且多颗镜头暗光通道失衡；**Adreno GPU eGL SoftISP 12/12 基准全部 `rc=0` 通过**、三色比例稳定（`r/g 1.12–1.43`、`b/g 1.07–1.37`）。已将 `/etc/systemd/user/wireplumber.service.d/99-salami-camera.conf` 切换为 `LIBCAMERA_SOFTISP_MODE=gpu`。
+  - 12/12 四摄切换压测（含背靠背与 >2.2s 空闲 `imx581`↔`imx890`）：`gpu` 与 `cpu` 均 **`PASS=12/12 FAIL=0`**，真实内核错误 `0` 条；PipeWire 桌面会话（`_greetd`）打开 Adreno OpenGL ES 3.2 Mesa 26.2.4 枚举 4 路 `[libcamera]` 并通过 `pipewiresrc` 出流（`build/camera-opt-20261225/after/`）。
+- **Immich 原生 Ubuntu Hexagon v73 NPU 推理与常驻服务**（[`scripts/peripherals/salami-cdsp-npu.sh`](../scripts/peripherals/salami-cdsp-npu.sh)、[`config/salami-npu/`](../config/salami-npu/)、[`scripts/peripherals/install-salami-npu.sh`](../scripts/peripherals/install-salami-npu.sh)，日志 `build/immich-npu-20261225/`）：
+  - 直接复用原版未修改 `immich-machine-learning:qnn`（`onnxruntime 1.31.1`、`onnxruntime-qnn 2.8.0` / QNN `2.52.0`），通过 `salami-cdsp-npu.service` 在私有挂载命名空间运行 glibc `cdsprpcd` 并向容器只读挂载 `soc_id=603`、`machine=QCS8550`、配套 QNN `2.52.0` `libQnnHtpV73Skel.so`、原厂 `dsp_a` shell 及宿主 `libatomic.so.1`（补齐 `libatomic.so.1` 后解除 QNN profiling `SetupBackend failed`）。宿主保持 `soc_id=519`、`machine=SM8550`、`/usr/lib/rfsa` 不存在。
+  - 修复 `salami-cdsp-npu.sh` 启停过程中的两处缺陷（`</dev/null` 覆盖 heredoc、`cdsprpcd` 继承 `flock` FD 导致 `stop` 超时），修复后 `systemctl stop` 秒级完成（`cdsp=offline`、`/dev/fastrpc-cdsp` 移除、`/run/salami-npu` 清空）。
+  - 编写零拷贝透明挂钩 `salami_qnn_hook.py`（自动将 `buffalo_l` v2 与 CLIP v2 视觉模型首部 `uint8 Cast→Transpose(→Sub)` 剥离为共享 `model.safetensors` 的轻量 `.salami-nchw.onnx` 侧车并在 CPU 预处理），**四颗模型均取得 QNN `qnn.csv` 硬件 `EXECUTE` / `accelerator (execute) time` 计时证明并通过端到端 HTTP `POST /predict`**：
+    - 人脸检测 `buffalo_l` v2：`120` 节点、`0` CPU、纯 HTP `19.1–23.3 ms`（CPU `394–414 ms`）；识别 `133` 节点、纯 HTP `7.5–8.9 ms`（CPU `254–274 ms`）；合并 `/predict` 热身中位数 **`58.0 ms` vs CPU `605.3 ms`（10.4×）**、`box_delta=0.0 px`、`score_delta=0.000032`、`cosine=0.99996335`。
+    - 智能搜索 CLIP `ViT-B-32__openai` v2 图像：`266` 节点、纯 HTP `9.1–10.9 ms`（CPU `103–107 ms`）、`/predict` 热身中位数 **`48.3 ms` vs CPU `151.4 ms`（3.1×）**、`cosine=0.99997015`（修复前直跑 uint8 为 `0.45796`）。
+    - 智能搜索 CLIP `ViT-B-32__openai` v2 文本：`266` 节点、纯 HTP `8.7–10.3 ms`（CPU `71.9–74.5 ms`）、`/predict` 热身中位数 **`31.0 ms` vs CPU `100.2 ms`（3.2×）**、`cosine=0.99999533–0.99999595`，Top-1 排序与 CPU 完全一致。
+    - 无 `/dev/fastrpc-cdsp` 时自动回退 `CPUExecutionProvider`，HTTP 200 返回精确框与分数。
+- **冷重启回归（2026-12-25 03:00–03:03）**：
+  - `boot_a` 摘要未变（`15a77e43...`），`audio_apm_gpr_errs=0`，`real_kerrs=0`，`salami-cdsp-npu.service` 冷启动一次 `active` 并通过 `docker compose -f docker-compose.immich-ml-npu.yml` 复验全部 4 颗模型（人脸 `62.1/69.3 ms`、CLIP 图像 `46.1/55.9 ms` `cos=0.99997015`、CLIP 文本 `cos=0.99999533–95`）。
+  - 捕获既有偶发竞态：本轮冷启动中 `salami-prepare-gpu.service` 在 `03:00:37` 出现 `adreno 3d00000.gpu: deferred probe timeout`（`reprobe-gpu` 的 `udevadm wait --timeout=5` 偏短），导致初次未生成 `renderD128`；执行 `systemctl restart salami-prepare-gpu.service` 后立即恢复 `card1`/`renderD128`，重启 `wireplumber pipewire` 后 **`failed_units=0`**、枚举 4 路 `[libcamera]`、**`POST_BOOT_PIPEWIRE_GPU=PASS`**、**`POST_GPU_RETRY_SWITCH PASS=12/12 FAIL=0 WARNS=0`**。已将 `salami-cdsp-npu.service` 调整为 `After=local-fs.target multi-user.target salami-prepare-gpu.service greetd.service` 以避免与早期 GPU 探测争抢；实屏目视与亮场色卡精调待机主醒后复核。
+  - 已知既有差异：`salami-hall-slider.service` 在 `split-cam1` 上因板级校验表不匹配被跳过（已在未刷入的 `unified-20261224-01` 中修复，本轮未改动内核与拨杆包）。
+
 ## 12 月 24 日四摄切换卡死修复与内置常驻集成（split-cam1）
 
 目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64（`phb110-ubuntu-userdata-20261205T050700Z`）、Linux 7.3.5。
@@ -23,6 +149,19 @@
   - 按 `partition-check.sh` 规范仅写入 `boot_a`（`sde13`，192 MiB，`conv=fsync,notrunc`、`flushbufs`、恢复 `sde`/`sde13` 只读），`O_DIRECT` 全量回读 SHA-256 为 `15a77e4333e4a8c9e8f0fdd7e4dfa0b0d896795bab23a445894d3a75e75463b7`，`boot_b`（`82f66327...`）及六盘主备 GPT 全部匹配未变（`build/split-camera-20261224/split-cam1/flash-log.txt`）。回退基线保留 `split1`（`295225e10b806e48ffc9ac9b4d432e9b8a541e752c853c0932104f6d9e233c3e`）与 `k2`（`8bfc017f64f4f98782a3b004d151fe4f78ef37579fad7cfd2db30d1b321acd46`）。
   - 普通重启（非 `fastboot boot`）后 `ALL_VERIFY_INSTALLED_PASS`（`build/split-camera-20261224/split-cam1/installed-verify.txt`）：`NOTES=e643efa2...`、`TRIAL=no`、**`SYS_STATE=running`、`FAILED_UNITS=` 为空**、`salami-ssc-display.service` 与全部 10 项核心服务 `active`、`apps_rsc` IRQ14 在 CPU1 / `ufshcd` IRQ163 在 CPU2、`apm_timeout=0`、`gpr_unreg=0`、`severe=0`、`pstore=0`、`docker0` 就绪、Wi-Fi `carrier=1`、USB `high-speed`、`BT_HCI0 Powered: yes`、限充 `75/80`、7 个相机/heap 模块与 `/dev/dma_heap/linux,cma -> system` 就绪、PipeWire 冷启动自动枚举 4 路 `[libcamera]`（`s5k3p9`/`imx709`/`imx581`/`imx890`）、GStreamer `libcamerasrc` 12/12 切换通过（0.25–0.48s，`ZERO_NEW_ERRORS`、`crc_at_1_10_20_30=0/0/0/0`、`read err=0`、`stop=0 rails=0`）。
 - **边界与待验**：本轮刷写后普通重启尚未目视实屏，待机主解锁屏幕打开“相机”应用复核四摄预览与切换画面；#1 色彩与亮度校准仍暂缓。顺带记录：从 `cam-app7` 返回 `split1` 时偶发一次显示 `enc35 frame done timeout`（与摄像头改动无关），一次普通重启后 `DPU_ERRS=0` 恢复正常。
+
+## 12 月 24 日三段拨杆冷启动超时修复
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64（`phb110-ubuntu-userdata-20261205T050700Z`）、Linux 7.3.5 `split1`。
+
+- **根因与改动**：2026-12-24 排查 7 次冷启动仅 2 次一次成功，其余 5 次中 3 次在 `ExecStartPre` 撞上原 `TimeoutStartSec=25s`、2 次在已绑定输入设备后撞上 `ExecStartPost` 的 `udevadm wait --timeout=5`（开机高负载窗口为 `32s–80s`，而开机完成后手动重试仅需约 `1.5s`）。未提高 CPU 优先级以免挤占早期 `salami-ssc-display.service`，也未添加 `Restart=on-failure` 以免反复卸载设备树覆盖触发内存保留警告。本次将 [salami-hall-slider.service](../config/salami-hall-slider.service) 调整为 `TimeoutStartSec=90s` / `TimeoutStopSec=30s`，将 [salami-hall-runtime.conf](../config/salami-hall-runtime.conf) 的 `udevadm wait` 调整为 `--timeout=30`，并将 [probe-salami-hall-runtime.sh](../scripts/probe-salami-hall-runtime.sh) 供电等待增至 20 次、[hall-slider-probe.sh](../scripts/initramfs/hall-slider-probe.sh) 识别与绑定等待增至 15 次（保留 POSIX `/bin/sh` 兼容）。
+- **构建与离线回归**：通过官方 `scripts/build.sh phb110` 重建为 `phb110-mobile-20261224T142228Z-d6f794fc4e2b`（`salami-hall-slider 1+20261224142155`，`mobile.tar.gz` SHA-256 为 `b0b51d8fb861e5296335a6d472b9b123273021d3049769db9f9dc0f90f774242`），本机留档在 [build/phb110-mobile-20261224-slider-fix/](../build/phb110-mobile-20261224-slider-fix/)，保留原 `build/phb110-mobile-20261216-104835Z/` 供回退。已核验包内新超时参数、`SHA256SUMS`、`upgrade.py verify`、以及完整 [test-phb110-mobile.sh](../scripts/probes/test-phb110-mobile.sh)（含升级拒绝检查、`split1 → k2 → split1` 配对校验与 `verify-phosh.sh` 外置根 ARM64 QEMU 回归），全部通过。
+- **实机部署与连续 3 次冷启动验证**：未刷写分区、未切槽、未改动内核。经 `upgrade.py preflight` / `install` 部署（旧私有快照保留于 `/var/lib/.salami-ssc-kjz_7t9_/previous`），`dpkg --audit` 与 `dpkg --verify` 均为空，`boot_a` SHA-256 保持 `295225e10b806e48ffc9ac9b4d432e9b8a541e752c853c0932104f6d9e233c3e`。随后连续 3 次普通冷启动均一次性通过（`system_state=running`，失败单元 `0` 个，`Result=success`，`NRestarts=0`）：
+  1. [第 1 次](../build/phb110-mobile-20261224-slider-fix/field/reboot-1.log)：`31.88s` 启动 → `59.20s` 供电就绪 → `76.62s` 绑定 `event3` → `79.29s` 完成（约 `47.41s`）；`upgrade.py check` 通过。
+  2. [第 2 次](../build/phb110-mobile-20261224-slider-fix/field/reboot-2.log)：`37.03s` 启动 → `68.06s` 供电就绪 → `80.28s` 绑定 `event3` → `80.87s` 完成（约 `43.84s`）。
+  3. [第 3 次](../build/phb110-mobile-20261224-slider-fix/field/reboot-3.log)：`34.57s` 启动 → `59.61s` 供电就绪 → `73.72s` 绑定 `event5` → `74.17s` 完成（约 `39.60s`）；`upgrade.py check` 通过。
+  三次均确认 `mxm1120_slider` 与 `salami_hall_runtime_overlay` 已加载、`/dev/input/salami-alert-slider` 具备 `FEEDBACKD_TYPE=alert-slider` 与 `:uaccess:seat:` 标记、初始 `ABS_SND_PROFILE=2`、`salami-ssc-display.service` 为 `success`，`iio-sensor-proxy`、`bluetooth`、`greetd` 和 `ssh` 均为 `active`。内核日志仅见首次应用覆盖时的两条常规 `OF: overlay: WARNING: memory leak` 提示，未发生卸载重试。
+- **边界与待验**：本轮为无人值守远程重启，未目视实屏，未现场验证实体三档拨动、振动反馈和 Phosh 顶部提示浮层。
 
 ## 12 月 24 日音频 APM 超时与 GPR 端口未注册报错修复
 
@@ -52,7 +191,7 @@
 
 - **根因与改动**：2026-12-17 安装构建依赖时 `dbus-daemon` 升至 `1.16.2-2ubuntu4.1`，而 `dbus-user-session` 留在 `1.16.2-2ubuntu4`，依赖分支拉入了 `dbus-broker 37-5` 并创建 `/etc/systemd/{system,user}/dbus.service` 软链接替换原总线。此后冷启动屡次在蓝牙 `hci0` 枚举并拉起 `bluetooth.target` 时出现 `systemd[1]` API bus 断连，本次开机进一步落入 unit load 阶段导致 `bluetooth.service` 停在 `LoadState=error`（`ENOTCONN`）、`hci0` 保持 `DOWN`。经 USB NCM SSH 升级 `dbus-user-session` 至 `1.16.2-2ubuntu4.1` 并卸载、`dpkg --purge dbus-broker`，清理上述两处软链接回退到 `/usr/lib/systemd/{system,user}/dbus.service`（`dbus-daemon`）；`dpkg --audit` 与 `apt-get check` 均通过，保留 `/var/cache/apt/archives/dbus-broker_37-5_arm64.deb` 供离线回退。未刷写分区、未切槽、未改内核。
 - **冷启动验证**：21:27 普通重启后复核系统与用户总线均运行 `dbus-daemon`（无 `dbus-broker`），`journalctl -b _PID=1` 中 `Got disconnect on API bus` / `NameOwnerChanged` / `Transport endpoint is not connected` 为 0 条。`bluetooth.service` 自动变为 `loaded` / `active (running)`，`salami-bluetooth-address@hci0.service` 成功，`hci0` 为 `UP RUNNING`、`Powered: yes`、`errors: 0`，PipeWire/BlueZ A2DP 端点（LDAC、aptX HD、aptX、Opus、SBC、FastStream 等）已注册。10 秒扫描正常发现附近设备（首轮 16 台，复扫输出 21 台 / 列表 18 台）。
-- **边界与待验**：当前 `split1` 内核已开 `BT_HIDP` 与 `BT_LE`，未启用 `CONFIG_BT_RFCOMM`（HFP 免提）与 `CONFIG_UHID`（BLE HID 键鼠）；日志仍提示 `bnep` 与 `RFCOMM` 不支持。实体蓝牙配对、音频播放、断线重连及本次重启的实屏画面未验证。同次重启观察到 `systemctl is-system-running` 为 `degraded`，唯一失败单元为 `salami-hall-slider.service`（驱动已绑定并创建 `/dev/input/event3`，但 `udevadm wait --timeout=5 /dev/input/salami-alert-slider` 超时），待另行排查。
+- **边界与待验**：当前 `split1` 内核已开 `BT_HIDP` 与 `BT_LE`，未启用 `CONFIG_BT_RFCOMM`（HFP 免提）与 `CONFIG_UHID`（BLE HID 键鼠）；日志仍提示 `bnep` 与 `RFCOMM` 不支持。实体蓝牙配对、音频播放、断线重连及本次重启的实屏画面未验证。同次重启观察到 `systemctl is-system-running` 为 `degraded`，唯一失败单元为 `salami-hall-slider.service`（驱动已绑定并创建 `/dev/input/event3`，但 `udevadm wait --timeout=5 /dev/input/salami-alert-slider` 超时），随后已于 [12 月 24 日三段拨杆冷启动超时修复](#12-月-24-日三段拨杆冷启动超时修复)中修复并通过连续 3 次冷启动复验。
 
 ## 12 月 16 日 NFS 服务端
 

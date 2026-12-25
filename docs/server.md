@@ -4,6 +4,43 @@
 
 12 月 16 日，[split1 服务器联合版](phb110-split-server-2026-12-16.md)先通过 ARM64 QEMU，再在 PHB110 完整 Ubuntu 上一次启动通过 CPU 与 I/O 限速、SMB、WireGuard、Docker 双栈网络、Cockpit、ZRAM 和策略路由。手机已回到原 split1，新增功能未常驻。前期[独立测试和纯内存探针记录](phb110-server-2026-12-16.md)保留作对照。下方的在线工具安装脚本不会更换内核或开启这些内核选项。
 
+## 12 月 25 日与普通 Linux 服务器的差距核对（只读）
+
+09:04 经 USB NCM（`192.168.77.2`）只读采样，未改任何配置。`node-bf3d`，Linux `7.3.5-salami-phosh-adsp-rpmh-trial`，Ubuntu 26.04.1，`running`、零失败单元，本次启动约 1 h 12 min（07:29–07:52 间验收重启 5 次）。8 核、可见内存 14 GiB、ZRAM 2 GiB LZ4 未使用；根 `/dev/sda14` ext4 449 G 已用 8.1 G；cgroup v2 控制器 `cpuset cpu io memory hugetlb pids`；AppArmor 开、Docker 29.1.3（overlayfs、seccomp、cgroupns），当前无任何容器。Wi-Fi 5 GHz 160 MHz、-29 dBm、2401.9 Mbit/s，但 `iw reg get` 为 `country 00`（未设国家码）。电池 62 %、充电中、限充 80、循环 5 次，温度 22.9 °C，cpu7 中区 68.8 °C（空载）。
+
+| 差距 | 现场证据 |
+| --- | --- |
+| 卡死不能自愈 | 无 `/dev/watchdog`，`RuntimeWatchdogUSec=0`；`CONFIG_HARDLOCKUP_DETECTOR` 未开，`softlockup_panic=0`、`hung_task_panic=0`（`panic=10`）；pstore 为空；无 BMC/IPMI 带外 |
+| 存储单点、无健康指标 | 单颗 UFS，未找到 `life_time_estimation_*`/`pre_eol_info`，无 `smartctl`；无 RAID，业务数据无异机备份 |
+| 无硬件虚拟化 | `/dev/kvm` 缺失，`HYP mode not available` |
+| 监控/网络特性缺口 | `CONFIG_PSI` 未开；`HTB`、`CAKE`、`IPVLAN`、`VXLAN`、`BONDING` 未开；`MODULE_SIG`、`IMA` 未开 |
+| 更新链 | 20 个 `+salami` 自定义包（内核、Phosh/Phoc、libcamera、FFmpeg、ModemManager 等），`/etc/apt/preferences.d/` 仅 `salami-mozilla`，无防覆盖钉选；`unattended-upgrades` 未安装；`apt list --upgradable` 88 行；换内核仍需 Fastboot 写 `boot_a`，无启动菜单式自动回退 |
+| 暴露面 | `PasswordAuthentication yes`；NFS 默认关但 `rpcbind` 在 `0.0.0.0:111` 监听；`salami_net_guard` 只挡蜂窝口 |
+| 蜂窝备用出口 | ModemManager `state: failed`，`failed reason: sim-missing`（待确认卡是否在位） |
+| 小问题 | avahi 找不到 `/services/salami-{ssh,smb,vnc}.service`（路径拼接错误，服务发现条目未发布）；`arm-smmu 3da0000` 探测 `-110`；`remoteproc2` 固件 `-2` |
+
+### 软件支持缺口（09:08 只读复核 `/proc/config.gz` 与命令）
+
+- **需改内核**：`VXLAN`、`GENEVE`、`IPVLAN`（k3s 默认 flannel VXLAN、Docker Swarm/overlay 不可用）；`PSI`、`CGROUP_MISC`（systemd-oomd、K8s 压力指标）；`FTRACE`、`KPROBES`，无 `/sys/kernel/btf`、`/sys/kernel/tracing`（bpftrace、perf 跟踪、Falco/Tetragon/Cilium 类 eBPF 工具）；`NET_SCH_HTB`、`NET_SCH_CAKE`、`NET_CLS_BPF`（tc 限速/QoS）；`MD_RAID1`/`RAID456` 未见、`DM_SNAPSHOT`、`DM_THIN_PROVISIONING`、`DM_INTEGRITY`、`DM_VERITY`、`BCACHE`（软 RAID、LVM 快照/精简卷）；`USERFAULTFD`、`CHECKPOINT_RESTORE`（CRIU 容器热迁移）；`SECURITY_LANDLOCK`；`ISCSI_TCP`、`TARGET_CORE`、`CEPH_FS`、`BLK_DEV_RBD`；`PPP`、`L2TP`、`MPTCP`；`F2FS_FS`、`ISO9660_FS`、`QFMT_V2`；`SMB_SERVER`（ksmbd，已有 Samba 可替代）。
+- **已具备内核基础**：BTRFS、NTFS3、exFAT、EROFS、FUSE、OverlayFS、NBD、io_uring、KSM、THP、NUMA、IP_SET、IPVS、Macvlan、VLAN、TUN/TAP、WireGuard、NF_TABLES、多路由表、AUDIT、Seccomp、kexec_file、USB 网卡 RTL8152/AX88179/LAN78XX/R8169。
+- **仅缺软件包（apt 可装）**：perf/strace/gdb/tcpdump/iperf3/fio/sysstat/iotop/mtr/nmap、podman/buildah/skopeo、restic/borg/rclone、btrfs-progs/mdadm/lvm2、ufw/fail2ban/auditd、prometheus-node-exporter/netdata、nginx/caddy/certbot、数据库、tailscale；GPU 计算未配置（无 OpenCL vendor、未装 clinfo/vulkaninfo），`DRM_ACCEL` 未开（NPU 走 fastrpc）。
+- **平台限制**：无 TPM（`TCG_TPM` 未开且无硬件接口）、无 KVM、无硬件看门狗。
+
+### 基础生态缺口（09:16 只读复核）
+
+- **启动与固件**：无 `/sys/firmware/efi`，仅设备树（`OnePlus 11 (salami)`）；无 GRUB/shim/Secure Boot、无 `flash-kernel`，内核经 Fastboot 写 `boot_a`；无 fwupd，基带/DSP/GPU 固件随原厂底包或手工提取，`/lib/firmware` 277 M 仅 `linux-firmware-qualcomm-{graphics,wireless}` 来自 Ubuntu。
+- **内核来源**：未装 `linux-image-generic`（候选 `7.0.0-56.56`），运行项目自建 `7.3.5`，仓库 `patches/` 102 个补丁；树外模块 `phb110_vcm phb110_aux mxm1120_slider salami_hall_runtime_overlay qcom_iris msm`，`tainted=4100`（含 OOT 位）；Ubuntu 安全通告/Livepatch 不覆盖。
+- **模块生态**：无 `/lib/modules/$(uname -r)/build`、未装 headers 与 `dkms`、`IKHEADERS` 未开，第三方驱动（DKMS 包、ZFS 等）无法本机编译。
+- **崩溃诊断**：`kdump-tools` 未装（`CRASH_DUMP=y`/`KEXEC_FILE=y` 已具备）；pstore 为空、无看门狗；`apport`/`needrestart`/`unattended-upgrades` 均未装。
+- **发行版集成**：无 snapd；`ubuntu-server`/`ubuntu-standard` 元包未装（桌面最小派生）；`netplan.io` 有但网络由 NetworkManager + `systemd-networkd(usb0)` 混管；20 个 `+salami` 包分叉 Ubuntu 版本，无钉选。
+- **硬件抽象**：无 ACPI/SMBIOS（`dmidecode`、多数基于 DMI 的工具无输出），hwmon 52 项但无 lm-sensors 配置，UFS 无健康描述符读取。
+
+### 崩溃现场留存方案（09:18 只读核对，未改动）
+
+- **已具备**：DT `ramoops@e2000000`（2 MiB，`ecc: 0`）已注册为 pstore 后端，`PSTORE_CONSOLE`/`PMSG` 开；`systemd-pstore.service` 因目录为空跳过；`/var/log/journal` 持久；`kernel.panic=10`、`panic_on_oops=1`、`watchdog=1`、`watchdog_thresh=10`、`sysrq=176`。warm reset 后 ramoops 内容是否被 XBL 保留**未验证**。
+- **缺口**：`softlockup_panic=0`、`hung_task_panic=0`、`panic_on_rcu_stall=0`；`hung_task_timeout_secs=20` 过短（启动期 RPMh/UFS 等待约 122 s，直接开 `hung_task_panic` 会致重启循环，须先放宽到 ≥ 300）；`Hard watchdog permanently disabled`（`ARM64_PSEUDO_NMI` 关、无 buddy 检测器）；DT 无 `soc@0/watchdog@*`，`QCOM_WDT=m` 无设备，`GUNYAH_WATCHDOG` 未开（Gunyah 管 APSS 看门狗，需改内核验证）；kdump 需 `crashkernel=` 写入启动镜像 cmdline，Gunyah + 多 remoteproc 下 kexec 可行性未知。
+- **分步**：① 免刷机：装 `systemd-coredump`、`needrestart`、`update-notifier-common`，sysctl 放宽 hung task 并开 soft lockup/RCU stall panic，加远端日志（netconsole 或 rsyslog 到局域网主机）；需机主在场做一次 `sysrq-c` 受控崩溃，验证自动重启回 Ubuntu 与 pstore 归档。② 下次内核：`GUNYAH_WATCHDOG` + systemd `RuntimeWatchdogSec`、`HARDLOCKUP_DETECTOR_BUDDY`。③ 实验：`crashkernel=` + kdump-tools。
+
 ## NFS 文件共享
 
 新打包的 Phosh 镜像均包含 `nfs-kernel-server`、`nfs-common` 和匹配内核的 `nfsd` 模块，支持 NFSv4。无需设置 `SALAMI_SERVER=1`。默认不开机启动 NFS 或 rpcbind，也不导出目录。旧镜像若缺少 `CONFIG_NFSD`，仅安装软件包无法提供内核服务端。
