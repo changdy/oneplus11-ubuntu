@@ -22,7 +22,7 @@
   - 保留 `*.bak-unified-wdt` 与 `/var/lib/salami-hall-backup-unified-wdt` 供一键回退；更新 [`scripts/peripherals/phb110-dockerd.sh`](../scripts/peripherals/phb110-dockerd.sh)（`/usr/local/lib/salami/phb110-dockerd`）、`/usr/local/lib/salami-audio-fix/apply`、6 行 `boards`（含 `early.sha256` 与 `hall-slider/SHA256SUMS`）及匹配 `hall-mods`，安装 `linux-headers-7.3.5-salami-phosh-adsp-rpmh-trial`。
   - 原子刷写 `boot_a` 并回读核验 `boot_a = e079aeade40a...`、`boot_b = 82f663277cbf...`、`ro=1`。
   - 普通 `reboot` 冷启动验收：`SYS_STATE=running`、**失败单元 `0`**、`ORDERING_CYCLES=0`、`CRIT_ERRS=0`、`NOTES=cbe633e69ab4...`；IRQ14（`apps_rsc`）→CPU1、IRQ163（`ufshcd`）→CPU2；`/proc/pressure/{cpu,memory,io}` 全部实时输出；两层看门狗持续生效（`nmi_watchdog=1`、`hardlockup_panic=1`、`softdog` + PID 1 活跃喂狗 `/dev/watchdog0`）；`kheaders` 加载输出 `4.6M` `/sys/kernel/kheaders.tar.xz` 并干净卸载；**在手机本机用 `make -C /lib/modules/$(uname -r)/build` 成功编译、加载并卸载树外模块 `salami_hdr_test.ko`（`vermagic` 完全匹配，`ON_DEVICE_KMOD_BUILD_AND_LOAD_PASS`）**；`salami-hall-slider`、`iio-sensor-proxy`、`salami-audio-fix`、`salami-voice-*`、`salami-cdsp-npu`、`docker` 与 Immich 容器全部正常。
-- **回退与待确认**：保留 `unified-wdt-20261225`（`d35c71bc...`）与 `unified-v2`（`6bfd4116...`）镜像及配套备份；**重启后的实体屏幕画面尚未目视确认**，待机主方便时点亮确认。
+- **回退与实屏确认**：保留 `unified-wdt-20261225`（`d35c71bc...`）与 `unified-v2`（`6bfd4116...`）镜像及配套备份；**实体屏幕已确认**：机主于 2026-12-26 09:26 目视确认“手机正常”。
 
 ## 12 月 25 日 20 个定制软件包锁定与源码留存核查
 
