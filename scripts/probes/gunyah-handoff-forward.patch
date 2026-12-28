@@ -1,0 +1,111 @@
+--- a/arch/arm64/kernel/fdt-handoff.c
++++ b/arch/arm64/kernel/fdt-handoff.c
+@@ -607,6 +607,108 @@
+ 	if (ret)
+ 		return ret;
++	/* Forward Gunyah /hypervisor subtree from stock tree; fail-safe on error. */
++	{
++		int hyp = fdt_path_offset(stock, "/hypervisor");
++		bool is_gh = hyp >= 0 &&
++			(!fdt_node_check_compatible(stock, hyp, "qcom,gunyah-hypervisor") ||
++			 !fdt_node_check_compatible(stock, hyp, "qcom,haven-hypervisor"));
++
++		if (is_gh && fdt_path_offset(output, "/hypervisor") == -FDT_ERR_NOTFOUND) {
++			int stock_gic = fdt_node_offset_by_compatible(stock, -1, "arm,gic-v3");
++			int out_gic = fdt_node_offset_by_compatible(output, -1, "arm,gic-v3");
++			int len = 0;
++			const fdt32_t *cells;
++			int stock_cells = 0;
++			int out_cells = 0;
++			bool expand_irq = false;
++			int dst_stack[8];
++			int cur = hyp;
++			int depth = 0;
++			bool ok = true;
++
++			if (stock_gic >= 0) {
++				cells = fdt_getprop(stock, stock_gic, "#interrupt-cells", &len);
++				if (cells && len == 4)
++					stock_cells = fdt32_to_cpu(*cells);
++			}
++			if (out_gic >= 0) {
++				cells = fdt_getprop(output, out_gic, "#interrupt-cells", &len);
++				if (cells && len == 4)
++					out_cells = fdt32_to_cpu(*cells);
++			}
++			if ((stock_cells == 3 && out_cells == 4) ||
++			    (stock_gic < 0 && out_cells == 4))
++				expand_irq = true;
++
++			do {
++				int parent, dnode, prop;
++				const char *nname;
++
++				if (depth >= 8) {
++					ok = false;
++					break;
++				}
++				parent = depth == 0 ? 0 : dst_stack[depth - 1];
++				nname = fdt_get_name(stock, cur, NULL);
++				dnode = nname ? fdt_add_subnode(output, parent, nname) : -1;
++				if (dnode < 0) {
++					ok = false;
++					break;
++				}
++				dst_stack[depth] = dnode;
++				for (prop = fdt_first_property_offset(stock, cur);
++				     prop >= 0;
++				     prop = fdt_next_property_offset(stock, prop)) {
++					int plen = 0;
++					const struct fdt_property *p;
++					const char *pname;
++
++					p = fdt_get_property_by_offset(stock, prop, &plen);
++					if (!p) {
++						ok = false;
++						break;
++					}
++					pname = fdt_string(stock, fdt32_to_cpu(p->nameoff));
++					if (!pname) {
++						ok = false;
++						break;
++					}
++					if (!strcmp(pname, "phandle") ||
++					    !strcmp(pname, "linux,phandle") ||
++					    !strcmp(pname, "interrupt-parent"))
++						continue;
++					if (expand_irq && !strcmp(pname, "interrupts") &&
++					    plen > 0 && (plen % 12) == 0 && (plen / 12) <= 16) {
++						fdt32_t irq4[64];
++						const fdt32_t *src = (const fdt32_t *)p->data;
++						int n = plen / 12;
++						int i;
++
++						for (i = 0; i < n; i++) {
++							irq4[4 * i + 0] = src[3 * i + 0];
++							irq4[4 * i + 1] = src[3 * i + 1];
++							irq4[4 * i + 2] = src[3 * i + 2];
++							irq4[4 * i + 3] = cpu_to_fdt32(0);
++						}
++						if (fdt_setprop(output, dnode, pname, irq4, n * 16) < 0) {
++							ok = false;
++							break;
++						}
++					} else if (fdt_setprop(output, dnode, pname, p->data, plen) < 0) {
++						ok = false;
++						break;
++					}
++				}
++			} while (ok && (cur = fdt_next_node(stock, cur, &depth)) >= 0 && depth > 0);
++			if (!ok) {
++				int h = fdt_path_offset(output, "/hypervisor");
++
++				if (h >= 0)
++					(void)fdt_del_node(output, h);
++			}
++		}
++	}
+ 	ret = fdt_pack(output);
+ 	if (ret)
+ 		return ret;
+ 	return fdt_handoff_check(output);

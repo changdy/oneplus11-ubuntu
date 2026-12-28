@@ -1,0 +1,69 @@
+/dts-v1/;
+/ {
+    compatible = "linux,dummy-virt";
+    #address-cells = <2>;
+    #size-cells = <2>;
+    interrupt-parent = <&intc>;
+
+    cpus {
+        #address-cells = <1>;
+        #size-cells = <0>;
+        cpu0: cpu@0 {
+            device_type = "cpu";
+            compatible = "arm,armv8";
+            reg = <0>;
+            enable-method = "psci";
+        };
+    };
+
+    psci {
+        compatible = "arm,psci-1.0", "arm,psci-0.2";
+        method = "hvc";
+    };
+
+    intc: interrupt-controller@17100000 {
+        compatible = "arm,gic-v3";
+        #interrupt-cells = <3>;
+        #address-cells = <2>;
+        #size-cells = <2>;
+        interrupt-controller;
+        reg = <0x0 0x17100000 0x0 0x10000>,
+              <0x0 0x17180000 0x0 0x200000>;
+    };
+
+    timer {
+        compatible = "arm,armv8-timer";
+        interrupts = <1 13 0x4>, <1 14 0x4>, <1 11 0x4>, <1 10 0x4>;
+    };
+
+    qcom,vm-config {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        vm-type = "aarch64-guest";
+        boot-config = "fdt,unified";
+        os-type = "linux";
+        kernel-entry-offset = <0x0 0x0>;
+        image-name = "salami_vm_test";
+        vendor = "salami";
+
+        memory {
+            base-address = <0x0 0x80000000>;
+            size-min = <0x0 0x00400000>;
+            size-max = <0x0 0x00400000>;
+        };
+
+        interrupts {
+            config = <&intc>;
+            compatible = "arm,gic-v3";
+            interrupt-controller;
+        };
+
+        vcpus {
+            affinity = "sticky";
+            affinity-map = <0>;
+            config = "/cpus";
+            sched-priority = <0>;
+            sched-timeslice = <5000>;
+        };
+    };
+};

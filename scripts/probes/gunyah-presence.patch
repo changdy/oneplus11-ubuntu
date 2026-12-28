@@ -1,0 +1,114 @@
+--- a/arch/arm64/kernel/fdt-handoff.c
++++ b/arch/arm64/kernel/fdt-handoff.c
+@@ -40,6 +40,8 @@
+ 	struct fdt_handoff_range own[FDT_HANDOFF_MAX_RANGES];
+ 	int nr_ram, nr_reserved, nr_nomap, nr_own;
+ 	fdt64_t memory_reg[FDT_HANDOFF_MAX_RANGES * 2];
++	u8 gh_dump[32768];
++	char gh_irq_parent[512];
+ };
+ 
+ /* Walks every node and property once, so later lookups cannot run off. */
+@@ -607,6 +609,102 @@
+ 	if (ret)
+ 		return ret;
++	/* Diagnostic only. Never import resources or copy the vendor tree. */
++	{
++		int hyp = fdt_path_offset(stock, "/hypervisor");
++		int chosen = fdt_path_offset(output, "/chosen");
++		int root_src;
++		unsigned int flags = 0;
++
++		if (hyp >= 0 && !fdt_node_check_compatible(stock, hyp, "qcom,gunyah-hypervisor"))
++			flags |= 1;
++		if (hyp >= 0 && !fdt_node_check_compatible(stock, hyp, "qcom,haven-hypervisor"))
++			flags |= 2;
++		if (fdt_node_offset_by_compatible(stock, -1, "qcom,resource-manager-1-0") >= 0)
++			flags |= 4;
++		/* Missing property means unknown. Failure must not block boot. */
++		if (chosen >= 0)
++			(void)fdt_setprop_u32(output, chosen, "oneplus,stock-gh-presence", flags);
++		root_src = hyp >= 0 ? hyp :
++			fdt_node_offset_by_compatible(stock, -1, "qcom,resource-manager-1-0");
++		if (root_src >= 0 && chosen >= 0 &&
++		    fdt_create_empty_tree(work->gh_dump, sizeof(work->gh_dump)) == 0) {
++			int dst_stack[8];
++			int cur = root_src;
++			int depth = 0;
++			bool ok = true;
++			size_t irq_len = 0;
++
++			work->gh_irq_parent[0] = '\0';
++			do {
++				int parent, dnode, prop;
++				const char *nname;
++
++				if (depth >= 8) {
++					ok = false;
++					break;
++				}
++				parent = depth == 0 ? 0 : dst_stack[depth - 1];
++				nname = fdt_get_name(stock, cur, NULL);
++				dnode = nname ? fdt_add_subnode(work->gh_dump, parent, nname) : -1;
++				if (dnode < 0) {
++					ok = false;
++					break;
++				}
++				dst_stack[depth] = dnode;
++				for (prop = fdt_first_property_offset(stock, cur);
++				     prop >= 0;
++				     prop = fdt_next_property_offset(stock, prop)) {
++					int plen = 0;
++					const struct fdt_property *p;
++					const char *pname;
++
++					p = fdt_get_property_by_offset(stock, prop, &plen);
++					if (!p) {
++						ok = false;
++						break;
++					}
++					pname = fdt_string(stock, fdt32_to_cpu(p->nameoff));
++					if (!pname ||
++					    fdt_setprop(work->gh_dump, dnode, pname, p->data, plen) < 0) {
++						ok = false;
++						break;
++					}
++					if (strcmp(pname, "interrupt-parent") == 0 && plen == 4) {
++						int target = fdt_node_offset_by_phandle(
++							stock, fdt32_to_cpu(*(const fdt32_t *)p->data));
++						char pbuf[160];
++
++						if (target >= 0 &&
++						    fdt_get_path(stock, target, pbuf, sizeof(pbuf)) == 0) {
++							size_t len = strlen(pbuf);
++
++							if (irq_len + len + 1 < sizeof(work->gh_irq_parent)) {
++								memcpy(work->gh_irq_parent + irq_len, pbuf, len);
++								irq_len += len;
++								work->gh_irq_parent[irq_len++] = '\n';
++								work->gh_irq_parent[irq_len] = '\0';
++							}
++						}
++					}
++				}
++			} while (ok && (cur = fdt_next_node(stock, cur, &depth)) >= 0 && depth > 0);
++			/* fdt_setprop can relocate /chosen when output expands; re-lookup before each write */
++			if (ok && fdt_pack(work->gh_dump) == 0) {
++				chosen = fdt_path_offset(output, "/chosen");
++				if (chosen >= 0)
++					(void)fdt_setprop(output, chosen, "oneplus,stock-gh-fdt",
++							  work->gh_dump, fdt_totalsize(work->gh_dump));
++			}
++			if (irq_len > 0) {
++				chosen = fdt_path_offset(output, "/chosen");
++				if (chosen >= 0)
++					(void)fdt_setprop_string(output, chosen,
++								 "oneplus,stock-gh-irq-parent",
++								 work->gh_irq_parent);
++			}
++		}
++	}
+ 	ret = fdt_pack(output);
+ 	if (ret)
+ 		return ret;
+ 	return fdt_handoff_check(output);
