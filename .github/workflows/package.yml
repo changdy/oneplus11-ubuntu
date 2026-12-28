@@ -365,7 +365,7 @@ jobs:
           sudo env "${env_args[@]}" bash scripts/build.sh phosh "$build_dir"
           sudo bash -c 'cd "$1/artifacts" && sha256sum --strict -c SHA256SUMS' bash "$build_dir"
 
-          if [[ "$PREVIEW_HIT" != "true" && -s "$build_dir/work/phosh-preview-packages/SHA256SUMS" ]]; then
+          if [[ "$PREVIEW_HIT" != "true" ]] && sudo test -s "$build_dir/work/phosh-preview-packages/SHA256SUMS"; then
             mkdir -p /tmp/salami-phosh-preview-cache
             sudo cp -a "$build_dir/work/phosh-preview-packages/." /tmp/salami-phosh-preview-cache/
             sudo chown -R "$(id -u):$(id -g)" /tmp/salami-phosh-preview-cache
@@ -400,25 +400,19 @@ jobs:
           stage="/tmp/salami-bundle-${VARIANT}"
           sudo rm -rf "$stage"
           sudo mkdir -p "$stage"
-          sudo cp "$build_dir/artifacts/boot-phosh-usb.img" "$stage/"
-          sudo cp "$build_dir"/artifacts/linux-image-*.deb "$stage/"
-          for optional in \
-            "$build_dir"/artifacts/phosh_*.deb \
-            "$build_dir"/artifacts/phosh-common_*.deb \
-            "$build_dir"/artifacts/phoc_*.deb \
-            "$build_dir"/artifacts/salami-charge-limit_arm64.deb \
-            "$build_dir"/artifacts/kernel.config \
-            "$build_dir"/artifacts/packages.tsv \
-            "$build_dir"/artifacts/server-packages.tsv \
-            "$build_dir"/artifacts/SOURCES.txt \
-            "$build_dir"/artifacts/build-id.txt \
-            "$build_dir"/artifacts/SHA256SUMS \
-            "$build_dir"/artifacts/apparmor-packages.tsv \
-            "$build_dir"/artifacts/apparmor-files.sha256; do
-            if sudo test -f "$optional"; then
-              sudo cp "$optional" "$stage/"
-            fi
-          done
+          # The build directory is root-only (0700). Expand globs after sudo.
+          sudo bash -eu -c '
+            cd "$1/artifacts"
+            cp -- boot-phosh-usb.img linux-image-*.deb "$2/"
+            for optional in phosh_*.deb phosh-common_*.deb phoc_*.deb \
+                salami-charge-limit_arm64.deb kernel.config packages.tsv \
+                server-packages.tsv SOURCES.txt build-id.txt SHA256SUMS \
+                phosh-preview.sha256 apparmor-packages.tsv apparmor-files.sha256; do
+              if [[ -f "$optional" ]]; then
+                cp -- "$optional" "$2/"
+              fi
+            done
+          ' bash "$build_dir" "$stage"
 
           cat <<EOF | sudo tee "$stage/FIRST-BOOT-README.txt" >/dev/null
           OnePlus 11 (PHB110 / Salami) Ubuntu 26.04 LTS (${VARIANT})

@@ -256,7 +256,12 @@ start_guest "$log" -device qemu-xhci,id=xhci \
     -device usb-storage,bus=xhci.0,drive=rootusb
 wait_for_log "$log" 'salami: non-USB disk /dev/vda is read-only'
 wait_for_log "$log" 'salami: switching to /dev/sd[a-z]+[0-9]+ \(salami_phosh_usb\)'
-wait_for_log "$log" 'Reached target .*Graphical Interface|salami-phosh login:'
+# The network suite assigns node-xxxx before the first serial login.
+login_host=salami-phosh
+if [[ -x $root/usr/local/lib/salami-net-suite/salami-node-identity.sh ]]; then
+    login_host='(salami-phosh|node-[0-9a-f]{4})'
+fi
+wait_for_log "$log" "Reached target .*Graphical Interface|^${login_host} login:"
 if (( check_apparmor )); then
     wait_for_log "$log" 'Salami AppArmor enforcement passed'
 fi

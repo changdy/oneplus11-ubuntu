@@ -98,6 +98,8 @@ sudo bash scripts/probes/server/run-qemu.sh "$phosh" "$logs/server"
 
 ## GitHub Actions 自动检查与打包
 
+2026-12-28 首次 [服务器版整包验证](https://github.com/changdy/oneplus11-ubuntu/actions/runs/52212179426)（`39725e1`）在模拟器已出现登录提示后超时。三种无效根盘拒绝、有效 USB 根切换、内盘只读提示和 AppArmor 强制访问检查均已通过。网络套件在首次启动生成 `node-xxxx` 主机名，旧验证只识别 `salami-phosh login:` 或图形目标。现仅在安装主机名脚本时额外接受四位小写十六进制后缀的登录提示。构建目录由 root 以 0700 创建，打包时在提权后展开内核和桌面包通配符，沿用文件白名单。本机用模拟日志验证 14 种情况，并测试打包筛选和缺少内核包时的失败路径。以上均为离线验证，不代表手机实屏和硬件验收。
+
 仓库提供两套 GitHub Actions 工作流（均只使用公开上游源码与签名软件源，不包含任何私有原厂固件、设备标识或个人密钥）：
 
 - **[CI](../.github/workflows/ci.yml)**：在推送 `main`、发起 PR 或手动触发时执行。先在 `ubuntu-24.04` 运行脚本/Python/YAML 语法检查、敏感文件防误提交、源码索引校验与套件打包烟测；涉及非文档改动时，自动在 `ubuntu-24.04-arm` 构建并校验 `boot-ramprobe.img` 上传为 14 天构建产物。
