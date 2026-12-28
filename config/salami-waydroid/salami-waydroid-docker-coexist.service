@@ -1,0 +1,9 @@
+[Unit]
+Description=Allow Waydroid bridge (waydroid0) forwarding through Docker DOCKER-USER chain
+After=network-online.target docker.service waydroid-container.service
+PartOf=waydroid-container.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+ExecStart=/usr/local/sbin/salami-waydroid-docker-coexist.sh

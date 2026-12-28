@@ -1,5 +1,90 @@
 # 验证记录
 
+## 12 月 27 日 Waydroid 正式写入 `boot_a`（`unified-binder-20261227-01`）与冷重启全项验收
+
+机主明确授权选项 A 后，将 `unified-binder-20261227-01` 正式写入 `boot_a`（`e079aeade40a... -> 2a5cf5ad66b6...`，`boot_b` `82f663277cbf...` 与 6 盘主备 GPT 原封未动，`unified-psi` 留档作优先回退）。详见 [waydroid.md](waydroid.md)。
+
+- **用户态配套与原子写入**：增量更新 `salami-audio-fix/apply`、`hall-slider/boards`（7 行）与 `ssc-display/bin/boards`（均保留 `.bak-20261227` 与清单校验通过），启用 `dev-binderfs.mount`，配置最小范围 `/etc/sudoers.d/salami-waydroid`（仅免密启停 `waydroid-container.service`）。`flash_boot_a.py` 通过 `O_DIRECT` 192 MiB 回读校验（`FLASH_BOOT_A_UNIFIED_BINDER_PASS`）。
+- **冷重启验收（约 42s 恢复）**：**`SYS=running`、`FAILED=0`**；`salami-hall-slider`、`salami-ssc-display`、`salami-audio-fix`（`salamisnd` 就绪）、`dev-binderfs.mount`、`salami-prepare-gpu` 全部成功；Phoc 使用 `/dev/dri/renderD128`；IRQ 分流（`CPU1`/`CPU2`）、`dbus-daemon`（无 `dbus-broker`）、20 锁定包、`salami-net-guard`、Wi-Fi、Immich（`200`）与 Incus `ubuntu-demo`（`200`）均正常。
+- **免密桌面图标模拟**：普通用户 `salami` 无 TTY、无密码缓存下 `salami-waydroid start` 约 16s 启动，零 `sudo` 报错，`ro.sf.lcd_density=560`、`GLES: freedreno, FD740, OpenGL ES 3.2 Mesa 26.0.8`、`DOCKER-USER` 自动放行 `waydroid0`、安卓 HTTPS `204`；`salami-waydroid stop` 干净停机（`inactive/disabled`、零残留、`SYS=running`、`FAILED=0`）。实屏目视与日常商业 App 待机主现场确认。
+
+## 12 月 27 日 Waydroid 临时试跑（`unified-binder-20261227-01`，原生 FD740 显卡加速通过，未改启动分区）
+
+目标为 PHB110、COS15 831、内置 Ubuntu 26.04.1 ARM64、`boot_a` 全程未改动（`e079aeade40a898312fea88c16f0093fb735c62ab7d19bfa77811247c3e5fab0`）。完整说明见 [waydroid.md](waydroid.md)。
+
+- **离线构建与 QEMU**：基于 `unified-psi-20261225-r2` 补开 `CONFIG_ANDROID_BINDER_IPC=y`、`CONFIG_ANDROID_BINDERFS=y`、`CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"`（`boot.img` `2a5cf5ad66b6...`、`notes` `5f41370390ec...`、`runtime` `6de561207060...`）。`stage2` 对照匹配、`SELFCHECK_RUNTIME_OK`；QEMU ARM64 8 核 GICv3 验证 `PSI`、看门狗、`kheaders`、20 个模块（含 `nft_compat`/`br_netfilter`）、`/proc/config.gz`、`binderfs` 挂载及 `BINDER_CTL_ADD` 动态创建均通过（`PHB110-BINDER-QEMU-ALL-PASS`）。
+- **真机临时启动**：更新 `/usr/local/lib/salami/phb110-dockerd`（留备份）后经 `reboot bootloader` 临时 `fastboot boot`，约 24s 恢复 USB SSH。`binder`、`/proc/config.gz`、IRQ 分流（`CPU1`/`CPU2`）、Phoc `/dev/dri/renderD128`、Immich 4/4 健康（`200`）、Incus `ubuntu-demo`（`200`）、Wi-Fi、`dbus-daemon`、20 个锁定包全部正常；`salami-hall-slider` 按条件跳过，`salami-audio-fix`/`salami-ssc-display` 因静态表仍锁 `unified-psi` 而在临时启动期报失败（预期）。
+- **Waydroid 部署与实测**：安装 `waydroid 1.6.3` + `wl-clipboard`（`repo.waydro.id/resolute`，零删除、无 `dbus-broker`、禁用开机自启），导入校验后的 LineageOS 20 Android 13 `VANILLA` `arm64_only` 镜像，修复个人目录挂载顺序（`config_salami_share` 置于 `config_session` 后）并挂接 `DOCKER-USER` 共存与 `LXC_USE_NFT="true"`。无头 `phoc` 下约 14s 启动，**原生 Adreno 740 加速生效（`GLES: freedreno, FD740, OpenGL ES 3.2 Mesa 26.0.8`）**，截图 `1280×720` 渲染清晰；[`verify-salami-waydroid.sh`](../scripts/probes/verify-salami-waydroid.sh) **`PASS=14 FAIL=0`**，安卓 `192.168.240.112/24` 外网 ping 0% 丢包、HTTPS `204`；5 个个人目录挂载至 `/data/media/0/*` 且与 Immich 隔离；已安装 `org.fdroid.fdroid` 与 `org.fcitx.fcitx5.android`（设为当前输入法）并添加桌面临时启停快捷方式；停止后零残留、内存恢复 `11.7 GiB`。
+- **待确认**：实体屏幕观感、触控、外放声音、安卓文件管理器 `/sdcard` FUSE 视图、剪贴板自动同步（`resolute` 暂缺 `python3-pyclip`）及个人商业 App 待机主现场确认；是否正式写入 `boot_a` 待机主授权。
+
+## 12 月 26 日 Incus 6.0.7 LTS 系统容器适配与独立重启验收
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64、内核 `7.3.5-salami-phosh-adsp-rpmh-trial`（未改动 `boot_a`/`boot_b`/GPT/`userdata`）。完整配置说明与复现入口见 [incus.md](incus.md)。
+
+- **安装与安全检查**：接入 Zabbly `lts-6.0`（`resolute` `arm64`，密钥指纹 `4EFC 5906 96CB 15B8 7C73 A3AD 82CC 8797 C838 DCFD`，有效期至 `2030-08-17`）。`apt-get install -s --no-install-recommends` 零删除、无桌面包/`dbus-broker`/锁定包冲突（仅安全更新 `login.defs`/`passwd` `1:4.17.4-2ubuntu3 -> 1:4.17.4-2ubuntu3.2`）。已安装 `incus`、`incus-base`、`incus-client`、`incus-ui-canonical`（均为 `1:6.0.7-ubuntu26.04-202612191731`）及 `uidmap` `1:4.17.4-2ubuntu3.2`、`lxcfs` `6.0.5-2`、`dnsmasq-base` `2.92-1ubuntu0.5`、`apparmor` `5.0.2-0ubuntu1~26.04.1`、`squashfs-tools` `1:4.7.5-1`、`attr` `1:2.5.2-4ubuntu0.1`、`xz-utils` `5.8.3-1ubuntu0.1`。`dbus-daemon`（`1.16.2-2ubuntu4.1`）运行中、`dbus-broker` 未安装、[`config/salami-held-packages.txt`](../config/salami-held-packages.txt) 20/20 仍为 `hold`、`dpkg --audit` 与 `apt-get check` 干净。
+- **初始化与共存**：`/etc/subuid` 与 `/etc/subgid` 保留 `salami:100000:65536` 并追加 `root:1000000:1000000000`；`salami` 加入 `incus-admin`（981）；应用 `90-salami-incus.conf`；`incus admin init --preseed` 创建 `dir` 存储池 `default`、网桥 `incusbr0`（`10.118.0.1/24`、NAT、无 IPv6）、`core.https_address: "[::]:8443"`。`table inet incus` 零 nftables 错误（仅无 `/dev/kvm` 良性提示）；`table inet salami_net_guard` 确认丢弃 `rmnet*`/`wwan*` 的 TCP/UDP `8443`。部署并启用 `salami-incus-docker-coexist.service` 在 `DOCKER-USER` 放行 `incusbr0`。
+- **重启前独立验收（`boot_id` `81bd6c70...`）**：
+  - 宿主 `systemctl is-system-running` = `running`、`0` 失败单元；`incus.service`、`incus.socket`、`incus-lxcfs.service`、`salami-incus-docker-coexist.service`、`salami-net-guard.service`、`docker.service`、`dbus.service` 活跃（重启前 `lxcfs.service` 为 `enabled/inactive`，Zabbly 使用 `incus-lxcfs.service`）。
+  - Immich 4/4 容器 `Up 52 minutes (healthy)`，`:2283/api/server/ping` = `{"res":"pong"}`。
+  - 临时非特权容器 `incus-verify-tmp`（`images:ubuntu/26.04`，IP `10.118.0.192`，验后已删）：`uid_map` 为 `0 1000000 1000000000`；容器内 systemd `running`、`0` 失败单元；AppArmor 配置 `incus-incus-verify-tmp_</var/lib/incus>` 活跃；`ports.ubuntu.com` DNS + HTTPS HTTP `200`；cgroup v2 实测 `limits.memory=512MiB` → `memory.max: 536870912`、`limits.cpu=2` → `cpuset.cpus.effective: 2-3`（`nproc=2`，`cpu.max: max 100000`）、`limits.cpu.allowance=25ms/100ms` → `cpu.max: 25000 100000`；`proxy` 设备转发 `127.0.0.1:18081 -> 127.0.0.1:18080` 返回 HTTP `200`，移除后关闭（`000`）。
+  - 工作站客户端证书仅保存在已忽略目录 `build/local/incus-ui-client/`；通过 Python `ssl` 从 USB（`192.168.77.2:8443`）与 Wi-Fi（`<Wi-Fi IP>:8443`）验证 `/ui/` HTTP `200` 与 `/1.0` `auth=trusted`、`server_version=6.0.7`。
+- **真实普通重启验收（`systemctl reboot`，57 秒恢复，`boot_id` `81bd6c70... -> d66b2bd4...`）**：
+  - 宿主 `running`、`0` 失败单元；`incus.service`、`incus.socket`、`incus-lxcfs.service`、`lxcfs.service`、`salami-incus-docker-coexist.service`、`salami-net-guard.service`、`docker.service`、`dbus.service` 全部 `active`。
+  - `DOCKER-USER` 与 `salami_net_guard` 规则完整保留；Immich 4/4 容器 `Up (healthy)`，`:2283/api/server/ping` = `{"res":"pong"}`。
+  - 示例容器 `ubuntu-demo`（`images:ubuntu/26.04`，`boot.autostart=true`）自启为 `RUNNING`（IPv4 `10.118.0.133`），容器内 systemd `running`、`0` 失败单元，DNS + HTTPS HTTP `200`。
+  - USB 与 Wi-Fi 的 `/ui/`（HTTP `200`）与 `/1.0`（`auth=trusted`、`server_version=6.0.7`）均一次通过。
+
+## 12 月 26 日连续重启压测（普通重启 25/25 通过；Bootloader 路径第 7 轮卡 Orange State）
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64、`unified-psi-20261225`（`/sys/kernel/notes` = `cbe633e69ab4...`，未改启动分区与 GPT）。原始日志留存本机 `build/reboot-stress-20261226/`（不入库）。
+
+- **阶段一：连续 25 次普通重启（`sudo reboot`，10:13–11:00）—— 25/25 全部通过**
+  - 每轮均在 `53.6–75.1 s` 恢复 USB SSH（`192.168.77.2`），Wi-Fi 同步就绪；`SYS_STATE=running`、**失败单元 `0`**、`/dev/dri/renderD128` 就绪、两层看门狗活跃（`/dev/watchdog0`、`nmi_watchdog=1`）、IRQ 分流稳定（`IRQ14=1`、`IRQ163=2`）、`/sys/fs/pstore` 为空。
+  - 第 1、13、25 轮额外等待至开机 `132–133 s`（越过 ~122 s 启动带宽保护解除点），均无异常。
+  - 全部 25 轮内核与前次关机日志中：RPMh/TCS/MM0/MM1 超时、DPU/DSI 提交超时、软/硬锁死/RCU 停滞/hung task、EXT4 错误/孤立 inode、音频 APM 超时/GPR 未注册、Iris underflow、90 秒关机超时均为 **`0`**（注：脚本初版将正常 `ramoops:` 初始化行误匹配为 `Oops:`，已现场核对确认无真实 Oops；早期 `3d00000.gpu` 延迟探测后均由 `salami-prepare-gpu.service` 100% 重探成功）。电池全程充电，峰值温度 `33.2 °C`。
+- **阶段二：经过 Bootloader（Fastboot）路径连续重启（`sudo reboot bootloader` → `fastboot getvar` → `fastboot reboot`，11:00–11:17）—— 6/7 通过，第 7 轮卡住**
+  - 第 1～6 轮均在 `9.4–9.6 s` 进入 Bootloader Fastboot（`is-userspace=no`、`current-slot=a`、`unlocked=yes`、`slot-successful:a=yes`、`slot-unbootable:a=no`），执行 `fastboot reboot` 后 `53.5–67.6 s` 恢复系统，全部检查项零异常（第 1 轮越过 122 s 保护解除点亦零异常）。
+  - **第 7 轮故障现场**：执行 `fastboot reboot` 后超时未恢复（USB SSH、Wi-Fi SSH、Fastboot 及 Windows USB 设备列表均无设备）。机主于 12:13 拍照确认屏幕一直停在一加解锁提示界面（`Orange State / Your device has been unlocked and can't be trusted / Your device will boot in 5 seconds`）。
+  - **强制重启恢复后取证（12:16，新 `boot_id=b603dd39...`，恢复后 `SYS_STATE=running`、零失败单元）**：
+    - `journalctl --list-boots` 显示 `-1` 直接为第 6 轮（`57e1f4b9`，`11:12:48` 正常关机进 BL），`0` 为强重启后的当前启动，**无第 7 轮系统启动记录**；
+    - 本次开机挂载 `sda14` 为干净 ext4，**无日志回放、无孤立 inode**，证明第 7 轮尚未到达根分区读写挂载与 systemd；
+    - `/sys/fs/pstore` 为空（可能未达内核 panic，或强重启已清空内存）。
+  - **结论**：内置系统的普通重启路径（25/25）及长期看门狗防护高度稳定；但经过 Bootloader Fastboot 再 `fastboot reboot` 的路径存在偶发早期卡在 Orange State 交接阶段的风险（尚未进入 Linux 根盘，故系统看门狗无法介入）。日常运维与长期运行应始终使用系统内正常重启，避免无故绕行 Bootloader Fastboot。注意 1/7 对 0/25 统计上尚不显著（Fisher 精确检验 p≈0.22），不能据此断定只有 Fastboot 路径会触发。
+- **深挖一：第 7 轮卡死所处阶段推断**
+  - 内置 initramfs（[`ufs-trial-init.sh`](../scripts/initramfs/ufs-trial-init.sh)）在 `/init` 开始即启动 180 秒自救定时器（超时后重启进 Fastboot），仅在 `switch_root` 前取消；命令行含 `panic=10 oops=panic`。第 7 轮停留约 1 小时未自救、未出现 USB 设备，且下一次启动无 ext4 日志回放 → 卡死点要么在 ABL 交接/内核 `/init` 之前，要么是内核早期整片 SoC 冻结（全部 CPU 失去调度，例如访问未上电时钟域导致总线挂死），软件层看门狗均无法覆盖。
+- **深挖二：“黑匣子”从未生效（12:30–12:59）**
+  - `/sys/fs/pstore` 与 `/var/lib/systemd/pstore/` 在 25 次普通重启后均为空：`/sys/kernel/reboot/mode=cold`，arm64 走 PSCI `SYSTEM_RESET` 冷复位，DDR 内容不保留；ramoops（`0xe2000000`，2 MiB，仅 console，无 `record-size`）实际不留存任何日志，12 月 25–26 日“崩溃留档”只有 `systemd-coredump` 用户态部分有效。
+  - 机主在场授权后，运行时写入 `warm` 到 `/sys/kernel/reboot/mode`（不持久）并普通重启：**手机黑屏无 USB 设备，超过 4 分钟未开机**，机主长按强制重启后恢复（`boot_id=7fdf30e5...`，模式自动回到 `cold`，无 pstore 留存）。结论：本机 COS15 `.831` 固件的 PSCI 暖复位路径不可用，**禁止设置 `reboot=warm` 或持久化 `warm` 模式**；需改用不依赖 DDR 保留的早期日志通道。
+  - 运行系统无 `simple-framebuffer`（`/proc/fb` 仅 `msm-kmsdrmfb`），开机后屏幕在 msm 接管前一直保持 ABL 画面，因此 Orange State 画面本身无法区分 ABL 卡死与 Linux 早期卡死。
+- **深挖三：早期存活标记诊断版（未完成，13:05–13:50）**
+  - 已解包核实 `unified-psi-20261225-r2/k1/guard.cpio` 的 `/init` 确含 `timeout=180` 自救定时器（`recover` → `salami-fastboot`），佐证第 7 轮卡在 `/init` 之前或整机冻结。
+  - 面板为 `samsung,amb670yf07-cs`（经 Iris 桥接），simplefb 早期显示标记不可行；改为方案：将 `leds_qcom_flash`/`led_class_flash` 编入内核，并给 PM8550 闪光灯节点设 `linux,default-trigger = "heartbeat"`（`CONFIG_LEDS_TRIGGER_HEARTBEAT=y` 已有），以闪光灯心跳区分 ABL 卡死（从不闪）、内核存活（持续闪）与内核冻结（闪后停止）。
+  - **阻塞**：构建机 `SalamiBuild-Ubuntu` 的 `/opt/salami-build/` 仅剩各轮输出目录，[`build-phb110-unified.sh`](../scripts/peripherals/build-phb110-unified.sh) 所需的 9 个输入（`boot-repro-20261213/base1`、`stable-phb110-20261215-01/{guard,usb,inputs}`、`phb110-stall-20261216/split1`、`split-camera-20261224/split-cam1`、`full-phb110-20261215-01/k2` 及固定工作目录 `phosh-hardened-mdss-icc-modclk-20261210/work`）已不存在，无法在不重建整条输入链的情况下重编内核。
+  - 无需重编的替代判别：请机主目视一次普通重启，确认 Orange State 黄字在 Linux 接管后是否一直保留至登录页。若正常启动时黄字会在内核接管前消失，则第 7 轮（黄字常驻约 1 小时）可直接判定为 ABL 未完成交接。待机主有空时进行。
+  - **机主目视结果（16:51，机主自行软件重启，总耗时约 45 s）**：黄字约 1 s 后出现，与一加标志一直保留，直到二者同时消失、短暂黑屏后出现 Linux 启动日志（对应开机约 45 s msm/面板接管），随后很快到达登录页。结论：正常启动时 Orange State 黄字会贯穿 ABL 与 Linux 前约 45 s，**屏幕画面无法区分 ABL 卡死与 Linux 早期卡死**；判别仍需闪光灯心跳等内核早期标记。综合 journald 无记录、无 ext4 回放、180 s 自救定时器未触发，第 7 轮卡死窗口仍限定为“ABL 交接至 `/init` 前（内核约 0–4 s）”或“`/init` 至 rw 挂载前（约 4–11 s）的整机冻结”。
+- **深挖四：与其他一加 11 项目及一加 10 Pro（negroni）项目对照（16:55–17:20，只读）**
+  - **启动镜像布局（最大差异）**：[一加 10 Pro 项目](../references/oneplus-negroni-arch-linux/scripts/pack-images.sh)按 Wiki 走标准 Android 布局——主线 DTB 放入 `vendor_boot`、**擦除 `dtbo`**、`boot.img` 含内核 + 独立 ramdisk + 真实 cmdline（`console=tty0 root=UUID=… rootwait rw bootconfig`）、`vbmeta` flags 2。本项目与 [oneplus11-mainline-linux](../references/oneplus11-mainline-linux/tools/package-kernel.sh)、[salami-mainline](../references/salami-mainline/scripts/boot-img.sh)、[ubuntu-oneplus-salami](../references/ubuntu-oneplus-salami/salami-kernel_build.sh) 一致，均为 `boot.img` 仅含 Image + 追加 DTB、无 ramdisk、`CONFIG_CMDLINE_FORCE`，而 `vendor_boot`、`dtbo` 保持原厂（[备份](../backups/README.md)显示两槽与原档相同）。ABL 每次启动仍需处理原厂 vendor_boot（原厂 DTB + 约 17 MB vendor_ramdisk）与 9 个 dtbo 覆盖，再改用追加 DTB；运行中可见 ABL 对追加 DTB 做了 `memory` 改写，`/chosen` 无 kaslr-seed/initrd。[salami-bootchain](../references/salami-bootchain/docs/open-questions.md) 在同型号 Android 16 ABL 上实测非标准载荷下 ABL 行为不确定（同一材料回落 Fastboot 用时 12–630 s、重试 2–4 次不受控），且其 [vendor_boot 路线](../references/salami-bootchain/docs/bootchain.md)因原厂 dtbo 覆盖无法解析主线 DTB 而被拒；空 dtbo 仅单次测试即回落，属未定论。**推断（未证实）**：一加 11 各主线项目共用的“原厂 vendor_boot/dtbo + 追加 DTB”交接方式比 10 Pro 的标准布局让 ABL 多走一段非标准流程，是 ABL 侧偶发卡死的首要可疑点。
+  - **内核早期差异**：本项目在内核 0–0.2 s 窗口加入 RPMh/ICC/MM 启动保护（`salami_mm_stall_guard`、`salami_mm_boot_floor`、`salami_mm_late_probe_retry`）及 UFS 省电关闭等命令行，参考项目的 [DTS bootargs](../references/oneplus11-mainline-linux/kernel/sm8550-oneplus-salami.dts) 仅 `rdinit=/init loglevel=7 panic=10 oops=panic msm.separate_gpu_kms=1`；SM8450 的 10 Pro 不存在 MM0 无应答问题。若卡死在内核侧，这些早期钩子是第二可疑点。
+  - **黑匣子**：10 Pro 项目的 [camera 记录](../references/oneplus-negroni-arch-linux/docs/camera.md)显示其 pstore 曾捕获部分 Oops；一加 11 在 salami-bootchain（含原厂 Android 5.15 对照）与本项目均为空，与本机冷复位不保留 DDR、暖复位卡死一致，属固件差异。
+  - **A/B 成功位**：10 Pro 项目需 [`negroni-boot-success`](../references/oneplus-negroni-arch-linux/docs/boot-success.md) 防止 ABL 耗尽重试次数；本机每轮 BL 复核 `slot-successful:a=yes`、`slot-unbootable:a=no`，暂不指向此因。
+  - **可选验证方向**：仿照 10 Pro 将主线 DTB 写入 `vendor_boot_a` 并清空 `dtbo_a`，消除 ABL 的原厂载荷处理。需改写两处原厂分区（已有校验备份，ABL 本身不动，失败可在 Fastboot 刷回原厂备份），且 salami-bootchain 曾记录此路线被拒，须机主明确授权并现场配合后再评估。
+
+## 12 月 26 日冷重启 `salami-prepare-gpu.service` 竞态修复与连续重启验收
+
+目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64、`unified-psi-20261225`（未改启动分区与 GPT）。
+
+- **根因定位（复盘 12 月 25 日 `boot -10`）**：
+  - `salami-prepare-gpu.service` 于 `03:00:35` 启动，并发期间 `adreno 3d00000.gpu` 在 `03:00:37–03:00:38` 触发 `deferred probe timeout` 并在 `3da0000.iommu` 尚未绑定时进入首次失败探测。
+  - `03:00:44` `arm-smmu` 绑定 `3da0000.iommu` 后，旧版 [`scripts/reprobe-salami-gpu.sh`](../scripts/reprobe-salami-gpu.sh) 仅做单次检查便进入 `udevadm wait --timeout=5`；1 秒后（`03:00:45`）`3d00000.gpu` 的首次探测以 `failed to load adreno gpu` 退出并解绑，脚本未重新探测便在 `03:00:49` 超时退出 1，导致初次未生成 `renderD128`。
+- **修复内容**：
+  - 更新 [`scripts/reprobe-salami-gpu.sh`](../scripts/reprobe-salami-gpu.sh)：将 `3da0000.iommu` 重探扩展至 10 轮；将 `3d00000.gpu` 探测与 `udevadm wait` 纳入统一 10 轮循环（单轮等待 3 秒并校验 `udevadm wait` 返回 0、`driver` 仍绑定且渲染节点存在），若在等待期间旧探测失败解绑，下一轮自动重探 `3d00000.gpu` 直至就绪。
+  - 更新 [`config/salami-gpu-timeout.conf`](../config/salami-gpu-timeout.conf)：`TimeoutStartSec` 由 `60s` 放宽至 `90s`。
+- **离线回归（WSL `SalamiBuild-Ubuntu`）**：
+  - `sh -n` 语法检查与 4 项模拟回归全过：复现 `boot -10` 探测中途解绑竞态（`race_unbind`）、慢速 IOMMU + 延迟 udev（`slow_iommu_and_udev`）、硬失败退出码（`hard_fail`）及非 Salami 机型跳过（`non_salami`）。
+- **真机部署与连续冷重启验收（2026-12-26 09:48–09:52）**：
+  - 原配置备份于机内 `/var/backups/salami-gpu-20261226/`；部署至 `/usr/lib/salami/reprobe-gpu` 与 `/etc/systemd/system/salami-prepare-gpu.service.d/50-salami-timeout.conf`，立即重载测试通过（29 ms）。
+  - 连续执行 2 次普通重启（`09:49`、`09:51`）：两次均在 ~1 秒内完成 `salami-prepare-gpu.service` 一次拉起，`/dev/dri/by-path/platform-3d00000.gpu-render -> ../renderD128` 就绪，Phoc 正常打开 `/dev/dri/renderD128`，`greetd.service`、`salami-cdsp-npu.service` 与看门狗（`/dev/watchdog0`、`1min`）均活跃，`SYS_STATE=running`、**失败单元 `0`**。**实体屏幕已确认**：机主于 2026-12-26 09:55 目视确认“手机目前正常”。
+
 ## 12 月 26 日 `unified-psi` 内核（PSI、本机驱动编译头文件）、崩溃留档与 `needrestart` 验收
 
 目标为 PHB110 / 22811、COS15 831、内置 Ubuntu 26.04.1 ARM64。按机主授权完成免刷机可观测性组件部署及新版统一内核 `unified-psi-20261225` 刷写与冷重启验收（未碰 `boot_b`/GPT/`userdata`/BL 锁状态；实屏重启后观感待机主回归后目视确认）。
