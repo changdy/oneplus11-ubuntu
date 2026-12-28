@@ -100,7 +100,7 @@
 
 | 路线 | 优先级 / 难度 | 进度和验证目标 |
 | --- | --- | --- |
-| Incus / LXC 系统容器 | P2 / 中 | 共享宿主内核。验证非特权容器启动、网络、资源限制、存储与重启恢复 |
+| Incus / LXC 系统容器 | P2 / 中 | **2026-12-26 已部署并通过独立重启验收（[incus.md](docs/incus.md)）**：Zabbly Incus `6.0.7` LTS，`dir` 池 `default` + `incusbr0`（`10.118.0.1/24`）+ Docker 共存 + 蜂窝 `8443` 拦截 + Web UI/客户端证书双路径；`uid_map`、AppArmor、DNS/HTTPS、cgroup v2（`memory.max`/`cpuset`/`cpu.max`）、`proxy` 转发与真实普通重启自启均通过（Immich 4/4 健康、`0` 失败单元）。待补长期多容器压测与快照备份恢复 |
 | 手机端 QEMU 软件模拟 | P2 / 中 | 当前 QEMU 结果来自构建机。手机上另测小型 ARM64 客体启动、内存和速度 |
 | [KVM / EL2](docs/kvm-el2-2026-12-11.md) | P3 / 高，受阻 | 已开 `CONFIG_KVM=y`，日志仍为 `HYP mode not available`。取得适用于 PHB110 的受支持交接路径后，再验 KVM 设备和真实客体 |
 | Gunyah 与硬件直通 | P3 / 高，受阻 | 当前没有可用客体管理入口。待厂商接口和设备隔离条件明确后再评估。没有 BMC / IPMI 带外管理证据，需保留现场救援 |

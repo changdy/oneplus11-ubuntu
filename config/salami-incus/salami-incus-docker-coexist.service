@@ -1,0 +1,12 @@
+[Unit]
+Description=Allow Incus bridge (incusbr0) forwarding through Docker DOCKER-USER chain
+After=network-online.target docker.service incus.service
+Wants=docker.service incus.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/salami-incus-docker-coexist.sh
+
+[Install]
+WantedBy=multi-user.target
