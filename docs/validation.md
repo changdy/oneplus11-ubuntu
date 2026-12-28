@@ -1,5 +1,12 @@
 # 验证记录
 
+## 12 月 28 日 Ubuntu 26.04.1 外置桌面及服务器整包（GitHub Actions / QEMU）
+
+- 目标为 PHB110（Salami，计划搭配 COS15 `.831`），本轮未连接手机、读取底包或写入分区。内置 `unified-binder` 的验收记录仍独立有效。此包面向外置 USB，未集成原厂私有固件，未启用主摄和 NFC 选项。
+- [首次验证超时与修复](build.md#github-actions-自动检查与打包)后，从 `3975a1afec915cf7d897f9f0763f54875a9d7e12` 手动触发 [Package & Release](https://github.com/changdy/oneplus11-ubuntu/actions/runs/52217737216)。选用 `phosh-server`，包含根文件系统并运行 QEMU，不创建 Release。构建编号 `phosh-server-f0dde104-20261228T033457Z`，内核 `7.3.5-salami-phosh-server`。同一提交的 [CI](https://github.com/changdy/oneplus11-ubuntu/actions/runs/52217732744) 通过。
+- 模拟器拒绝同名非 USB 盘、缺失系统标记的 USB 盘和 init 为目录的 USB 盘。有效外置根切换成功，Ubuntu 26.04.1 到达串口登录提示，AppArmor 强制访问测试通过，模拟内置盘只读且前后校验相同。服务器软件清单和服务默认状态通过检查。未验证图形会话可用性、手机实屏、触控、通信及其他硬件。
+- 本机保留 `build/ubuntu-phosh-server-3975a1a-52217737216/` 下的 `pkg-phosh-server.zip`、`SHA256SUMS` 与 `BUILD.txt`。整包 1,211,671,550 字节，SHA-256 为 `09926339f0f1ec2b97888c199e84f201c16d73b5d341825941a4abc9c7bd43fc`，与 GitHub 一致。内含启动包、根文件系统和 QEMU 日志三个归档，均已逐项复核。外置盘需按[构建说明](build.md)准备，不能整包直接刷入手机。
+
 ## 12 月 27 日 Waydroid 正式写入 `boot_a`（`unified-binder-20261227-01`）与冷重启全项验收
 
 机主明确授权选项 A 后，将 `unified-binder-20261227-01` 正式写入 `boot_a`（`e079aeade40a... -> 2a5cf5ad66b6...`，`boot_b` `82f663277cbf...` 与 6 盘主备 GPT 原封未动，`unified-psi` 留档作优先回退）。详见 [waydroid.md](waydroid.md)。
