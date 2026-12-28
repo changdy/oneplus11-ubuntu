@@ -73,7 +73,7 @@ jobs:
               echo "Syntax error in $f" >&2
               fail=1
             fi
-          done < <(find scripts config -type f -name '*.sh' -print0)
+          done < <(find scripts config immich -type f -name '*.sh' -print0)
           for f in scripts/salami-net-suite/salami-hostname scripts/salami-net-suite/salami-passwd scripts/salami-net-suite/salami-svc; do
             if ! bash -n "$f"; then
               echo "Syntax error in $f" >&2
@@ -86,7 +86,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import pathlib, py_compile, sys
-          roots = ["scripts", "drivers", "tools", "config"]
+          roots = ["scripts", "drivers", "tools", "config", "immich"]
           errors = 0
           count = 0
           for root in roots:
@@ -110,25 +110,29 @@ jobs:
           import pathlib, sys
           import yaml
           files = sorted(list(pathlib.Path(".github/workflows").glob("*.yml")) +
-                         list(pathlib.Path("config").rglob("*.yml")))
+                         list(pathlib.Path("config").rglob("*.yml")) +
+                         list(pathlib.Path("immich").rglob("*.yml")))
           for f in files:
               with f.open("r", encoding="utf-8") as fh:
                   yaml.safe_load(fh)
               print(f"YAML OK: {f}")
           PY
 
-      - name: Check for forbidden sensitive files
+      - name: Check for tracked local files and credentials
         run: |
-          bad=$(git ls-files | grep -E '(\.agekey$|\.password$|\.password\.hash$|(^|/)ssh_ed25519(\.pub)?$|^config/salami-immich/\.env$)' || true)
+          bad=$(git ls-files --cached --ignored --exclude-from=.gitignore)
           if [[ -n "$bad" ]]; then
-            echo "Forbidden sensitive files tracked in Git:" >&2
+            echo "Tracked files match this project's local-only rules:" >&2
             echo "$bad" >&2
             exit 1
           fi
-          echo "No forbidden sensitive files tracked."
+          echo "No tracked files match local-only rules."
 
       - name: Verify source archive index (main branch)
         run: python3 scripts/verify-source-archive.py --main-only
+
+      - name: Test diagnostic report parser with synthetic data
+        run: python3 scripts/probes/test-gunyah-receiver.py
 
       - name: Smoke-test user-space suite packaging
         run: |

@@ -12,7 +12,13 @@
 *.agekey
 *.password
 *.password.hash
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
 ssh_ed25519
 ssh_ed25519.pub
 __pycache__/
+*.py[cod]
 /tools/camera/raw

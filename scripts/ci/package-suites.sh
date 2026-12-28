@@ -73,13 +73,10 @@ done
 
 # Strip caches, bytecode, and any live secret/env files defensively.
 find "$dest" -type d -name '__pycache__' -exec rm -rf -- {} +
-find "$dest" -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '.env' -o -name '*.agekey' -o -name '*.password*' \) -delete
-
-# Refuse to ship unexpected private env files.
-if [[ -e $dest/config/salami-immich/.env ]]; then
-    echo "Refusing to package live config/salami-immich/.env" >&2
-    exit 1
-fi
+find "$dest" \( -type f -o -type l \) ! -name '.env.example' \( \
+    -name '*.py[co]' -o -name '.env' -o -name '.env.*' -o -name '*.agekey' \
+    -o -name '*.password*' -o -name '*.pfx' -o -name '*.p12' \
+    -o -name 'ssh_ed25519' -o -name 'ssh_ed25519.pub' \) -delete
 
 cat > "$dest/README.txt" <<EOF
 OnePlus 11 (PHB110 / Salami) Ubuntu 26.04 User-Space Suites
